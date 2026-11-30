@@ -79,7 +79,7 @@ async def test_the_skills_stop_parks_the_run(tmp_path):
     rig = Rig(tmp_path, texts=["ACME-1 | stopped: low-confidence | tested: none | review: - | needs user: yes\nWhy…"])
     run = await rig.go()
     assert (run.state, run.outcome, run.needs_user) == ("stopped", "stopped: low-confidence", True)
-    assert "— stopped: low-confidence" in rig.notifier.sent[-1].text and rig.notifier.sent[-1].buttons
+    assert "— stopped, waiting for you: low-confidence" in rig.notifier.sent[-1].text and rig.notifier.sent[-1].buttons
 
 @pytest.mark.parametrize("break_it, reason", [
     (lambda r: setattr(r.checkout, "prepare_error", CheckoutError("the skill checkout has local changes: x")), "local changes"),
@@ -249,8 +249,26 @@ async def test_a_result_note_goes_out_once_and_the_run_goes_on_to_publish(tmp_pa
     assert published == ["commit"] and (run.state, run.phase, run.unsent) == ("failed", "commit", 0)
     assert [m.buttons for m in rig.notifier.sent] == [None, None]
     note, failed = (m.text for m in rig.notifier.sent)             # the note went out once
-    assert "— fixed, needs you" in note and "Check the copy on the login screen." in note
-    assert failed.endswith("— failed: internal error: RuntimeError")
+    assert "Check the copy on the login screen." in note
+    # Nothing the operator does moves a running run: the note says so first, and ends with what comes next.
+    assert note.splitlines()[0].endswith(
+        "— fixed: Cleave publishes it now (commit, gates, draft PR); nothing to do now")
+    assert "Next: the draft PR message" in note.splitlines()[-1]
+    assert failed.splitlines()[0].endswith("— failed: internal error: RuntimeError; nothing to do now")
+
+async def test_a_result_notes_status_line_goes_out_untranslated(tmp_path, monkeypatch):
+    status = "ACME-1 | done | gates: 9/11 | tested: partial | needs user: yes"
+    rig = Rig(tmp_path, texts=[f"{status}\nOpen: record the screenshot goldens."], language_of=lambda scope: "uk",
+              translator=EveryWord())
+    rig.checkout.changed = True
+
+    async def publish(repo, run):
+        pass
+
+    monkeypatch.setattr(rig.runner, "_publish", publish)
+    await rig.go()
+    note = rig.notifier.sent[0].text
+    assert f"\n\n{status}\nUK Open: record the screenshot goldens.\n\n" in note and "UK ACME-1" not in note
 
 async def test_tokens_cost_and_turns_add_up_over_the_turns(tmp_path):
     rig = Rig(tmp_path, mode="manual", texts=["Plan. Reply ok.", RESULT])
@@ -407,7 +425,7 @@ async def test_a_login_failure_defers_fifteen_minutes_and_holds_every_run(tmp_pa
     assert (run.state, run.reason, run.retry_at, run.cut, run.deferrals) == (
         "deferred", "claude login failing", (T0 + LOGIN_BACKOFF).isoformat(), True, 1)
     sent = rig.notifier.sent[-1]
-    assert sent.buttons is None and sent.text.endswith("deferred until 10:15 UTC (claude login failing)")
+    assert sent.buttons is None and "deferred until 10:15 UTC (claude login failing);" in sent.text
     assert rig.runner.next_run() is None
     rig.clock.advance(minutes=15)
     assert rig.runner.next_run().id == run.id
@@ -418,7 +436,7 @@ async def test_one_line_per_wait_then_the_stop_with_buttons(tmp_path):
     for _ in range(3):
         await rig.go(); rig.clock.advance(hours=2)
     texts = [m.text for m in rig.notifier.sent]
-    assert len(texts) == 2 and "deferred until" in texts[0] and "stopped: deferred 3 times" in texts[1]
+    assert len(texts) == 2 and "deferred until" in texts[0] and "waiting for you: deferred 3 times" in texts[1]
     assert rig.notifier.sent[0].buttons is None and rig.notifier.sent[1].buttons
     rig.clock.advance(hours=-2)
     assert rig.runner.next_run() is None          # the third limit holds the other run too
@@ -467,7 +485,7 @@ async def test_a_parking_save_that_fails_ends_the_run_as_failed(tmp_path):
     run = await rig.go()
     assert failed and (run.state, run.reason) == ("failed", "internal error: OperationalError")
     [sent] = rig.notifier.sent                     # the waiting message never stood: only the failed line
-    assert sent.text.endswith("— failed: internal error: OperationalError") and sent.buttons is None
+    assert "— failed: internal error: OperationalError;" in sent.text and sent.buttons is None
 
 async def test_recover_keeps_what_was_unsent_and_adds_one_message(tmp_path):
     rig = Rig(tmp_path)
@@ -654,6 +672,13 @@ async def test_runner_messages_follow_the_language(tmp_path):
     sent = rig.notifier.sent[-1]
     assert "Which screen?" in sent.text and "Reply to answer, or tap Approve to say ok." not in sent.text
     assert [b.label for b in sent.buttons] != ["Approve", "Drop"]
+
+class EveryWord:
+    """Translates every text it is given, as "UK <text>"."""
+
+    async def translations(self, texts, language):
+        return {text: f"UK {text}" for text in texts}
+
 
 class CountingTranslator:
     """Translates "Plan." into a Ukrainian line that names the call it came from."""

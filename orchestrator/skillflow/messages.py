@@ -1,7 +1,10 @@
 """The skill flow's Telegram messages: Cleave's lines in the current Telegram language around the skill's own text,
 which is marked as a model's text and so goes out translated into that language (orchestrator/tg_i18n.py). The
-status line, the outcome, the reason and the paths are relayed unchanged. Each closing line offers only what a reply
-or tap can do in the run's state."""
+status line, the outcome, the reason and the paths are relayed unchanged.
+
+The first line says what happened and whether the operator must act now: a long message goes out in parts, and only
+the last carries the closing line and the buttons. The closing line offers only what a reply or tap can do in the
+run's state, or, where nothing can, says what Cleave does next and which message comes next."""
 from __future__ import annotations
 
 import re
@@ -11,6 +14,7 @@ from pathlib import Path
 from integrations.base.notifier import Button
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.models import SkillRun
+from orchestrator.skillflow.status import split_status_line
 from orchestrator.tg_i18n import N_, model_text, tr
 
 # Characters of the skill's text a message relays: a long report would otherwise take many Telegram parts, and the
@@ -25,11 +29,14 @@ def header(run: SkillRun) -> str:
     return tr("{ticket} · skill run ({skill})", ticket=run.ticket_id, skill=run.skill)
 
 
-def relay(text: str) -> str:
-    """The skill's text, cut to RELAY_LIMIT, marked to be translated where the message is sent."""
-    if len(text) <= RELAY_LIMIT:
-        return model_text(text)
-    return f"{model_text(text[:RELAY_LIMIT])}\n{tr(_CUT)}"
+def relay(text: str, key: str) -> str:
+    """The skill's text, cut to RELAY_LIMIT, marked to be translated where the message is sent. Its leading status
+    line for `key` is not marked: it goes out as the skill wrote it."""
+    status, rest = split_status_line(text[:RELAY_LIMIT], key)
+    # The line breaks after the status line stay outside the mark: a translation may come back without them.
+    body = rest.lstrip()
+    relayed = f"{status}{rest[:len(rest) - len(body)]}{model_text(body)}"
+    return relayed if len(text) <= RELAY_LIMIT else f"{relayed}\n{tr(_CUT)}"
 
 
 def parked_buttons(run_id: str) -> list[Button]:
@@ -37,74 +44,94 @@ def parked_buttons(run_id: str) -> list[Button]:
 
 
 def waiting_message(run: SkillRun, text: str, notes: Path) -> str:
-    return _relaying(header(run), text, notes, tr("Reply to answer, or tap Approve to say ok."))
+    return _relaying(run, tr("{header} — waiting for your answer: reply or tap below", header=header(run)), text,
+                     notes, tr("Reply to answer, or tap Approve to say ok; Drop ends the run."))
 
 
 def stop_message(run: SkillRun, text: str, notes: Path) -> str:
-    """The skill's own stop: its outcome, "stopped: <condition>", gives the condition."""
+    """The skill's own stop: its outcome, "stopped: <condition>", gives the condition. Approve resumes the session
+    with prompts.CONTINUE, whatever the condition."""
     condition = _STOPPED.sub("", run.outcome, count=1).strip()
-    return _relaying(_stopped(run, condition), text, notes,
-                     tr("Reply with new information to continue, or tap Drop."))
+    return _relaying(run, _stopped(run, condition), text, notes,
+                     tr("Reply with new information to continue; Approve tells it to go on anyway; Drop ends the run."))
 
 
 def cleave_stop_message(run: SkillRun, detail: str = "") -> str:
     """Cleave stopped the run; run.reason says why and `detail` (a gate's output, say) shows it."""
     first = _stopped(run, run.reason)
-    closing = tr("Approve tries this step again; a reply goes to the session.")
+    closing = tr("Approve tries this step again; a reply goes to the session; Drop ends the run.")
     return f"{first}\n\n{detail}\n\n{closing}" if detail else f"{first}\n{closing}"
 
 
 def result_note(run: SkillRun, text: str, notes: Path) -> str:
-    """A result with "needs user: yes": the operator is told, and the run goes on without waiting."""
-    return _relaying(tr("{header} — {outcome}, needs you", header=header(run), outcome=run.outcome), text, notes,
-                     tr("Cleave goes on to the commit, its gates and the draft PR."))
+    """A result with "needs user: yes", sent while the run goes on to publish it: no reply or tap moves a running
+    run. The skill's "needs user" is work for a person that its report lists, not an answer the run waits for."""
+    first = tr("{header} — {outcome}: Cleave publishes it now (commit, gates, draft PR); nothing to do now",
+               header=header(run), outcome=run.outcome)
+    return _relaying(run, first, text, notes,
+                     tr("What the skill needs from a person is in its report (above, and REPORT.md in the notes)."
+                        " Next: the draft PR message, then the comparison message with the verdict buttons."))
 
 
 def no_change_message(run: SkillRun, text: str, notes: Path, missing_worktree: Path | None = None) -> str:
     """`missing_worktree`: the worktree path Cleave looked in and found nothing at, which is why it saw no change."""
-    first = tr("{header} — {outcome} (no change)", header=header(run), outcome=run.outcome)
+    first = tr("{header} — {outcome} (no change): nothing to publish, nothing to do now", header=header(run),
+               outcome=run.outcome)
     if missing_worktree is not None:
         first = f"{first}\n{tr('No worktree at {path}.', path=missing_worktree)}"
-    return _relaying(first, text, notes, tr("A reply resumes the session."))
+    return _relaying(run, first, text, notes, tr("A reply resumes the session; otherwise the comparison message"
+                                                 " comes once the staged side is at rest."))
 
 
 def pr_message(run: SkillRun, gates: list[GateResult]) -> str:
+    """The run is final: the comparison message, once both sides are at rest, is the next thing to act on."""
     results = ", ".join(f"{g.name} {'ok' if g.passed else f'exit {g.exit_code}'}" for g in gates)
-    lines = [tr("{header} — draft PR opened: {url}", header=header(run), url=run.pr_url), run.status_line,
-             tr("Gates: {results}", results=results or tr("none configured"))]
+    lines = [tr("{header} — draft PR opened, nothing to do now: {url}", header=header(run), url=run.pr_url),
+             run.status_line, tr("Gates: {results}", results=results or tr("none configured")),
+             tr("Next: the comparison message, once the staged side is at rest; its buttons pick the PR that goes to"
+                " review.")]
     return "\n".join(line for line in lines if line)
 
 
 def deferred_line(run: SkillRun) -> str:
-    """The retry time in UTC, with its day when that is not the day the run was deferred on."""
+    """The retry time in UTC, with its day when that is not the day the run was deferred on. No buttons: the runner
+    takes the run up again by itself."""
     at = _utc(run.retry_at)
     when = f"{at:%H:%M}" if at.date() == _utc(run.updated_at).date() else f"{at.day} {at:%b %H:%M}"
-    return tr("{header} — deferred until {when} UTC ({reason})", header=header(run), when=when, reason=run.reason)
+    first = tr("{header} — deferred until {when} UTC ({reason}); nothing to do now", header=header(run), when=when,
+               reason=run.reason)
+    return f"{first}\n{tr('Cleave starts it again then, by itself.')}"
 
 
 def interrupted_message(run: SkillRun) -> str:
-    first = tr("{header} — interrupted by a restart at the {phase} step", header=header(run), phase=run.phase)
+    first = tr("{header} — interrupted by a restart at the {phase} step; waiting for you", header=header(run),
+               phase=run.phase)
     return f"{first}\n{tr('Approve continues it; Drop ends it.')}"
 
 
 def failed_line(run: SkillRun) -> str:
-    return tr("{header} — failed: {reason}", header=header(run), reason=run.reason)
+    first = tr("{header} — failed: {reason}; nothing to do now", header=header(run), reason=run.reason)
+    return f"{first}\n{tr('The run has ended. Next: the comparison message, once the staged side is at rest.')}"
 
 
 def worktree_left_line(run: SkillRun, worktree: Path, why: str) -> str:
-    return tr("{header} — worktree left at {path}: {why}", header=header(run), path=worktree, why=why)
+    """The run is dropped or released, and its worktree marked cleaned: Cleave does not try to remove it again."""
+    first = tr("{header} — worktree left at {path} (nothing urgent): {why}", header=header(run), path=worktree,
+               why=why)
+    return f"{first}\n{tr('Cleave does not try again: remove it by hand once you no longer need its changes.')}"
 
 
 def _stopped(run: SkillRun, why: str) -> str:
+    # Before the reason, which can be long: the run waits for a reply or a tap.
     if not why:
-        return tr("{header} — stopped", header=header(run))
-    return tr("{header} — stopped: {why}", header=header(run), why=why)
+        return tr("{header} — stopped, waiting for you", header=header(run))
+    return tr("{header} — stopped, waiting for you: {why}", header=header(run), why=why)
 
 
-def _relaying(first: str, text: str, notes: Path, closing: str) -> str:
+def _relaying(run: SkillRun, first: str, text: str, notes: Path, closing: str) -> str:
     # An empty text (a turn that ended saying nothing) leaves out its block rather than a run of blank lines.
-    return "\n\n".join(block for block in (first, relay(text), f"{tr('Notes: {path}', path=notes)}\n{closing}")
-                       if block)
+    return "\n\n".join(block for block in (first, relay(text, run.ticket_id),
+                                           f"{tr('Notes: {path}', path=notes)}\n{closing}") if block)
 
 
 def _utc(iso: str) -> datetime:

@@ -41,6 +41,18 @@ def parse_status_line(text: str, key: str) -> StatusLine | None:
                       line=" | ".join(fields))
 
 
+def split_status_line(text: str, key: str) -> tuple[str, str]:
+    """`text` in two after its status line for `key`: (up to the end of that line, the rest); ("", text) when its
+    first line is no status line."""
+    if parse_status_line(text, key) is None:
+        return "", text
+    # The line as _first_line found it: what comes before it is blank or a bare fence, which holds no whitespace,
+    # and a status line does ("needs user").
+    first = _first_line(text)
+    end = text.index(first) + len(first)
+    return text[:end], text[end:]
+
+
 def read_turn_end(text: str, key: str) -> TurnEnd:
     status = parse_status_line(text, key)
     if status is None:

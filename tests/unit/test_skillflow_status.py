@@ -1,7 +1,7 @@
 # tests/unit/test_skillflow_status.py
 from __future__ import annotations
 import pytest
-from orchestrator.skillflow.status import TurnEnd, parse_status_line, read_turn_end
+from orchestrator.skillflow.status import TurnEnd, parse_status_line, read_turn_end, split_status_line
 
 FIXED = "ACME-1 | fixed | tested: partial | review: xhigh/xhigh/high, 2 findings | needs user: no"
 
@@ -91,3 +91,19 @@ def test_markup_around_the_word_alone_is_a_stop(outcome):
 @pytest.mark.parametrize("outcome", ["stoppedX", "stopped2", "unstopped", "not stopped", "fixed, not stopped"])
 def test_a_word_that_only_holds_stopped_is_a_result(outcome):
     assert read_turn_end(f"ACME-1 | {outcome} | needs user: yes", "ACME-1").kind == "result"
+
+# --- the status line is relayed as it is, the rest of the text translated ---
+
+@pytest.mark.parametrize("text, head", [
+    (f"{FIXED}\nMore text.", FIXED),
+    (FIXED, FIXED),
+    (f"\n\n**{FIXED}**  \n\nMore text.", f"\n\n**{FIXED}**"),
+    (f"```text\n{FIXED}\n```\nMore text.", f"```text\n{FIXED}"),
+])
+def test_the_text_splits_after_its_status_line(text, head):
+    assert split_status_line(text, "ACME-1") == (head, text[len(head):])
+
+@pytest.mark.parametrize("text", ["", "Which screen?", f"{FIXED.replace('ACME-1', 'ACME-2')}\nMore text.",
+                                  f"Summary first.\n{FIXED}"])
+def test_a_text_without_its_status_line_is_not_split(text):
+    assert split_status_line(text, "ACME-1") == ("", text)

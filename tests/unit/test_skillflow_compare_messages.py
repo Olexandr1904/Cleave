@@ -36,10 +36,11 @@ def test_comparison_message_shows_both_sides(comparison):
     skill = SideView("stopped", True, 0, "", "stopped: low confidence", 65, 800_000, 30_000, "g")
     text = comparison_message(comparison, skill, staged)
     assert text.splitlines() == [
-        "ACME-1 · comparison: Fix login",
+        "ACME-1 · comparison: Fix login — tap the better side below",
         "Staged: PR #12 u12 · PR_REVIEW · 2 h 10 min · 1200000 in / 40000 out tokens",
         "Skill (fix-this): no PR · stopped: stopped: low confidence · 1 h 05 min · 800000 in / 30000 out tokens",
-        "Tap the better side. A reply to this message is kept as the verdict's note.",
+        "Staged or Skill marks that side's PR ready for review and closes the other; Neither leaves both as drafts."
+        " A reply to this message is kept as the verdict's note.",
     ]
 
 
@@ -51,9 +52,10 @@ def test_buttons_offer_only_sides_with_a_pr(comparison):
 
 
 def test_texts_follow_the_language(comparison, catalogue_uk):
+    english = comparison_message(comparison, GONE, GONE).splitlines()
     with telegram_language("uk"):
-        assert comparison_message(comparison, GONE, GONE).splitlines()[-1] != \
-               "Tap the better side. A reply to this message is kept as the verdict's note."
+        ukrainian = comparison_message(comparison, GONE, GONE).splitlines()
+    assert ukrainian[0] != english[0] and ukrainian[-1] != english[-1]
 
 
 def test_callback_data_fits_telegram():
@@ -77,7 +79,7 @@ def test_moved_on_and_stuck(comparison):
         " A new message comes when both sides are at rest.")
     c = replace(comparison, verdict="staged")
     assert stuck_message(c, "close", 13, "HTTP 502").splitlines() == [
-        "ACME-1 · verdict staged not finished: closing PR #13 failed: HTTP 502",
+        "ACME-1 · verdict staged not finished, waiting for you: closing PR #13 failed: HTTP 502",
         "Retry continues from that step.",
     ]
 
@@ -87,9 +89,13 @@ def test_verdict_message_renders_the_report_in_order(comparison):
         [READY_LINE, {"number": 13, "url": "u13"}], [CLOSED_LINE, {"number": 12}],
         [TRACKER_PROBLEM_LINE, {"problem": "HTTP 401"}]])
     assert verdict_message(c).splitlines() == [
-        "ACME-1 · verdict: skill", "Ready for review: PR #13 u13", "Closed: PR #12", "Tracker: HTTP 401"]
+        "ACME-1 · verdict: skill; tracker writes left to you", "Ready for review: PR #13 u13", "Closed: PR #12",
+        "Tracker: HTTP 401", "Make the failed tracker writes by hand: Cleave does not try them again."]
     neither = replace(comparison, verdict="neither", report=[[BOTH_DRAFTS_LINE, {}]])
+    assert verdict_message(neither).splitlines() == [
+        "ACME-1 · verdict: neither; nothing to do now", "Both PRs stay drafts.", "The comparison is closed."]
     with telegram_language("uk"):
         assert verdict_message(neither).splitlines() == [
-            TEXTS["{ticket} · verdict: {verdict}"].format(ticket="ACME-1", verdict=TEXTS["neither"]),
-            TEXTS["Both PRs stay drafts."]]
+            TEXTS["{ticket} · verdict: {verdict}; nothing to do now"].format(ticket="ACME-1",
+                                                                              verdict=TEXTS["neither"]),
+            TEXTS["Both PRs stay drafts."], TEXTS["The comparison is closed."]]

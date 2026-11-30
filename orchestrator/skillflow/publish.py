@@ -166,7 +166,7 @@ class PublishSteps:
         branch, problem = await self._commit_problem(repo, run)
         if problem:
             run.phase = "commit"
-            raise Stop(f"commit check failed: {problem}", relay(text))
+            raise Stop(f"commit check failed: {problem}", relay(text, run.ticket_id))
         run.branch = branch
         self._save(run)  # the gates and the push go by it
 

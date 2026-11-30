@@ -35,10 +35,11 @@ _STEP_NAMES = {
 
 def comparison_message(c: Comparison, skill: SideView, staged: SideView) -> str:
     return "\n".join([
-        tr("{ticket} · comparison: {summary}", ticket=c.ticket_id, summary=c.summary),
+        tr("{ticket} · comparison: {summary} — tap the better side below", ticket=c.ticket_id, summary=c.summary),
         tr("Staged: {side}", side=_side(staged)),
         tr("Skill ({skill}): {side}", skill=c.skill, side=_side(skill)),
-        tr("Tap the better side. A reply to this message is kept as the verdict's note."),
+        tr("Staged or Skill marks that side's PR ready for review and closes the other; Neither leaves both as"
+           " drafts. A reply to this message is kept as the verdict's note."),
     ])
 
 
@@ -63,14 +64,20 @@ def moved_on_message(c: Comparison, side: str) -> str:
 
 def stuck_message(c: Comparison, step: str, pr_number: int, reason: str) -> str:
     name = tr(_STEP_NAMES[step], number=pr_number) if step in _STEP_NAMES else step
-    return tr("{ticket} · verdict {verdict} not finished: {step} failed: {reason}\nRetry continues from that step.",
-              ticket=c.ticket_id, verdict=_verdict_name(c.verdict), step=name, reason=reason)
+    return tr("{ticket} · verdict {verdict} not finished, waiting for you: {step} failed: {reason}\nRetry continues"
+              " from that step.", ticket=c.ticket_id, verdict=_verdict_name(c.verdict), step=name, reason=reason)
 
 
 def verdict_message(c: Comparison) -> str:
-    lines = [tr("{ticket} · verdict: {verdict}", ticket=c.ticket_id, verdict=_verdict_name(c.verdict))]
-    lines += [tr(template, **values) for template, values in c.report]
-    return "\n".join(lines)
+    """The verdict's report; a tracker write that failed is never tried again, so it is the operator's to make."""
+    verdict = _verdict_name(c.verdict)
+    if any(template == TRACKER_PROBLEM_LINE for template, _ in c.report):
+        first = tr("{ticket} · verdict: {verdict}; tracker writes left to you", ticket=c.ticket_id, verdict=verdict)
+        closing = tr("Make the failed tracker writes by hand: Cleave does not try them again.")
+    else:
+        first = tr("{ticket} · verdict: {verdict}; nothing to do now", ticket=c.ticket_id, verdict=verdict)
+        closing = tr("The comparison is closed.")
+    return "\n".join([first, *(tr(template, **values) for template, values in c.report), closing])
 
 
 def side_name(side: str) -> str:

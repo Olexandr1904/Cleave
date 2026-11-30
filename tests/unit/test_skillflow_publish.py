@@ -55,7 +55,7 @@ async def test_result_with_a_change_ends_in_a_draft_pr(tmp_path):
     assert "Commit it in the ticket's worktree" in rig.llm.calls[1]["prompt"] and rig.llm.calls[1]["resume"] is True
     assert rig.checkout.calls[-1] == ("push", "ACME-1-fix")
     assert rig.vcs.opened == [("ACME-1: Login crashes [skill]", "## Summary\nFix.", "ACME-1-fix", "develop", True)]
-    assert "draft PR opened: https://github.com/acme/app/pull/5" in rig.notifier.sent[-1].text
+    assert "draft PR opened, nothing to do now: https://github.com/acme/app/pull/5" in rig.notifier.sent[-1].text
     assert "Gates: test ok, lint ok" in rig.notifier.sent[-1].text
 
 async def test_needs_user_is_told_and_the_run_goes_on(tmp_path):
@@ -63,7 +63,8 @@ async def test_needs_user_is_told_and_the_run_goes_on(tmp_path):
     rig.checkout.changed, rig.checkout.states = True, [("ACME-1-fix", "")]; rig.write_description("d")
     run = await rig.go()
     assert run.state == "pr_open" and run.needs_user is True
-    assert any("fixed, needs you" in m.text for m in rig.notifier.sent)
+    note, pr = (m.text for m in rig.notifier.sent)
+    assert "fixed: Cleave publishes it now" in note and "draft PR opened, nothing to do now" in pr
 
 @pytest.mark.parametrize("states, description, reason", [
     ([("ACME-1-fix", "not committed: ?? new.txt")], "d", "commit check failed: not committed: ?? new.txt"),

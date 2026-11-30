@@ -159,20 +159,22 @@ After a cut first turn, with a reply since or with nothing, when the CLI knows n
 
 Every message starts with the ticket and the skill, `ACME-1 · skill run (fix-this)`. The skill's own text is relayed in the project's Telegram language (see **Language** below), up to 9 000 characters; a longer text is cut, with a closing line that points to the notes directory. The session is asked to write `REPORT.md` there when the work is finished or stopped for good: in the first prompt in manual mode, and in every message that resumes its work (your reply, Approve, "Continue where you stopped."), all but the bare "Continue where you stopped." after a cut first turn. Cleave writes no `REPORT.md` and does not check that one is there. A long message goes out in several parts.
 
-**Language.** Cleave's own lines, in a run's messages, the comparison's, the answers to your replies and taps, and the button labels, follow the project's `telegram.language` (`en` or `uk`; `global.yaml`'s when the project sets none; see [telegram.md](telegram.md#language)). An answer about no run or comparison Cleave knows follows the chat's language. The skill's own text is translated when the message is sent, as other model-written text is (see [telegram.md](telegram.md#language)): once, before its first part goes out, and kept with the run, so a resend sends the same parts. The session itself still writes English, and so do its files, commits and PR description. Sent as they are, never translated: the status line, a run's outcome, and every reason (git, forge and gate output, why a run or a verdict stopped). In Ukrainian the two sides keep their names `staged` and `skill`, as in the config. The tables below give the English. Text written to GitHub and the tracker, the stored texts and the dashboard stay English.
+The first line says what happened and whether you need to do anything now: `waiting for you` when the run waits for a reply or a tap, `nothing to do now` when nothing you could send would move it. Only the last part of a long message carries the closing line and the buttons, so the first line says this on its own. The closing line says what a reply and each button do in the run's state or, when there is nothing to do, what Cleave does next and which message comes next.
+
+**Language.** Cleave's own lines, in a run's messages, the comparison's, the answers to your replies and taps, and the button labels, follow the project's `telegram.language` (`en` or `uk`; `global.yaml`'s when the project sets none; see [telegram.md](telegram.md#language)). An answer about no run or comparison Cleave knows follows the chat's language. The skill's own text is translated when the message is sent, as other model-written text is (see [telegram.md](telegram.md#language)): once, before its first part goes out, and kept with the run, so a resend sends the same parts. The session itself still writes English, and so do its files, commits and PR description. Sent as they are, never translated: the status line (the first line of the skill's text, when it is the status line for the ticket, goes out as the skill wrote it; only the rest of the text is translated), a run's outcome, and every reason (git, forge and gate output, why a run or a verdict stopped). In Ukrainian the two sides keep their names `staged` and `skill`, as in the config. The tables below give the English. Text written to GitHub and the tracker, the stored texts and the dashboard stay English.
 
 | When | Message | Buttons |
 |---|---|---|
-| The session asks | its text, `Notes: <path>`, "Reply to answer, or tap Approve to say ok." | Approve, Drop |
-| The skill stops | `— stopped: <condition>`, its text, the notes path, "Reply with new information to continue, or tap Drop." | Approve, Drop |
-| Cleave stops the run | `— stopped: <reason>`, the details (a failing gate's output, say), "Approve tries this step again; a reply goes to the session." | Approve, Drop |
-| After a restart | `— interrupted by a restart at the <step> step`, "Approve continues it; Drop ends it." | Approve, Drop |
-| A result that needs you | `— <outcome>, needs you`, its text, "Cleave goes on to the commit, its gates and the draft PR." | none |
-| No change | `— <outcome> (no change)`, then `No worktree at <path>.` when nothing is at `worktree_dir`, its text, "A reply resumes the session." | none |
-| The PR is open | `— draft PR opened: <url>`, the status line, `Gates: test ok, lint ok, build ok`; the same words when Cleave found an open PR of the branch and used it instead of opening one | none |
-| Deferred | `— deferred until 14:05 UTC (usage limit reached)`; not again when the run is deferred again straight after, before any of its turns ended normally | none |
-| Failed | `— failed: <reason>` | none |
-| A worktree Cleave could not remove | `— worktree left at <path>: <why>` | none |
+| The session asks | `— waiting for your answer: reply or tap below`, its text, `Notes: <path>`, "Reply to answer, or tap Approve to say ok; Drop ends the run." | Approve, Drop |
+| The skill stops | `— stopped, waiting for you: <condition>`, its text, the notes path, "Reply with new information to continue; Approve tells it to go on anyway; Drop ends the run." | Approve, Drop |
+| Cleave stops the run | `— stopped, waiting for you: <reason>`, the details (a failing gate's output, say), "Approve tries this step again; a reply goes to the session; Drop ends the run." | Approve, Drop |
+| After a restart | `— interrupted by a restart at the <step> step; waiting for you`, "Approve continues it; Drop ends it." | Approve, Drop |
+| A result with `needs user: yes` and a change | `— <outcome>: Cleave publishes it now (commit, gates, draft PR); nothing to do now`, its text, the notes path, "What the skill needs from a person is in its report (above, and REPORT.md in the notes). Next: the draft PR message, then the comparison message with the verdict buttons." The run does not wait: the skill's `needs user: yes` is work for a person that its report lists, such as a check on a device after the PR | none |
+| No change | `— <outcome> (no change): nothing to publish, nothing to do now`, then `No worktree at <path>.` when nothing is at `worktree_dir`, its text, the notes path, "A reply resumes the session; otherwise the comparison message comes once the staged side is at rest." | none |
+| The PR is open | `— draft PR opened, nothing to do now: <url>`, the status line, `Gates: test ok, lint ok, build ok`, "Next: the comparison message, once the staged side is at rest; its buttons pick the PR that goes to review."; the same words when Cleave found an open PR of the branch and used it instead of opening one | none |
+| Deferred | `— deferred until 14:05 UTC (usage limit reached); nothing to do now`, "Cleave starts it again then, by itself."; not again when the run is deferred again straight after, before any of its turns ended normally | none |
+| Failed | `— failed: <reason>; nothing to do now`, "The run has ended. Next: the comparison message, once the staged side is at rest." | none |
+| A worktree Cleave could not remove | `— worktree left at <path> (nothing urgent): <why>`, "Cleave does not try again: remove it by hand once you no longer need its changes." | none |
 
 A run parks whether or not Telegram answers. A message that cannot go out is sent again once Telegram is back, in order. A message in several parts goes on from the part that failed: the parts already out are not sent again, and Approve and Drop count on all of its parts.
 
@@ -253,10 +255,10 @@ Cleave's comparison keeper looks at every open comparison every 30 seconds, and 
 ### The comparison message
 
 ```
-ACME-1 · comparison: Fix login
+ACME-1 · comparison: Fix login — tap the better side below
 Staged: PR #12 https://github.com/acme-org/acme-app/pull/12 · PR_REVIEW · 2 h 10 min · 1200000 in / 40000 out tokens
 Skill (fix-this): no PR · no_change: no app fix needed · 1 h 05 min · 800000 in / 30000 out tokens
-Tap the better side. A reply to this message is kept as the verdict's note.
+Staged or Skill marks that side's PR ready for review and closes the other; Neither leaves both as drafts. A reply to this message is kept as the verdict's note.
 ```
 
 Each side shows its PR and its state, or, for a side without a PR, `no PR`, its state and its outcome when it has one (the skill run's outcome or reason, the staged workspace's error); then the time from intake until it came to rest; and the tokens it used: the session's usage for the skill flow, the sum the staged agents logged for the staged flow.
@@ -301,13 +303,16 @@ The verdict runs in steps, in this order. Each step is recorded once it is done,
 The staged flow's own end of a ticket does not run: its `PR ready for merge` notice is never sent, and the verdict's closing message takes its place:
 
 ```
-ACME-1 · verdict: skill
+ACME-1 · verdict: skill; nothing to do now
 Ready for review: PR #13 https://github.com/acme-org/acme-app/pull/13
 Closed: PR #12
 Tracker: the "PR opened" comment and the move to review are made.
 Skill run: kept; its worktree is removed.
 Staged workspace: DONE
+The comparison is closed.
 ```
+
+When a tracker write failed, the first line ends `tracker writes left to you` instead, and the last line is `Make the failed tracker writes by hand: Cleave does not try them again.`
 
 **Neither** makes no forge and no tracker write: both PRs stay open as drafts (`Both PRs stay drafts.`), the skill run is dropped and the staged workspace ends, as above.
 
@@ -318,7 +323,7 @@ Removing a worktree at the verdict follows the rule for a dropped run's: never f
 A forge write that fails (a GitHub error, a timeout, a refusal) stops the verdict on its step, as `stuck`:
 
 ```
-ACME-1 · verdict skill not finished: commenting on PR #12 failed: GitHub POST /repos/acme-org/acme-app/issues/12/comments → 502: bad gateway
+ACME-1 · verdict skill not finished, waiting for you: commenting on PR #12 failed: GitHub POST /repos/acme-org/acme-app/issues/12/comments → 502: bad gateway
 Retry continues from that step.
 ```
 

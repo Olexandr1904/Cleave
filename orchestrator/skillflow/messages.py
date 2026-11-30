@@ -53,7 +53,7 @@ def stop_message(run: SkillRun, text: str, notes: Path) -> str:
     with prompts.CONTINUE, whatever the condition."""
     condition = _STOPPED.sub("", run.outcome, count=1).strip()
     return _relaying(run, _stopped(run, condition), text, notes,
-                     tr("Reply with new information to continue; Approve tells it to go on anyway; Drop ends the run."))
+                     tr("Reply with new information to continue, or tap Approve to continue without it; Drop ends the run."))
 
 
 def cleave_stop_message(run: SkillRun, detail: str = "") -> str:

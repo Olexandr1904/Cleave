@@ -166,7 +166,7 @@ The first line says what happened and whether you need to do anything now: `wait
 | When | Message | Buttons |
 |---|---|---|
 | The session asks | `— waiting for your answer: reply or tap below`, its text, `Notes: <path>`, "Reply to answer, or tap Approve to say ok; Drop ends the run." | Approve, Drop |
-| The skill stops | `— stopped, waiting for you: <condition>`, its text, the notes path, "Reply with new information to continue; Approve tells it to go on anyway; Drop ends the run." | Approve, Drop |
+| The skill stops | `— stopped, waiting for you: <condition>`, its text, the notes path, "Reply with new information to continue, or tap Approve to continue without it; Drop ends the run." | Approve, Drop |
 | Cleave stops the run | `— stopped, waiting for you: <reason>`, the details (a failing gate's output, say), "Approve tries this step again; a reply goes to the session; Drop ends the run." | Approve, Drop |
 | After a restart | `— interrupted by a restart at the <step> step; waiting for you`, "Approve continues it; Drop ends it." | Approve, Drop |
 | A result with `needs user: yes` and a change | `— <outcome>: Cleave publishes it now (commit, gates, draft PR); nothing to do now`, its text, the notes path, "What the skill needs from a person is in its report (above, and REPORT.md in the notes). Next: the draft PR message, then the comparison message with the verdict buttons." The run does not wait: the skill's `needs user: yes` is work for a person that its report lists, such as a check on a device after the PR | none |

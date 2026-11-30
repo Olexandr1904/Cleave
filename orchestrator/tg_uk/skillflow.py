@@ -14,8 +14,8 @@ TEXTS: dict[str, str] = {
         "{header} — чекає на вашу відповідь: відповідайте або натисніть кнопку нижче",
     "Reply to answer, or tap Approve to say ok; Drop ends the run.":
         "Дайте відповідь на це повідомлення або натисніть «Схвалити», щоб погодитися; «Скасувати» завершує запуск.",
-    "Reply with new information to continue; Approve tells it to go on anyway; Drop ends the run.":
-        "Щоб продовжити, дайте відповідь із новою інформацією; «Схвалити» каже сесії все одно продовжувати;"
+    "Reply with new information to continue, or tap Approve to continue without it; Drop ends the run.":
+        "Дайте відповідь із новою інформацією, щоб продовжити, або натисніть «Схвалити» — сесія продовжить без неї;"
         " «Скасувати» завершує запуск.",
     "Approve tries this step again; a reply goes to the session; Drop ends the run.":
         "«Схвалити» повторює цей крок; відповідь іде в сесію; «Скасувати» завершує запуск.",

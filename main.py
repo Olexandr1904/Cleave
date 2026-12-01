@@ -24,6 +24,9 @@ from integrations.base.vcs import VCSInterface
 from orchestrator.reviewer.chat import ReviewerChat
 from orchestrator.reviewer.service import RepoContext, _where
 from orchestrator.skillflow.runner import SkillRepo
+from orchestrator.skillflow.store import SkillStore
+from orchestrator.switches import scope_of
+from workspace.workspace import Stage
 
 
 def _build_tracker_for_project(cfg, project_id, on_auth_failure=None):
@@ -187,6 +190,16 @@ def _skill_chat_id(repo_cfg: RepoConfig, global_chat_id: str) -> str:
     return repo_cfg.telegram.default_chat_id or global_chat_id
 
 
+def _skill_off(project_id: str, repo_id: str, repo_cfg: RepoConfig, why: str) -> None:
+    """The startup line of a repo the skill flow cannot serve. A repo on skill always gets one: the
+    staged poll leaves its tickets alone too, so no flow works them. A repo on both only for want of
+    a chat, as before: its tickets are still the staged flow's."""
+    if repo_cfg.ticket_flow == "skill":
+        print(f"  Skill flow: off for {project_id}/{repo_id} ({why}); its tickets are not worked")
+    elif why == "no Telegram chat":
+        print(f"  Skill flow: off for {project_id}/{repo_id} ({why})")
+
+
 def _skill_repos(
     projects: dict[str, LoadedProject],
     vcs_adapters: dict[str, tuple[VCSInterface, RepoConfig]],
@@ -195,18 +208,22 @@ def _skill_repos(
     dry_run: bool,
     telegram: bool,
     global_chat_id: str = "",
+    reviewed: frozenset[str] = frozenset(),
 ) -> list[SkillRepo]:
-    """One skill repo per loaded repo with ticket_flow both (GitHub only, checked at load), a forge
-    adapter and a Telegram chat.
+    """One skill repo per loaded repo with ticket_flow both (GitHub only, checked at load) or skill
+    (a clone target checked at load), a forge adapter and a Telegram chat; reviewed when its scope
+    is in `reviewed`, the scopes reviewer mode owns.
 
-    Its checkout is at skill_dir/repos/<project>/<repo>, with the token its forge adapter was built
-    from: the checkout's redact masks only its own token. A repo without a forge token is skipped
-    with a warning; one without a chat (_skill_chat_id) with a warning and a line. A dry run gets
-    none, and nor does a daemon without Telegram: a run nobody could be told about is never made; a
-    line says the skill flow is off when a repo asked for it.
+    Its checkout is at skill_dir/repos/<project>/<repo>, cloned from its forge's URL as its auth
+    user (clone_target), with the token its forge adapter was built from: the checkout's redact
+    masks only its own token. A repo without a forge token, a chat (_skill_chat_id) or an id of its
+    own is skipped with a warning, and a line (_skill_off). A dry run gets none, and nor does a
+    daemon without Telegram: a run nobody could be told about is never made; a line says the skill
+    flow is off when a repo asked for it.
     """
     wanted = [(project_id, repo_id, repo_cfg) for project_id, project in projects.items()
-              for repo_id, repo_cfg in project.repos.items() if repo_cfg.ticket_flow == "both"]
+              for repo_id, repo_cfg in project.repos.items()
+              if repo_cfg.ticket_flow in ("both", "skill")]
     if not wanted:
         return []
     if dry_run:
@@ -216,12 +233,13 @@ def _skill_repos(
         print("  Skill flow: off (no Telegram)")
         return []
 
-    from orchestrator.reviewer.clone import github_clone_url
+    from config.skill_forge import clone_target
     from orchestrator.skillflow.checkout import SkillCheckout
 
     repos: list[SkillRepo] = []
     for project_id, repo_id, repo_cfg in wanted:
         if repo_id not in vcs_adapters:
+            _skill_off(project_id, repo_id, repo_cfg, "no forge token")
             logger.warning(
                 "Skill flow on for %s/%s, but it has no forge token; not run", project_id, repo_id,
             )
@@ -230,25 +248,99 @@ def _skill_repos(
         # Keyed by repo id alone: the same id in another project keeps that project's adapter, with
         # its token.
         if adapter_cfg is not repo_cfg:
+            _skill_off(project_id, repo_id, repo_cfg, "a repo id two projects share")
             logger.warning(
                 "Skill flow on for %s/%s, but another project has a repo %s too; not run",
                 project_id, repo_id, repo_id,
             )
             continue
         if not _skill_chat_id(repo_cfg, global_chat_id):
-            print(f"  Skill flow: off for {project_id}/{repo_id} (no Telegram chat)")
+            _skill_off(project_id, repo_id, repo_cfg, "no Telegram chat")
             logger.warning(
                 "Skill flow on for %s/%s, but it has no Telegram chat; not run",
                 project_id, repo_id,
             )
             continue
-        github = repo_cfg.vcs.github
+        vcs = repo_cfg.vcs
+        url, auth_user = clone_target(vcs, repo_cfg.git)
+        token = vcs.github.token if vcs.provider == "github" else vcs.gitlab.token
         checkout = SkillCheckout(
-            skill_dir / "repos" / project_id / repo_id, github_clone_url(github.owner, github.repo),
-            repo_cfg.vcs.default_branch, github.token,
+            skill_dir / "repos" / project_id / repo_id, url, vcs.default_branch, token,
+            auth_user=auth_user,
         )
-        repos.append(SkillRepo(project_id, repo_id, repo_cfg, checkout, adapter))
+        repos.append(SkillRepo(
+            project_id, repo_id, repo_cfg, checkout, adapter,
+            reviewed=scope_of(project_id, repo_id) in reviewed,
+        ))
     return repos
+
+
+def _skill_worked(store: SkillStore) -> Callable[[str, str, str], bool]:
+    """(project, repo, ticket) -> whether a standalone run of the ticket exists in the scope, in any
+    state: the staged poll leaves such a ticket alone on a repo moved back from skill."""
+    return lambda project_id, repo_id, ticket_id: any(
+        run.standalone for run in store.runs_for_ticket(scope_of(project_id, repo_id), ticket_id)
+    )
+
+
+def _staged_dir(base_dir: str) -> Callable[[str, str, str], Path]:
+    """(project, repo, ticket) -> the directory of the ticket's staged workspace, the one the staged
+    poll looks for (orchestrator/ingest.py): the label scan skips a ticket whose directory is
+    there."""
+    return lambda project_id, repo_id, ticket_id: (
+        Path(base_dir) / project_id / repo_id / "tickets" / ticket_id
+    )
+
+
+def _staged_active(active_workspaces: Callable[[], list]) -> Callable[[str], bool]:
+    """(ticket) -> whether the staged flow still works the ticket: an active workspace of it that is
+    neither DONE nor ARCHIVED. An explicit take waits for it."""
+    return lambda ticket_id: any(
+        ws.state.ticket_id == ticket_id
+        and ws.state.current_state not in (Stage.DONE, Stage.ARCHIVED)
+        for ws in active_workspaces()
+    )
+
+
+def _tickets_running(switches) -> Callable[[str, str], bool]:
+    """(project, repo) -> whether its tickets run: neither the global tickets switch nor the repo's
+    is paused, the orchestrator's own check."""
+    return lambda project_id, repo_id: switches.is_running("tickets", project_id, repo_id)
+
+
+def _ticket_scan(
+    skill_repos: list[SkillRepo], intake, store: SkillStore, switches, *,
+    projects: dict[str, LoadedProject], tracker_for: Callable, interval_seconds: float,
+    on_polled: Callable[[], None] | None = None,
+):
+    """The label scan for the served repos on skill, every `interval_seconds`, on the projects'
+    live config; `on_polled` is told each time a tracker answers. None when no served repo is on
+    skill: the staged poll takes every other repo's tickets."""
+    if not any(repo.cfg.ticket_flow == "skill" for repo in skill_repos):
+        return None
+    from orchestrator.skillflow.scan import TicketScan
+
+    return TicketScan(
+        projects, tracker_for, intake, store, frozenset(repo.scope for repo in skill_repos),
+        is_running=_tickets_running(switches), on_polled=on_polled or (lambda: None),
+        interval_seconds=interval_seconds,
+    )
+
+
+def _analyze_callback(
+    staged: Callable, intake, switches, *, projects: dict[str, LoadedProject], trackers: Mapping,
+) -> Callable:
+    """The command handler's "analyze KEY": with the skill flow on (an intake), a ticket routed to a
+    repo on skill goes to its entrance and every other one to `staged`, the staged path's; without
+    it, `staged` alone. The pauses refuse a take as they refuse a staged one."""
+    if intake is None:
+        return staged
+    from orchestrator.skillflow.manual import ManualTake
+
+    return ManualTake(
+        projects, trackers, intake, staged=staged, is_running=_tickets_running(switches),
+        paused_globally=lambda: switches.get("tickets") == "paused",
+    )
 
 
 def _reviewer_chat(
@@ -370,11 +462,12 @@ def _recover_posts(posting) -> None:
 
 
 def _start_skill(
-    runner, ready: asyncio.Event, wait: float = FIRST_ROUND_WAIT_SECONDS,
+    runner, ready: asyncio.Event, wait: float = FIRST_ROUND_WAIT_SECONDS, *, scan=None,
 ) -> dict[str, tuple[asyncio.Task, asyncio.Event]]:
     """Start the skill runner with its own stop event, for _stop_background: its start() (the runs
     a dead process left running, interrupted) at once, its loop once `ready` is set, `wait` s at
-    most.
+    most. The label scan, when given, likewise (its loop only) with its own stop event: no tracker
+    is polled before the first round.
 
     Nothing without a runner: no repo runs the skill flow.
     """
@@ -382,7 +475,12 @@ def _start_skill(
         return {}
     stop = asyncio.Event()
     coro = _when_ready(ready, stop, runner.loop, wait, name="Skill runs", start=runner.start)
-    return {"Skill runs": (_start_background("Skill runs", coro), stop)}
+    background = {"Skill runs": (_start_background("Skill runs", coro), stop)}
+    if scan is not None:
+        scan_stop = asyncio.Event()
+        coro = _when_ready(ready, scan_stop, scan.loop, wait, name="Ticket scan")
+        background["Ticket scan"] = (_start_background("Ticket scan", coro), scan_stop)
+    return background
 
 
 async def _stop_background(
@@ -789,6 +887,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             if new_tracker is not None:
                 orchestrator.register_tracker(project_id, new_tracker)
+                trackers[project_id] = new_tracker   # "analyze KEY" asks these too
                 log.info(
                     "Tracker (%s) registered for project %s",
                     new_project.config.tracker.provider, project_id,
@@ -939,21 +1038,32 @@ def main(argv: list[str] | None = None) -> int:
         from_telegram = ", posting from Telegram" if replies_read else ""
         print(f"  Reviewer: {len(reviewer_contexts)} repo(s), jobs on{from_telegram}")
 
-    # Skill flow: with ticket_flow both, each new workspace's ticket also gets a skill run, worked
-    # one at a time in the pipeline's build slot; the replies to its messages are wired with the
-    # command handler. Repos added by hot reload wait for a restart.
+    # Skill flow: with ticket_flow both, each new workspace's ticket also gets a skill run; with
+    # ticket_flow skill, the label scan and "analyze KEY" make the runs, with no workspace. They
+    # are worked one at a time in the pipeline's build slot; the replies to their messages are
+    # wired with the command handler. Repos added by hot reload wait for a restart.
     skill_dir = reviewer_data / "skill"
     global_chat_id = global_config.telegram.default_chat_id
     skill_repos = _skill_repos(
         projects, vcs_adapters, skill_dir, dry_run=args.dry_run, telegram=notifier is not None,
-        global_chat_id=global_chat_id,
+        global_chat_id=global_chat_id, reviewed=_reviewed_scopes(reviewer_contexts),
     )
     skill_runner = None
+    skill_intake = None
     skill_replies = None
     comparison_keeper = None
     comparison_board = None
     from orchestrator.skillflow.chat import SkillChat
-    from orchestrator.skillflow.store import SkillStore
+
+    # One store and one chat for the runner, the intake, the replies and the scan: the
+    # compare-and-set that keeps a reply and the runner apart is a lock inside the one store object.
+    # Likewise one comparison store for the intake, the keeper, the replies and the board. One
+    # connection for the skill runs and the comparisons: the skill store's and the comparison
+    # store's locks each guard only their own writers. The store is built on every daemon: on a repo
+    # moved back from skill, the staged poll leaves alone the tickets a standalone run worked.
+    skill_conn = connect(reviewer_db_path(global_config.reviewer))
+    skill_store = SkillStore(skill_conn)
+    orchestrator.set_skill_worked(_skill_worked(skill_store))
 
     def _scope_language(scope: str) -> str:
         """The Telegram language of a scope ("<project>/<repo>"): its project's."""
@@ -969,13 +1079,6 @@ def main(argv: list[str] | None = None) -> int:
         from orchestrator.skillflow.runner import SkillRunner
         from orchestrator.skillflow.sides import Workspaces
 
-        # One store and one chat for the runner, the intake and the replies: the compare-and-set
-        # that keeps a reply and the runner apart is a lock inside the one store object. Likewise
-        # one comparison store for the intake, the keeper, the replies and the board. One connection
-        # for the skill runs and the comparisons: the skill store's and the comparison store's locks
-        # each guard only their own writers.
-        skill_conn = connect(reviewer_db_path(global_config.reviewer))
-        skill_store = SkillStore(skill_conn)
         comparisons = ComparisonStore(skill_conn)
         skill_chat = SkillChat(notifier, skill_store, translator=translator)
         skill_runs = skill_dir / "runs"
@@ -984,7 +1087,7 @@ def main(argv: list[str] | None = None) -> int:
             slot=orchestrator.build_slot, switches=switches,
             credential_failing=credential_health.failing, get_mode=mode_handler.get_mode,
             runs_dir=skill_runs, secret_paths=secret_paths, event_bus=event_bus,
-            language_of=_scope_language,
+            language_of=_scope_language, tracker_for=orchestrator.get_tracker_for_project,
         )
         # Only here: on a daemon that serves no repo on both, no workspace is compared.
         orchestrator.set_comparisons(comparisons)
@@ -999,10 +1102,15 @@ def main(argv: list[str] | None = None) -> int:
         # Runs only for the repos the runner serves: a repo skipped above, or one added by hot
         # reload, would get runs no runner takes.
         served = frozenset(repo.scope for repo in skill_repos)
-        orchestrator.set_skill_intake(SkillIntake(
+        # A ticket the staged flow worked, or still works, is not taken: its directory is where the
+        # staged poll looks, and an explicit take waits for its workspace.
+        skill_intake = SkillIntake(
             skill_store, skill_runs, lambda repo_cfg: _skill_chat_id(repo_cfg, global_chat_id),
             wake=skill_runner.wake, serves=served.__contains__, comparisons=comparisons,
-        ))
+            default_model=_read_model, staged_dir=_staged_dir(global_config.workspaces.base_dir),
+            staged_active=_staged_active(orchestrator.get_active_workspaces),
+        )
+        orchestrator.set_skill_intake(skill_intake)
         skill_replies = SkillReplies(
             skill_store, skill_chat, skill_runner.wake, comparisons=comparisons,
             wake_keeper=comparison_keeper.wake,
@@ -1017,10 +1125,9 @@ def main(argv: list[str] | None = None) -> int:
 
         # A reply to a message an earlier daemon's skill runs or comparisons sent is answered
         # "the skill flow is off" rather than read as a command.
-        off_store = SkillStore(connect(reviewer_db_path(global_config.reviewer)))
-        if off_store.has_anchors():
+        if skill_store.has_anchors():
             skill_replies = SkillOff(
-                off_store, SkillChat(notifier, off_store),
+                skill_store, SkillChat(notifier, skill_store),
                 language_of=lambda chat_id: chat_language(global_config, projects, chat_id),
             )
 
@@ -1075,7 +1182,10 @@ def main(argv: list[str] | None = None) -> int:
                 jira_base_url=jira_base_url,
                 started_at=datetime.now(timezone.utc).isoformat(),
                 get_trackers=lambda: dict(orchestrator._trackers),
-                analyze_callback=orchestrator.analyze_ticket_ids,
+                analyze_callback=_analyze_callback(
+                    orchestrator.analyze_ticket_ids, skill_intake, switches, projects=projects,
+                    trackers=trackers,
+                ),
                 recent_completions_fn=orchestrator.get_recent_completions,
                 # An empty allowlist locks the bot: no chat is admitted (docs/telegram.md, Allowlist).
                 allowed_chat_ids=allowed_chat_ids,
@@ -1095,6 +1205,15 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"  Telegram CommandHandler wired (allowlist: {len(allowed_chat_ids)} chat id(s))"
             )
+
+    # The label scan, for the served repos on skill; /status counts the last poll from its polls
+    # too.
+    ticket_scan = _ticket_scan(
+        skill_repos, skill_intake, skill_store, switches, projects=projects,
+        tracker_for=orchestrator.get_tracker_for_project,
+        interval_seconds=global_config.defaults.poll_interval_seconds,
+        on_polled=command_handler.update_last_poll_time if command_handler is not None else None,
+    )
 
     print("  Orchestrator initialized. Starting main loop...")
 
@@ -1118,7 +1237,7 @@ def main(argv: list[str] | None = None) -> int:
         reviewer_tasks = _start_reviewer(
             reviewer, review_jobs, review_edits, ready=credential_health.first_round,
         )
-        skill_tasks = _start_skill(skill_runner, credential_health.first_round)
+        skill_tasks = _start_skill(skill_runner, credential_health.first_round, scan=ticket_scan)
         if comparison_keeper is not None:
             # No first-round wait: the keeper calls no CLI.
             keeper_stop = asyncio.Event()

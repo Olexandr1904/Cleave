@@ -116,7 +116,7 @@ So a ticket Cleave moved to in progress always has its run, and a queued run alw
 The scan takes no ticket that:
 
 - **has a run in the repo, in any state**: `pr_open`, `no_change`, `dropped` and `failed` included, and a run made while the repo was on `both`. The trigger label stays on a ticket after its run ends, so without this rule the scan would take it again at every poll. To run a ticket again, send `analyze ACME-1` ([Taking a ticket by hand](#taking-a-ticket-by-hand)).
-- **the staged flow worked.** When the scan meets a ticket with no run whose staged workspace directory is on disk (`<workspaces.base_dir>/<project>/<repo>/tickets/ACME-1`, where the staged poll looks), it records a skip for the ticket (a row of the table `skill_skips` in `reviewer.db`) and takes nothing. It never takes a ticket that has a skip, also once the directory is gone. So on the day a repo moves to `skill`, the labelled tickets the staged flow already worked are not taken again. A labelled ticket whose directory is already gone by then (the age cleanup deletes an `ARCHIVED` workspace older than `workspaces.max_age_days`) gets no skip and is taken: before the move, take the trigger label off an old ticket you do not want worked, or give it an ignore label.
+- **has a skip, or a staged workspace directory on disk.** When the scan meets a ticket that has no run in the repo and whose directory `<workspaces.base_dir>/<project>/<repo>/tickets/ACME-1` (where the staged poll looks) exists, it records a skip for the ticket, a row of the table `skill_skips` in `reviewer.db`, and takes nothing. It never takes a ticket that has a skip, also once the directory is gone. Only the directory counts: a ticket the staged flow worked whose directory is no longer on disk gets no skip, and is taken. Read [Moving a repo between the flows](#moving-a-repo-between-the-flows) before you set a repo to `skill`.
 
 **The queue.** The scan stops taking for a project once the project's runs that still need the runner (`queued`, `running`, `gates` or `deferred`, of all its repos) number its `parallelism.max_concurrent_tickets` (`project.yaml`). Only those count: a run parked for you (`waiting`, `stopped`, `interrupted`) holds no place, since a stop you have not answered yet would otherwise hold back every new ticket of the project. The runner still works one run at a time; the limit says how many runs wait for it.
 
@@ -193,11 +193,39 @@ A ticket on a `skill` repo has no card on the dashboard yet: it has no workspace
 
 `ticket_flow` is read at start: change it in the repo's YAML and restart.
 
+**What the first scan takes.** After a move from `staged` or `both` to `skill`, the first scan takes every ticket of the repo that the poll returns, that has no skill run or skip in the repo and that has no workspace directory on disk (`<workspaces.base_dir>/<project>/<repo>/tickets/<key>`). The poll returns tickets in any status, done or closed included: on Jira, every ticket of the project with every trigger label and none of the ignore labels; on Trello, every card of the board that is not archived, on any list. Each ticket it takes is moved to its in-progress status and gets a skill run, which can end in a new PR and the move to in review: as many at once as [the queue](#when-a-ticket-is-taken) allows, the rest at the following scans. In practice those are:
+
+- a ticket the staged flow worked whose workspace was archived (from the dashboard, or by a comparison verdict) and then deleted. On every cycle of the staged loop the age cleanup deletes each `ARCHIVED` workspace started at least `workspaces.max_age_days` days ago (`global.yaml`, default 7). A `DONE` workspace is never deleted;
+- a labelled ticket the staged flow never took: one labelled since its last poll, or one it held back (paused tickets, a full project).
+
+A ticket whose directory is on disk gets a skip instead and is never taken by the scan. Cleave sends nothing when it takes a ticket, so check before the move which tickets the first scan will take:
+
+1. List the repo's labelled tickets. On Jira, paste into the issue search the poll's own query with the repo's label added. `<PROJECT>` is `tracker.jira.project_key`; write one `labels = "…"` for each of `tracker.jira.trigger_labels`; the `NOT IN` list is `tracker.jira.ignore_labels`, left out when there are none; `<repo label>` is the repo's `tracker_label`:
+   ```
+   project = <PROJECT> AND labels = "<trigger label>" AND labels = "<repo label>" AND labels NOT IN ("<ignore label>") ORDER BY priority ASC, created ASC
+   ```
+   It lists at least every ticket the scan can take for the repo. Trello has no such query: look on the board, on every list, for the cards that carry every trigger label and the repo's label and no ignore label. A card's key is the short code in its link (`trello.com/c/<key>/…`).
+2. List the repo's workspace directories, and the tickets that have a skill run in the repo:
+   ```bash
+   ls <workspaces.base_dir>/<project>/<repo>/tickets/
+   sqlite3 -readonly ~/CleaveData/reviewer/reviewer.db "SELECT DISTINCT ticket_id FROM skill_runs WHERE scope = '<project>/<repo>'"
+   ```
+3. Every key of step 1 that is in neither list of step 2 will be taken. Before the move, take the trigger label off each one that must not be worked, or give it an ignore label. Leave the ones you want worked.
+
+After the first scan (once the first round of credential checks is done, two minutes after the restart at most), see what it skipped and what it took:
+
+```bash
+sqlite3 -readonly ~/CleaveData/reviewer/reviewer.db \
+  "SELECT ticket_id, reason, created_at FROM skill_skips WHERE scope = '<project>/<repo>' ORDER BY created_at"
+sqlite3 -readonly ~/CleaveData/reviewer/reviewer.db \
+  "SELECT ticket_id, state, created_at FROM skill_runs WHERE scope = '<project>/<repo>' AND json_extract(data, '$.standalone') = 1 ORDER BY created_at"
+```
+
+A run you did not want can be dropped only once a message of it with the Drop button comes (a question or a stop, say), and it may go on to its PR without one. Until you decide, `tickets pause <project>/<repo>` keeps the repo's queued runs from starting. Its ticket is already in progress in the tracker: move it back by hand.
+
 **From `both` to `skill`.** Give every comparison of the repo its verdict first. The repo is still served, so the comparison keeper still works its open comparisons, but their staged workspaces are no longer compared: each goes back to the staged flow's own PR review on its draft `[staged]` PR, with the tracker writes not made, and its review comments are answered, as in [Turning it off](#turning-it-off).
 
 **Staged workspaces still working** when the repo moves to `skill` are worked to their end by the staged flow, as on a `staged` repo: a ready PR, its tracker writes, its PR review. Their tickets get no run meanwhile: the scan records a skip for each (its workspace directory is on disk), and `analyze` answers `already active` until the workspace is `DONE` or `ARCHIVED`.
-
-**The first scan** after the move records skips for the labelled tickets whose workspace directory is on disk and takes only the others; see [When a ticket is taken](#when-a-ticket-is-taken) for a ticket whose directory the age cleanup already removed.
 
 **Back to `staged` or `both`.** The staged poll then skips a ticket that has a run made on `skill`, in any state, as it skips one whose workspace directory is on disk: it does not take a ticket the skill flow worked. `analyze ACME-1` still takes it into the staged flow; on `both` it then gets a compared run only when every earlier run of it has ended (see [When a run is created](#when-a-run-is-created)). A run made on `skill` keeps its kind: on `both` it is still worked and publishes as on `skill` (a ready PR and the tracker writes, no comparison); on `staged` it waits, as a run of a repo that is not served.
 

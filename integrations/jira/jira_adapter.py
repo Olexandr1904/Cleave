@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 MAX_RETRIES = 3
 RETRY_BACKOFF = [1, 2, 4]  # seconds
 TIMEOUT = 30  # seconds
+MAX_POLL_PAGES = 20  # a Jira that keeps offering a next page must not hold the poll for good
 
 
 class JiraAdapter(TrackerInterface):
@@ -160,13 +161,31 @@ class JiraAdapter(TrackerInterface):
         )
 
     async def poll_tickets(self) -> list[TicketData]:
-        """Fetch tickets matching trigger criteria."""
+        """Fetch tickets matching trigger criteria, every page of them.
+
+        The label stays on a ticket for good, so a poll that read only the first page would never see the rest.
+        """
         jql = self._build_todo_jql()
-        data = await self._request(
-            "POST", "/search/jql",
-            json={"jql": jql, "maxResults": 50, "fields": ["summary", "description", "status", "priority", "labels", "assignee", "reporter", "created", "issuetype", "customfield_10020", "issuelinks", "attachment"]},
-        )
-        issues = data.get("issues", [])
+        body: dict[str, Any] = {
+            "jql": jql, "maxResults": 50,
+            "fields": ["summary", "description", "status", "priority", "labels", "assignee", "reporter", "created",
+                       "issuetype", "customfield_10020", "issuelinks", "attachment"],
+        }
+        issues: list[dict] = []
+        tokens: set[str] = set()
+        for page in range(1, MAX_POLL_PAGES + 1):
+            data = await self._request("POST", "/search/jql", json=body)
+            issues.extend(data.get("issues", []))
+            token = data.get("nextPageToken")
+            if not token:
+                break
+            if token in tokens or page == MAX_POLL_PAGES:
+                logger.warning(
+                    "Jira poll stopped at page %d although Jira offered another: %d issues read", page, len(issues),
+                )
+                break
+            tokens.add(token)
+            body = {**body, "nextPageToken": token}
         tickets = []
         for issue in issues:
             ticket = self._parse_ticket(issue)

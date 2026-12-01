@@ -148,6 +148,7 @@ async def poll_and_create_workspaces(
     create_workspace_fn: Any = None,
     is_repo_running: Callable[[str, str], bool] | None = None,
     on_polled: Callable[[], None] | None = None,
+    skill_worked: Callable[[str, str, str], bool] | None = None,
 ) -> list[Workspace]:
     """Poll each project's tracker for new tickets and create workspaces.
 
@@ -155,6 +156,10 @@ async def poll_and_create_workspaces(
 
     `on_polled`: called each time a tracker answered a poll (not when the poll
     raised, nor for a project that was not polled).
+
+    `skill_worked`: (project_id, repo_id, ticket_id) -> whether a standalone
+    skill run of the ticket exists; such a ticket is skipped, as one whose
+    workspace directory is on disk.
 
     `create_workspace_fn`: optional callable used to create a workspace for a
     routed ticket. Defaults to the module-level `create_workspace_for_ticket`.
@@ -174,6 +179,10 @@ async def poll_and_create_workspaces(
             is_repo_running is not None and repo_ids
             and not any(is_repo_running(project_id, repo_id) for repo_id in repo_ids)
         ):
+            continue
+
+        # The tickets of a repo on "skill" are the skill flow's: a project with no other repo has none for this poll.
+        if repo_ids and not any(project.repos[repo_id].ticket_flow in ("staged", "both") for repo_id in repo_ids):
             continue
 
         tracker_cfg = project.config.tracker
@@ -235,6 +244,8 @@ async def poll_and_create_workspaces(
         for pt in prioritized:
             if is_repo_running is not None and not is_repo_running(project_id, pt.repo_id):
                 continue
+            if project.repos[pt.repo_id].ticket_flow == "skill":
+                continue
 
             if active_count >= max_parallel:
                 logger.info(
@@ -257,6 +268,10 @@ async def poll_and_create_workspaces(
             ws_dir = Path(global_config.workspaces.base_dir) / project_id / pt.repo_id / "tickets" / pt.ticket.id
             if ws_dir.exists():
                 logger.debug("Workspace on disk for %s — skipping", pt.ticket.id)
+                continue
+            # A repo moved back from "skill": a ticket the skill flow worked stays its own.
+            if skill_worked is not None and skill_worked(project_id, pt.repo_id, pt.ticket.id):
+                logger.debug("Standalone skill run for %s — skipping", pt.ticket.id)
                 continue
 
             repo_config = project.repos.get(pt.repo_id)
@@ -358,6 +373,9 @@ async def analyze_ticket_ids(
         repo_config = project.repos.get(pt.repo_id)
         if not repo_config:
             result["invalid"].append(f"{found_ticket.id}: repo {pt.repo_id} not loaded")
+            continue
+        if repo_config.ticket_flow == "skill":
+            result["invalid"].append(f"{found_ticket.id}: its repo runs the skill flow")
             continue
 
         if is_repo_running is not None and not is_repo_running(pt.project_id, pt.repo_id):

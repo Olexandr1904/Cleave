@@ -144,7 +144,7 @@ def _ticket(tid, label):
     return TicketData(id=tid, url="u", summary="s", description="d", labels=["ai-pipeline", label])
 
 
-async def _poll(tmp_path, tracker, project, gate, create):
+async def _poll(tmp_path, tracker, project, gate, create, **kw):
     from config.schemas import GlobalConfig, WorkspacesConfig
     from orchestrator.ingest import poll_and_create_workspaces
     return await poll_and_create_workspaces(
@@ -152,7 +152,7 @@ async def _poll(tmp_path, tracker, project, gate, create):
         global_config=GlobalConfig(workspaces=WorkspacesConfig(base_dir=str(tmp_path))),
         workspace_manager=MagicMock(), default_model_provider=lambda: "m", repo_vcs={},
         notifier=None, dry_run=False, event_bus=None, create_workspace_fn=create,
-        is_repo_running=gate)
+        is_repo_running=gate, **kw)
 
 
 @pytest.mark.asyncio
@@ -169,6 +169,54 @@ async def test_poll_creates_no_workspace_for_paused_repo(tmp_path):
     create = AsyncMock(return_value=MagicMock())
     await _poll(tmp_path, tracker, _two_repo_project(), lambda p, r: r == "b", create)
     assert [c.args[0].ticket.id for c in create.await_args_list] == ["ACME-2"]
+
+
+@pytest.mark.asyncio
+async def test_the_staged_poll_leaves_a_skill_repos_tickets(tmp_path):
+    project = _two_repo_project()
+    project.repos["a"].ticket_flow = "skill"
+    tracker = AsyncMock()
+    tracker.poll_tickets.return_value = [_ticket("ACME-1", "la"), _ticket("ACME-2", "lb")]
+    create = AsyncMock(return_value=MagicMock())
+    await _poll(tmp_path, tracker, project, None, create)
+    assert [c.args[0].ticket.id for c in create.await_args_list] == ["ACME-2"]
+
+
+@pytest.mark.asyncio
+async def test_a_project_with_only_skill_repos_is_not_polled_by_the_staged_flow(tmp_path):
+    project = _two_repo_project()
+    for repo in project.repos.values():
+        repo.ticket_flow = "skill"
+    tracker = AsyncMock()
+    await _poll(tmp_path, tracker, project, None, AsyncMock())
+    tracker.poll_tickets.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_staged_poll_skips_a_ticket_a_standalone_run_worked(tmp_path):
+    project = _two_repo_project()   # repo "a" back on "staged" after a time on "skill"
+    tracker = AsyncMock()
+    tracker.poll_tickets.return_value = [_ticket("ACME-1", "la"), _ticket("ACME-2", "la")]
+    create = AsyncMock(return_value=MagicMock())
+    await _poll(tmp_path, tracker, project, None, create,
+                skill_worked=lambda p, r, t: (p, r, t) == ("acme", "a", "ACME-1"))
+    assert [c.args[0].ticket.id for c in create.await_args_list] == ["ACME-2"]
+
+
+@pytest.mark.asyncio
+async def test_staged_analyze_refuses_a_skill_repos_ticket():
+    from orchestrator.ingest import analyze_ticket_ids
+    project = _two_repo_project()
+    project.repos["a"].ticket_flow = "skill"
+    tracker = AsyncMock()
+    tracker.get_ticket.return_value = _ticket("ACME-1", "la")
+    create = AsyncMock()
+    result = await analyze_ticket_ids(
+        ["ACME-1"], trackers={"acme": tracker}, projects={"acme": project},
+        active_workspaces=[], workspace_manager=MagicMock(), default_model_provider=lambda: "m",
+        repo_vcs={}, dry_run=False, create_workspace_fn=create)
+    assert result["invalid"] == ["ACME-1: its repo runs the skill flow"]
+    create.assert_not_awaited()
 
 
 async def _analyze_paused(create, **gates):

@@ -252,6 +252,11 @@ class Orchestrator:
         """Attach the ComparisonStore that says which tickets are compared with the skill flow."""
         self._comparisons = comparisons
 
+    def set_skill_worked(self, skill_worked: Callable[[str, str, str], bool]) -> None:
+        """Attach `(project_id, repo_id, ticket_id) -> whether a standalone skill run of the ticket exists`: the
+        staged poll skips such a ticket on a repo moved back from ticket_flow "skill"."""
+        self._skill_worked = skill_worked
+
     def set_poll_listener(self, on_polled: Callable[[], None]) -> None:
         """Call `on_polled` each time a tracker answers a poll (/status counts "Last Jira poll" from it)."""
         self._on_polled = on_polled
@@ -370,6 +375,7 @@ class Orchestrator:
             create_workspace_fn=self._create_workspace,
             is_repo_running=self._tickets_running,
             on_polled=getattr(self, "_on_polled", None),
+            skill_worked=getattr(self, "_skill_worked", None),
         )
         self._active_workspaces.extend(new_workspaces)
 

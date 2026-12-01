@@ -66,6 +66,37 @@ class TestJiraPollTickets:
         tickets = await adapter.poll_tickets()
         assert tickets == []
 
+    async def test_the_poll_reads_every_page(self, adapter):
+        request = AsyncMock(side_effect=[
+            {"issues": [MOCK_ISSUE], "nextPageToken": "t1"},
+            {"issues": [{**MOCK_ISSUE, "key": "TEST-124"}]},
+        ])
+        with patch.object(adapter, "_request", request):
+            tickets = await adapter.poll_tickets()
+        assert [t.id for t in tickets] == ["TEST-123", "TEST-124"]
+        first, second = (c.kwargs["json"] for c in request.await_args_list)
+        assert "nextPageToken" not in first
+        assert second["nextPageToken"] == "t1"
+
+    async def test_a_poll_that_never_ends_stops_after_twenty_pages(self, adapter, caplog):
+        # Each answer offers one more page, with a token never seen before.
+        request = AsyncMock(side_effect=(
+            {"issues": [{**MOCK_ISSUE, "key": f"TEST-{n}"}], "nextPageToken": f"t{n}"} for n in range(1, 100)
+        ))
+        with patch.object(adapter, "_request", request):
+            tickets = await adapter.poll_tickets()
+        assert request.await_count == 20
+        assert [t.id for t in tickets] == [f"TEST-{n}" for n in range(1, 21)]
+        assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
+
+    async def test_a_poll_whose_page_token_repeats_stops_there(self, adapter, caplog):
+        request = AsyncMock(return_value={"issues": [MOCK_ISSUE], "nextPageToken": "t1"})
+        with patch.object(adapter, "_request", request):
+            tickets = await adapter.poll_tickets()
+        assert request.await_count == 2
+        assert [t.id for t in tickets] == ["TEST-123", "TEST-123"]
+        assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
+
 
 class TestJiraGetTicket:
     @respx.mock

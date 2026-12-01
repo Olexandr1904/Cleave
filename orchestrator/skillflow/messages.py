@@ -49,11 +49,11 @@ def waiting_message(run: SkillRun, text: str, notes: Path) -> str:
 
 
 def stop_message(run: SkillRun, text: str, notes: Path) -> str:
-    """The skill's own stop: its outcome, "stopped: <condition>", gives the condition. Approve resumes the session
-    with prompts.CONTINUE, whatever the condition."""
+    """The skill's own stop: its outcome, "stopped: <condition>", gives the condition. Approve says ok to it, as to a
+    question (prompts.resume_prompt)."""
     condition = _STOPPED.sub("", run.outcome, count=1).strip()
     return _relaying(run, _stopped(run, condition), text, notes,
-                     tr("Reply with new information to continue, or tap Approve to continue without it; Drop ends the run."))
+                     tr("Reply to answer, or tap Approve to say ok; Drop ends the run."))
 
 
 def cleave_stop_message(run: SkillRun, detail: str = "") -> str:

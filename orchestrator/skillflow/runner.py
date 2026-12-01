@@ -340,7 +340,7 @@ class SkillRunner(PublishSteps):
         return first_prompt(run, repo.cfg.skill_flow, facts)
 
     async def _turn(self, repo: SkillRepo, run: SkillRun, prompt: str, resume: bool) -> TurnOutcome:
-        """One session turn, in the slot, its usage added to the run; an ok or failed outcome. A usage limit or a
+        """One session turn, in the slot, its usage counted in the run; an ok or failed outcome. A usage limit or a
         failing login defers the run (Deferred)."""
         env = self._env(repo)
         async with self._slot:
@@ -353,9 +353,12 @@ class SkillRunner(PublishSteps):
             outcome = await run_turn(
                 self._llm, checkout_dir=repo.checkout.path, session_dir=self._runs_dir / run.id / "session",
                 prompt=prompt, session_id=run.session_id, resume=resume, model=run.model, cfg=repo.cfg.skill_flow,
-                secret_paths=self._secret_paths, env=env, turn=run.turn_count,
+                secret_paths=self._secret_paths, env=env, turn=run.turn_count, interactive=not run.unattended,
             )
-        run.cost_usd += outcome.cost_usd
+        # The CLI's total_cost_usd counts from the session's start, its resumed turns included; a failed turn
+        # reports none. A run has one session that reports a cost: the cold start replaces only a session none of
+        # whose turns ended ok.
+        run.cost_usd = max(run.cost_usd, outcome.cost_usd)
         run.turns += outcome.turns
         run.tokens_in += outcome.tokens_in
         run.tokens_out += outcome.tokens_out

@@ -26,6 +26,13 @@ DENY = (
     "Bash(git remote:*)", "Bash(git config:*)", "Bash(git credential:*)",
     "Read(~/.git-credentials)", "Read(~/.netrc)", "Read(~/.config/gh/**)",
 )
+# A manual run's session that passes a skill `unattended` skips the skill's stop before code (seen live: sessions
+# added it themselves). The hook reads the call's JSON on stdin; exit 2 refuses the call and hands the session the
+# stderr line.
+_INTERACTIVE_HOOKS = {"PreToolUse": [{"matcher": "Skill", "hooks": [{"type": "command", "command": (
+    "/usr/bin/grep -Eq '\"tool_input\" *: *[{][^}]*unattended' && "
+    "{ echo 'This session is interactive: call the skill without unattended, and make its stops.' >&2; exit 2; }; "
+    "exit 0")}]}]}
 # The CLI's wording when --resume names a session id it does not know: the cut turn ended before the CLI made the
 # session, so it starts cold. Any other failure of that resume may leave a session that holds work.
 _NO_SESSION = "no conversation found"
@@ -69,22 +76,27 @@ def skill_env(
     }
 
 
-def skill_settings_json(secret_paths: list[Path]) -> dict:
-    """Cleave's own settings file for the session: the DENY rules and a Read deny for each secret. No sandbox: the
-    session builds and needs the host's toolchain."""
-    return {"permissions": {"deny": [*DENY, *(f"Read({s})" for s in _secret_rules(secret_paths))]}}
+def skill_settings_json(secret_paths: list[Path], *, interactive: bool) -> dict:
+    """Cleave's own settings file for the session: the DENY rules and a Read deny for each secret; for a manual
+    run's session, the hook that refuses a skill its unattended mode. No sandbox: the session builds and needs the
+    host's toolchain."""
+    settings: dict = {"permissions": {"deny": [*DENY, *(f"Read({s})" for s in _secret_rules(secret_paths))]}}
+    if interactive:
+        settings["hooks"] = _INTERACTIVE_HOOKS
+    return settings
 
 
 async def run_turn(
     llm, *, checkout_dir: Path, session_dir: Path, prompt: str, session_id: str, resume: bool, model: str,
-    cfg: SkillFlowConfig, secret_paths: list[Path], env: dict[str, str], turn: int,
+    cfg: SkillFlowConfig, secret_paths: list[Path], env: dict[str, str], turn: int, interactive: bool,
 ) -> TurnOutcome:
     """Run one turn of the skill session and classify how it ended; never raises for a failed run. A failed
     --resume fails the turn: a cold start would drop the session's work so far. --strict-mcp-config without
     --mcp-config: no MCP server configured on the host loads."""
     session_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     settings = session_dir / "settings.json"
-    settings.write_text(json.dumps(skill_settings_json(secret_paths), indent=2) + "\n", encoding="utf-8")
+    settings.write_text(json.dumps(skill_settings_json(secret_paths, interactive=interactive), indent=2) + "\n",
+                        encoding="utf-8")
     try:
         response = await llm.execute_in_workspace(
             prompt=prompt,

@@ -125,6 +125,24 @@ async def test_approve_continues_from_the_step(rig, state, phase):
     assert (got.state, got.phase) == ("queued", phase) and rig.answers[-1] == f"ACME-1 · Continuing from the {phase} step."
 
 
+async def test_approve_on_the_skills_own_stop_says_ok(rig):
+    # Seen live: Approve on the skill's stop sent "Continue where you stopped.", which the session took as consent
+    # to implement a plan the operator had not seen. The skill waits for an "ok" at its stops as at its questions.
+    run = rig.parked("stopped", outcome="stopped: no-plan")
+    await rig.replies.handle_callback("sk_ok", run.id, CHAT, rig.message_id)
+    got = rig.store.run(run.id)
+    assert (got.state, got.approved, got.pending) == ("queued", True, "")
+    assert rig.answers[-1] == "ACME-1 · Approved — the session goes on."
+
+
+async def test_approve_on_cleaves_own_stop_in_the_work_step_tries_it_again(rig):
+    run = rig.parked("stopped", reason="session failed: Claude Code CLI timed out after 14400s")
+    await rig.replies.handle_callback("sk_ok", run.id, CHAT, rig.message_id)
+    got = rig.store.run(run.id)
+    assert (got.state, got.approved) == ("queued", False)
+    assert rig.answers[-1] == "ACME-1 · Continuing from the work step."
+
+
 @pytest.mark.parametrize("state", ["queued", "deferred", "waiting", "stopped", "interrupted"])
 async def test_drop(rig, state):
     run = rig.parked(state)
@@ -241,7 +259,9 @@ async def test_a_text_reply_starts_from_the_work_step_and_clears_the_approval(ri
 @pytest.mark.parametrize("act", [_tap("sk_ok"), _say("ok")], ids=["approve", "ok-word"])
 @pytest.mark.parametrize("state", ["stopped", "interrupted"])
 async def test_approve_gives_a_fresh_deferral_count(rig, act, state):
-    run = rig.parked(state, deferrals=3)
+    # Cleave's own stops: the third deferral in a row, the restart.
+    reason = "deferred 3 times (usage limit or claude login)" if state == "stopped" else "daemon restarted"
+    run = rig.parked(state, deferrals=3, reason=reason)
     await act(rig, run, rig.message_id)
     got = rig.store.run(run.id)
     assert (got.state, got.deferrals) == ("queued", 0)
@@ -250,7 +270,7 @@ async def test_approve_gives_a_fresh_deferral_count(rig, act, state):
 @pytest.mark.parametrize("data", [{"pending": "the test is flaky, skip LoginTest"}, {"approved": True}])
 async def test_approve_keeps_what_the_next_turn_carries(rig, data):
     """A reply not yet used (a run stopped before its session started) and an approval not yet used stay."""
-    run = rig.parked("stopped", **data)
+    run = rig.parked("stopped", reason="session failed: Claude Code CLI timed out after 14400s", **data)
     await rig.replies.handle_callback("sk_ok", run.id, CHAT, rig.message_id)
     got = rig.store.run(run.id)
     assert (got.state, got.pending, got.approved) == ("queued", data.get("pending", ""), data.get("approved", False))

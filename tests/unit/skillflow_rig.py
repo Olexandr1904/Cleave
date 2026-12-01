@@ -150,8 +150,9 @@ class FakeVcs:
 
 
 class FakeLLM:
-    """execute_in_workspace records its keyword arguments and answers the next text as a response, or raises the
-    next exception; on_call runs inside the call, after_call[i] once call i has its answer."""
+    """execute_in_workspace records its keyword arguments and answers the next text as a response (an LLMResponse
+    as it is), or raises the next exception; on_call runs inside the call, after_call[i] once call i has its
+    answer."""
 
     def __init__(self, items):
         self.items, self.calls, self.on_call, self.after_call = list(items), [], None, {}
@@ -165,6 +166,8 @@ class FakeLLM:
             hook()
         if isinstance(item, BaseException):
             raise item
+        if isinstance(item, LLMResponse):
+            return item
         return LLMResponse(item, input_tokens=1000, output_tokens=200, cost_usd=0.5, num_turns=3)
 
 

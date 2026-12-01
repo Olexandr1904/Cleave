@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sqlite3
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
 from integrations.llm.claude_code_adapter import CLIError, QuotaExhaustedError
+from integrations.llm.llm_interface import LLMResponse
 from orchestrator.skillflow import runner as runner_module
 from orchestrator.skillflow.checkout import CheckoutError
 from orchestrator.skillflow.messages import parked_buttons
@@ -53,7 +56,7 @@ async def test_a_result_with_its_worktree_there_names_none_missing(tmp_path):
 async def test_manual_mode_waits_for_the_operator(tmp_path):
     rig = Rig(tmp_path, mode="manual", texts=["Here is the plan. Reply ok."])
     run = await rig.go()
-    assert run.state == "waiting" and "unattended`" not in rig.llm.calls[0]["prompt"]
+    assert run.state == "waiting" and "Arguments: `ACME-1`\n" in rig.llm.calls[0]["prompt"]
     sent = rig.notifier.sent[-1]
     assert "Here is the plan. Reply ok." in sent.text and [b.action for b in sent.buttons] == [f"sk_ok:{run.id}", f"sk_drop:{run.id}"]
     assert rig.store.anchor("-100", sent.message_id) == run.id
@@ -270,12 +273,29 @@ async def test_a_result_notes_status_line_goes_out_untranslated(tmp_path, monkey
     note = rig.notifier.sent[0].text
     assert f"\n\n{status}\nUK Open: record the screenshot goldens.\n\n" in note and "UK ACME-1" not in note
 
-async def test_tokens_cost_and_turns_add_up_over_the_turns(tmp_path):
-    rig = Rig(tmp_path, mode="manual", texts=["Plan. Reply ok.", RESULT])
+async def test_tokens_and_turns_add_up_and_the_cost_is_the_sessions_last_count(tmp_path):
+    # The CLI's total_cost_usd counts from the session's start, a --resume included; its tokens and turns are the
+    # turn's own. Seen live: 3.09, then 19.35 for a turn that spent 16.26, then 20.15 for a commit turn of 78 s.
+    rig = Rig(tmp_path, mode="manual", texts=[
+        LLMResponse("Plan. Reply ok.", input_tokens=1000, output_tokens=200, cost_usd=3.09, num_turns=59),
+        TIMEOUT,    # a failed turn reports no cost
+        LLMResponse(RESULT, input_tokens=1500, output_tokens=300, cost_usd=19.35, num_turns=76)])
     run = await rig.go()
     rig.store.claim(run.id, ("waiting",), NOW, "queued", approved=True)
     run = await rig.go()
-    assert (run.tokens_in, run.tokens_out, run.cost_usd, run.turns, run.turn_count) == (2000, 400, 1.0, 6, 2)
+    assert (run.state, run.cost_usd) == ("stopped", 3.09)
+    rig.store.claim(run.id, ("stopped",), NOW, "queued")
+    run = await rig.go()
+    assert (run.tokens_in, run.tokens_out, run.cost_usd, run.turns, run.turn_count) == (2500, 500, 19.35, 135, 3)
+
+
+@pytest.mark.parametrize("mode, hooked", [("manual", True), ("auto", False)])
+async def test_only_a_manual_runs_session_is_kept_from_calling_the_skill_unattended(tmp_path, mode, hooked):
+    rig = Rig(tmp_path, mode=mode, texts=[RESULT])
+    await rig.go()
+    args = rig.llm.calls[0]["extra_args"]
+    settings = json.loads(Path(args[args.index("--settings") + 1]).read_text())
+    assert ("hooks" in settings) is hooked
 
 async def test_a_build_variable_gone_before_a_later_turn_stops_the_run(tmp_path):
     rig = Rig(tmp_path, mode="manual", texts=["Plan. Reply ok."])

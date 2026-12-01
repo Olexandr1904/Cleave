@@ -81,7 +81,7 @@ skill_flow:
 | `effort` | `""` | Passed to `claude --effort`. Empty: the CLI's default. |
 | `timeout_seconds` | `14400` | The wall-clock limit of one session turn. A turn over it stops the run (`session failed`). |
 
-The base branch is the repo's `vcs.default_branch`. The mode is the daemon's, read when a run is prepared for its first turn. In auto mode Cleave passes the skill its `unattended` argument; in manual mode it does not, and adds a note that the final message of each turn is relayed to you and your reply comes back. Whether the skill stops before code, and waits for your Approve, is the skill's own behaviour in that mode.
+The base branch is the repo's `vcs.default_branch`. The mode is the daemon's, read when a run is prepared for its first turn. In auto mode Cleave passes the skill its `unattended` argument; in manual mode it does not, tells the session to keep the skill interactive (never `unattended`, every stop and question of that mode made, the stop before code included), and adds a note that the final message of each turn is relayed to you and your reply comes back. A hook in Cleave's settings file for a manual run's session refuses a Skill call that passes `unattended` (sessions told only that they run inside an orchestrator added it themselves and skipped the stop before code). Whether the skill stops before code, and waits for your Approve, is the skill's own behaviour in its interactive mode.
 
 ## How a run goes
 
@@ -95,7 +95,7 @@ At start the runner waits for the first round of credential checks (two minutes 
 
 **Prepare.** Cleave fetches every branch from GitHub, moves the checkout to `origin/<base>` (detached, never forced: local changes that the move would overwrite stop the run; other local changes and untracked files are carried along), checks `required_files` and `build_env`, writes the ticket's files to `<notes_dir>/ticket/` (an earlier copy there is replaced), and reads the host facts: the other branches and open PRs that carry the ticket key, with the staged flow's own branch left out. A branch name or PR title carries the key as a whole key, in any case: not right after a letter or digit and not followed by a digit, so `ACME-1` is in `feature/ACME-1-login`, `acme-1-fix` and `(ACME-1)`, but not in `XACME-1-login` or `ACME-10`.
 
-**The session.** The first prompt names the skill and its arguments (`ACME-1`, or `ACME-1 unattended` in auto mode) and gives the host notes: where the ticket is, that `origin/<base>` is current, that the session has no network credentials, the assignee and status at intake, the other branches and PRs, and `host_notes`. In manual mode it also says that the final message of every turn goes to you and your reply comes back.
+**The session.** The first prompt names the skill and its arguments (`ACME-1`, or `ACME-1 unattended` in auto mode) and gives the host notes: where the ticket is, that `origin/<base>` is current, that the session has no network credentials, the assignee and status at intake, the other branches and PRs, and `host_notes`. In manual mode it also says that the session is interactive and that the final message of every turn goes to you and your reply comes back.
 
 **A turn's end.** Cleave reads the first line of the session's final message:
 
@@ -145,11 +145,13 @@ A run moves through four steps: work, commit, gates, push. It parks in the step 
 
 After a turn that did not end normally (a limit, a failed login, a crash, a restart), what the session gets next depends on where it was cut:
 
-- a later work turn that was cut (the session had already ended a turn): the next message says the previous turn was cut short, then carries your reply, the approval or "Continue where you stopped.";
+- a later work turn that was cut (the session had already ended a turn): the next message says the previous turn was cut short, then carries your reply, the approval or Cleave's "Continue where you stopped." (see below);
 - a cut first turn with a reply since: the same, resuming the session;
-- a cut first turn with nothing since: only "Continue where you stopped.", resuming the session;
+- a cut first turn with nothing since: only Cleave's "Continue where you stopped.", resuming the session;
 - a cut commit turn: the commit request is sent again, with the cut-short line in front;
 - a cut gate-fix turn: the commit check and the gates run again first, and when a gate still fails the fix request goes out, with the cut-short line in front.
+
+"Continue where you stopped." goes on to say that the message is Cleave's, not yours: it answers and approves nothing, and a stop or question of the skill's for you still comes. A bare "Continue" was once taken as consent and went past the stop before code.
 
 After a cut first turn, with a reply since or with nothing, when the CLI knows no session of that id (the cut came before it made one), Cleave starts a fresh session with the first prompt instead; the text of a reply goes into that first prompt (`The operator adds: …`).
 
@@ -166,7 +168,7 @@ The first line says what happened and whether you need to do anything now: `wait
 | When | Message | Buttons |
 |---|---|---|
 | The session asks | `— waiting for your answer: reply or tap below`, its text, `Notes: <path>`, "Reply to answer, or tap Approve to say ok; Drop ends the run." | Approve, Drop |
-| The skill stops | `— stopped, waiting for you: <condition>`, its text, the notes path, "Reply with new information to continue, or tap Approve to continue without it; Drop ends the run." | Approve, Drop |
+| The skill stops | `— stopped, waiting for you: <condition>`, its text, the notes path, "Reply to answer, or tap Approve to say ok; Drop ends the run." | Approve, Drop |
 | Cleave stops the run | `— stopped, waiting for you: <reason>`, the details (a failing gate's output, say), "Approve tries this step again; a reply goes to the session; Drop ends the run." | Approve, Drop |
 | After a restart | `— interrupted by a restart at the <step> step; waiting for you`, "Approve continues it; Drop ends it." | Approve, Drop |
 | A result with `needs user: yes` and a change | `— <outcome>: Cleave publishes it now (commit, gates, draft PR); nothing to do now`, its text, the notes path, "What the skill needs from a person is in its report (above, and REPORT.md in the notes). Next: the draft PR message, then the comparison message with the verdict buttons." The run does not wait: the skill's `needs user: yes` is work for a person that its report lists, such as a check on a device after the PR | none |
@@ -197,8 +199,8 @@ What each state takes:
 
 | State | Text reply | Approve | Drop |
 |---|---|---|---|
-| `waiting` | resumes the session with your text | sends the session `ok` and tells it to finish as the skill's unattended mode describes | yes |
-| `stopped` | resumes the session with your text | continues from the step it stopped at: Cleave's step again, or, after the skill's own stop, "Continue where you stopped." | yes |
+| `waiting` | resumes the session with your text | sends the session `ok`: it accepts what the session's last message proposed, its recommendations included, and nothing more. The skill's stop before code still comes when you have not yet seen and approved the change's plan; past it, the session decides and records instead of asking | yes |
+| `stopped` | resumes the session with your text | after the skill's own stop, the same `ok` as for `waiting`; after Cleave's stop, continues from the step it stopped at | yes |
 | `interrupted` | resumes the session with your text | continues the same session at the same step | yes |
 | `no_change` | resumes the session with your text | no | no |
 | `queued`, `deferred` | no | no | yes |
@@ -358,7 +360,7 @@ Everything is under the directory of `reviewer.db`: `~/CleaveData/reviewer/` by 
     repos/acme/app.courier.git/        Cleave's courier
     runs/<run id>/
       ticket/                          the ticket's files as they were at intake
-      session/settings.json            the deny rules the session runs with
+      session/settings.json            the deny rules the session runs with (and, in manual mode, the hook)
       session/progress.log             every turn's progress lines
       session/stream-<n>.jsonl         the CLI's raw output of turn n
 ```

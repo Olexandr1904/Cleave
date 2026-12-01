@@ -301,9 +301,16 @@ def _move(run: SkillRun, what: str, text: str) -> tuple[str, dict, str]:
         # lost; and the reply, not an earlier approval, is what the next turn says.
         return ("queued", {"pending": text, "approved": False, "phase": "work", "deferrals": 0},
                 tr("Got it — the session continues with your reply."))
-    if run.state == "waiting":
+    if run.state == "waiting" or _skills_stop(run):
+        # The skill waits for an "ok" at its stops as at its questions (seen live: the bare "Continue where you
+        # stopped." on a stop was taken as consent to implement a plan the operator had not seen).
         return "queued", {"approved": True, "pending": ""}, tr("Approved — the session goes on.")
     return "queued", {"deferrals": 0}, tr("Continuing from the {phase} step.", phase=run.phase)
+
+
+def _skills_stop(run: SkillRun) -> bool:
+    """The skill's own stop: it parks the run in its work step with no reason, where Cleave's own stop gives one."""
+    return run.state == "stopped" and run.phase == "work" and not run.reason
 
 
 def _state_line(state: str) -> str:

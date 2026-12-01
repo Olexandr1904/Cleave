@@ -1,6 +1,7 @@
 # tests/unit/test_skillflow_session.py
 from __future__ import annotations
 import json
+import subprocess
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -35,7 +36,7 @@ async def turn(llm, tmp_path, resume):
     return await run_turn(
         llm, checkout_dir=tmp_path / "checkout", session_dir=tmp_path / "session", prompt="the prompt",
         session_id="sid", resume=resume, model="claude-opus-5-5", cfg=SkillFlowConfig(effort="xhigh"),
-        secret_paths=[], env={"HOME": "/h"}, turn=1,
+        secret_paths=[], env={"HOME": "/h"}, turn=1, interactive=False,
     )
 
 
@@ -57,10 +58,53 @@ def test_env_names_a_missing_build_variable():
 
 def test_settings_deny_the_network_and_the_secrets(tmp_path):
     (tmp_path / ".env").write_text("X=1")
-    deny = skill_settings_json([tmp_path / ".env"])["permissions"]["deny"]
+    deny = skill_settings_json([tmp_path / ".env"], interactive=False)["permissions"]["deny"]
     assert {"Bash(gh:*)", "Bash(git push:*)", "Bash(git config:*)", "Bash(curl:*)", "Bash(security:*)"} <= set(deny)
     assert any(rule.startswith("Read(") and rule.endswith("/.env)") for rule in deny)
-    assert "sandbox" not in skill_settings_json([])
+    assert "sandbox" not in skill_settings_json([], interactive=False)
+
+
+def _skill_hook(settings: dict) -> str:
+    [entry] = settings["hooks"]["PreToolUse"]
+    [hook] = entry["hooks"]
+    assert entry["matcher"] == "Skill" and hook["type"] == "command"
+    return hook["command"]
+
+
+def _call(command: str, tool_input: dict) -> subprocess.CompletedProcess:
+    """The hook command run as the CLI runs it, on the PreToolUse input of a Skill call."""
+    payload = {"session_id": "sid", "transcript_path": "/h/.claude/projects/x/sid.jsonl", "cwd": "/repo",
+               "permission_mode": "default", "hook_event_name": "PreToolUse", "tool_name": "Skill",
+               "tool_input": tool_input}
+    return subprocess.run(["/bin/sh", "-c", command], input=json.dumps(payload), capture_output=True, text=True,
+                          timeout=10, check=False)
+
+
+def test_an_interactive_session_may_not_call_a_skill_unattended():
+    # Seen live: a manual run's session passed `unattended` to the skill itself and skipped its stop before code.
+    command = _skill_hook(skill_settings_json([], interactive=True))
+    refused = _call(command, {"skill": "fix-this", "args": "ACME-1 unattended"})
+    assert refused.returncode == 2 and "This session is interactive" in refused.stderr
+    for allowed in ({"skill": "fix-this", "args": "ACME-1"}, {"skill": "code-review", "args": "xhigh"},
+                    {"skill": "superpowers:test-driven-development"}):
+        assert _call(command, allowed).returncode == 0, allowed
+
+
+def test_an_unattended_session_has_no_hook():
+    assert "hooks" not in skill_settings_json([], interactive=False)
+
+
+async def test_the_turns_settings_carry_the_hook_of_its_mode(tmp_path):
+    llm = FakeLLM([Response("done"), Response("done")])
+    for interactive in (True, False):
+        await run_turn(
+            llm, checkout_dir=tmp_path / "checkout", session_dir=tmp_path / "session", prompt="the prompt",
+            session_id="sid", resume=False, model="claude-opus-5-5", cfg=SkillFlowConfig(), secret_paths=[],
+            env={"HOME": "/h"}, turn=1, interactive=interactive,
+        )
+        args = llm.calls[-1]["extra_args"]
+        settings = json.loads(Path(args[args.index("--settings") + 1]).read_text())
+        assert ("hooks" in settings) is interactive
 
 
 async def test_first_turn_starts_a_session(tmp_path):

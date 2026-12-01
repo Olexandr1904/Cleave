@@ -230,3 +230,99 @@ def test_cleave_stop_keeps_its_reason(run, catalogue_uk):
 def test_buttons_are_translated(catalogue_uk):
     with telegram_language("uk"):
         assert [b.label for b in parked_buttons("r1")] != ["Approve", "Drop"]
+
+
+# --- a standalone run: made with no staged side, so no comparison message comes ---
+
+STANDALONE = replace(RUN, standalone=True)
+GATES = [GateResult("test", "t", 0, True, ""), GateResult("lint", "l", 1, False, "")]
+PROBLEMS = ["move to In Review failed: HTTPError", '"PR opened" comment failed: TimeoutError']
+FIRST = "ACME-1 · skill run (fix-this) —"
+PR = "https://github.com/acme/app/pull/5"
+
+
+def test_a_compared_runs_messages_are_todays():
+    # A run stored before standalone runs existed is compared: its text is what it was, keyword arguments or not.
+    assert result_note(replace(RUN, outcome="fixed"), "The report.", NOTES) == (
+        f"{FIRST} fixed: Cleave publishes it now (commit, gates, draft PR); nothing to do now\n\nThe report.\n\n"
+        f"Notes: {NOTES}\nWhat the skill needs from a person is in its report (above, and REPORT.md in the notes)."
+        " Next: the draft PR message, then the comparison message with the verdict buttons.")
+    assert no_change_message(replace(RUN, outcome="no app fix"), "The report.", NOTES) == (
+        f"{FIRST} no app fix (no change): nothing to publish, nothing to do now\n\nThe report.\n\n"
+        f"Notes: {NOTES}\nA reply resumes the session; otherwise the comparison message comes once the staged side is"
+        " at rest.")
+    assert failed_line(replace(RUN, reason="internal error: KeyError")) == (
+        f"{FIRST} failed: internal error: KeyError; nothing to do now\n"
+        "The run has ended. Next: the comparison message, once the staged side is at rest.")
+    today = (f"{FIRST} draft PR opened, nothing to do now: {PR}\nACME-1 | fixed | needs user: no\n"
+             "Gates: test ok, lint exit 1\n"
+             "Next: the comparison message, once the staged side is at rest; its buttons pick the PR that goes to"
+             " review.")
+    assert pr_message(RUN, GATES) == today
+    assert pr_message(RUN, GATES, tracker=PROBLEMS, reviewed=True) == today
+    assert pr_message(RUN, GATES, tracker=None) == today
+
+
+def test_a_standalone_result_note_says_the_pr_message_comes_next():
+    assert result_note(replace(STANDALONE, outcome="fixed"), "The report.", NOTES) == (
+        f"{FIRST} fixed: Cleave publishes it now (commit, gates, PR); nothing to do now\n\nThe report.\n\n"
+        f"Notes: {NOTES}\nWhat the skill needs from a person is in its report (above, and REPORT.md in the notes)."
+        " Next: the PR message.")
+
+
+def test_a_standalone_no_change_takes_a_reply_and_promises_no_comparison():
+    assert no_change_message(replace(STANDALONE, outcome="no app fix"), "The report.", NOTES) == (
+        f"{FIRST} no app fix (no change): nothing to publish, nothing to do now\n\nThe report.\n\n"
+        f"Notes: {NOTES}\nA reply resumes the session with what you add.")
+
+
+def test_a_standalone_failure_says_how_to_run_the_ticket_again():
+    assert failed_line(replace(STANDALONE, reason="internal error: KeyError")) == (
+        f"{FIRST} failed: internal error: KeyError; nothing to do now\n"
+        'The run has ended. Send "analyze ACME-1" to run the ticket again.')
+
+
+@pytest.mark.parametrize("run, gates, tracker, reviewed, expected", [
+    (STANDALONE, GATES, [], False,
+     f"{FIRST} PR opened, nothing to do now: {PR}\nACME-1 | fixed | needs user: no\nGates: test ok, lint exit 1\n"
+     'Tracker: the "PR opened" comment and the move to review are made.\n'
+     "Cleave answers no review comments on this PR."),
+    (STANDALONE, GATES, [], True,
+     f"{FIRST} PR opened, nothing to do now: {PR}\nACME-1 | fixed | needs user: no\nGates: test ok, lint exit 1\n"
+     'Tracker: the "PR opened" comment and the move to review are made.\n'
+     "Next: reviewer mode takes the PR from here; its turns come to the reviewer chat."),
+    (replace(STANDALONE, status_line=""), [], None, False,
+     f"{FIRST} PR opened, nothing to do now: {PR}\nGates: none configured\nTracker: none configured.\n"
+     "Cleave answers no review comments on this PR."),
+    (STANDALONE, GATES, PROBLEMS, True,
+     f"{FIRST} PR opened, tracker writes left to you: {PR}\nACME-1 | fixed | needs user: no\n"
+     "Gates: test ok, lint exit 1\n"
+     "Tracker: move to In Review failed: HTTPError\n"
+     'Tracker: "PR opened" comment failed: TimeoutError\n'
+     "Next: reviewer mode takes the PR from here; its turns come to the reviewer chat.\n"
+     "Make the failed tracker writes by hand: Cleave does not try them again."),
+    (STANDALONE, GATES, PROBLEMS[:1], False,
+     f"{FIRST} PR opened, tracker writes left to you: {PR}\nACME-1 | fixed | needs user: no\n"
+     "Gates: test ok, lint exit 1\n"
+     "Tracker: move to In Review failed: HTTPError\n"
+     "Cleave answers no review comments on this PR.\n"
+     "Make the failed tracker writes by hand: Cleave does not try them again."),
+], ids=["writes made", "writes made, reviewed", "no tracker, no status line, no gates", "both writes failed, reviewed",
+        "one write failed"])
+def test_a_standalone_pr_message(run, gates, tracker, reviewed, expected):
+    assert pr_message(run, gates, tracker=tracker, reviewed=reviewed) == expected
+
+
+def test_in_ukrainian_a_standalone_runs_lines_are_translated(catalogue_uk):
+    def built():
+        return [result_note(STANDALONE, "t", NOTES), no_change_message(STANDALONE, "t", NOTES),
+                failed_line(STANDALONE), pr_message(STANDALONE, GATES, tracker=PROBLEMS),
+                pr_message(STANDALONE, GATES, tracker=[], reviewed=True), pr_message(STANDALONE, GATES)]
+    english = built()
+    with telegram_language("uk"):
+        ukrainian = built()
+    for en, uk in zip(english, ukrainian):
+        # Only the relayed text, the blank lines around it and the status line go out as they are.
+        assert len(en.splitlines()) == len(uk.splitlines())
+        same = [line for line, other in zip(en.splitlines(), uk.splitlines()) if line == other]
+        assert set(same) <= {"t", "", STANDALONE.status_line}

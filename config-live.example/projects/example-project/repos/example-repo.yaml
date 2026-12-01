@@ -115,9 +115,10 @@ reviewer:
     dry_run_flag: "--dry-run"
     confirm_flag: "--yes"
 
-# Optional: the skill flow, which works a ticket in one `claude` session running the repo's own skill.
-# Validated only when ticket_flow is both; GitHub repos only.
-# ticket_flow: both            # staged (default) | both
+# Optional: the skill flow, which works a ticket in one `claude` session running the repo's own skill
+# (docs/skill-flow.md). Validated only when ticket_flow is both or skill. both: beside the staged flow, compared,
+# GitHub repos only. skill: the skill flow alone, GitHub or GitLab (an https URL; see the doc's GitLab section).
+# ticket_flow: both            # staged (default) | both | skill
 # skill_flow:
 #   bug_skill: fix-this        # the repo's skill for bug tickets
 #   task_skill: implement-this # the repo's skill for every other ticket

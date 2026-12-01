@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import date
+from pathlib import Path
 
 from integrations.base.tracker import TicketData, TrackerInterface
 from workspace.workspace import Workspace
@@ -97,20 +98,28 @@ def ticket_to_markdown(ticket: TicketData) -> str:
 async def refetch_ticket_data(
     workspace: Workspace, tracker: TrackerInterface | None,
 ) -> None:
-    """Write or append ticket meta files (ticket.md, comments.md, history.md).
+    """Write or append the workspace's ticket meta files: see write_ticket_files."""
+    await write_ticket_files(workspace.meta_dir, workspace.state.ticket_id, tracker)
+
+
+async def write_ticket_files(
+    dest: Path, ticket_id: str, tracker: TrackerInterface | None,
+) -> TicketData | None:
+    """Write or append ticket meta files (ticket.md, comments.md, history.md, attachments/) into dest.
 
     First run (file absent): writes fresh content.
     Rerun (file exists): appends a timestamped refresh block so agents can
     see what changed between runs.
-    """
-    ticket_id = workspace.state.ticket_id
 
+    Returns the ticket as fetched; None when there is no tracker or the
+    ticket could not be fetched.
+    """
     ticket_obj = None  # will be set if tracker fetches successfully
     if tracker:
         try:
             ticket_obj = await tracker.get_ticket(ticket_id)
             ticket_md = ticket_to_markdown(ticket_obj)
-            ticket_file = workspace.meta_dir / "ticket.md"
+            ticket_file = dest / "ticket.md"
             if ticket_file.exists():
                 refresh_date = date.today().isoformat()
                 ticket_file.write_text(
@@ -129,7 +138,7 @@ async def refetch_ticket_data(
         try:
             comments = await tracker.get_comments(ticket_id)
             if comments:
-                comments_file = workspace.meta_dir / "comments.md"
+                comments_file = dest / "comments.md"
                 existing_ids: set[str] = set()
                 if comments_file.exists():
                     existing_ids = set(
@@ -160,7 +169,7 @@ async def refetch_ticket_data(
                         )
 
             history = await tracker.get_status_history(ticket_id)
-            history_file = workspace.meta_dir / "history.md"
+            history_file = dest / "history.md"
             existing_history = (
                 history_file.read_text(encoding="utf-8")
                 if history_file.exists() else ""
@@ -194,10 +203,18 @@ async def refetch_ticket_data(
     # Keep text-like content (crash logs, JSON, source) and images.
     # Skip video/audio (too large + AI can't analyze) and oversize binaries.
     if tracker and ticket_obj is not None and ticket_obj.attachments:
-        attachments_dir = workspace.meta_dir / "attachments"
+        attachments_dir = dest / "attachments"
         attachments_dir.mkdir(exist_ok=True)
         for att in ticket_obj.attachments:
-            filename = att.get("filename", "attachment")
+            # The name comes from the tracker: only its last part is kept, so no
+            # name can write outside attachments/.
+            raw_name = att.get("filename", "attachment")
+            filename = Path(raw_name).name
+            if filename in ("", ".", ".."):
+                logger.warning(
+                    "Skipping attachment of %s with no usable name: %r", ticket_id, raw_name,
+                )
+                continue
             mime = att.get("mime_type", "")
             if not attachment_is_keepable(filename, mime):
                 continue
@@ -217,3 +234,22 @@ async def refetch_ticket_data(
                 logger.warning(
                     "Failed to download attachment %s: %s", filename, e,
                 )
+
+    return ticket_obj
+
+
+async def write_parent_file(
+    dest: Path, ticket: TicketData, tracker: TrackerInterface | None,
+) -> None:
+    """Write parent.md for the ticket's first "is child of" / "parent" link."""
+    if tracker and ticket.linked_issues:
+        for link in ticket.linked_issues:
+            parent_key = link.get("key", "")
+            if parent_key and link.get("type", "").lower() in ("is child of", "parent"):
+                try:
+                    parent = await tracker.get_ticket(parent_key)
+                    parent_md = ticket_to_markdown(parent)
+                    (dest / "parent.md").write_text(parent_md, encoding="utf-8")
+                except Exception as e:
+                    logger.warning("Failed to fetch parent %s: %s", parent_key, e)
+                break

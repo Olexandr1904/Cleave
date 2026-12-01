@@ -36,8 +36,21 @@ def test_both_parses_the_section(tmp_path):
     assert repo.ticket_flow == "both" and repo.skill_flow.gate_rounds == 2
     assert repo.skill_flow.timeout_seconds == 14400 and repo.skill_flow.bug_types == ["Bug"]
 
+def test_skill_is_a_flow_of_its_own(tmp_path):
+    repo = load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": VALID})
+    assert repo.ticket_flow == "skill" and repo.skill_flow.bug_skill == VALID["bug_skill"]
+
+@pytest.mark.parametrize("data, field_name", [
+    ({"ticket_flow": "skill", "skill_flow": None}, "skill_flow"),
+    ({"ticket_flow": "skill", "skill_flow": {**VALID, "notes_dir": "notes"}}, "skill_flow.notes_dir"),
+    ({"ticket_flow": "neither"}, "ticket_flow"),
+])
+def test_skill_is_validated_like_both(tmp_path, data, field_name):
+    with pytest.raises(ConfigError) as e:
+        load_repo(tmp_path, data)
+    assert e.value.field == field_name
+
 @pytest.mark.parametrize("change, field", [
-    ({"ticket_flow": "skill"}, "ticket_flow"),
     ({"ticket_flow": "both", "skill_flow": None}, "skill_flow"),
     ({"ticket_flow": "both", "skill_flow": {**VALID, "bug_skill": ""}}, "skill_flow.bug_skill"),
     ({"ticket_flow": "both", "skill_flow": {**VALID, "task_skill": "a b"}}, "skill_flow.task_skill"),

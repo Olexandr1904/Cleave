@@ -517,7 +517,7 @@ class RepoConfig:
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
     defaults: DefaultsConfig = field(default_factory=DefaultsConfig)
     reviewer: ReviewerConfig = field(default_factory=ReviewerConfig)
-    ticket_flow: str = "staged"                     # "staged" | "both"
+    ticket_flow: str = "staged"                     # "staged" | "both" | "skill"
     skill_flow: SkillFlowConfig = field(default_factory=SkillFlowConfig)
     env_refs: dict[str, str] = field(default_factory=dict)
 

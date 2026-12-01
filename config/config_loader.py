@@ -900,27 +900,27 @@ def _repo_relative(path: str) -> bool:
 def _parse_skill_flow(
     data: dict, vcs: VCSConfig, config_vars: set[str], file_path: str, repo_enabled: bool,
 ) -> tuple[str, SkillFlowConfig]:
-    """Parse the repo's `ticket_flow` and `skill_flow:`; the section is validated only when the flow is `both`
-    and the repo is enabled. `config_vars`: the variables the global, project and repo configs read."""
+    """Parse the repo's `ticket_flow` and `skill_flow:`; the section is validated only when the flow is `both` or
+    `skill` and the repo is enabled. `config_vars`: the variables the global, project and repo configs read."""
 
     def fail(message: str, field_name: str) -> ConfigError:
         return ConfigError(message, file_path=file_path, field=field_name)
 
     ticket_flow = data.get("ticket_flow", "staged")
-    if ticket_flow not in ("staged", "both"):
-        raise fail(f"ticket_flow must be 'staged' or 'both' (got {ticket_flow!r})", "ticket_flow")
+    if ticket_flow not in ("staged", "both", "skill"):
+        raise fail(f"ticket_flow must be 'staged', 'both' or 'skill' (got {ticket_flow!r})", "ticket_flow")
     raw = _mapping(data.get("skill_flow"), "skill_flow", file_path)
     try:
         skill_flow = SkillFlowConfig(**raw)
     except TypeError as e:
         raise fail(f"Invalid fields in 'skill_flow': {e}", "skill_flow") from e
-    if ticket_flow != "both" or not repo_enabled:
+    if ticket_flow == "staged" or not repo_enabled:
         return ticket_flow, skill_flow
 
-    if vcs.provider != "github":
+    if ticket_flow == "both" and vcs.provider != "github":
         raise fail("ticket_flow 'both' supports only GitHub repos in this version", "ticket_flow")
     if not raw:
-        raise fail("ticket_flow 'both' needs a skill_flow section", "skill_flow")
+        raise fail(f"ticket_flow {ticket_flow!r} needs a skill_flow section", "skill_flow")
     for name in ("bug_skill", "task_skill"):
         value = getattr(skill_flow, name)
         if not isinstance(value, str) or not _SKILL_NAME.fullmatch(value):

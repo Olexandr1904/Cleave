@@ -23,7 +23,7 @@ from orchestrator.ticket_prioritizer import (
     prioritize_tickets,
     route_tickets,
 )
-from orchestrator.ticket_sync import refetch_ticket_data, ticket_to_markdown
+from orchestrator.ticket_sync import refetch_ticket_data, write_parent_file
 from workspace.workspace import Stage, Workspace
 from workspace.workspace_manager import WorkspaceManager
 
@@ -94,17 +94,7 @@ async def create_workspace_for_ticket(
     await refetch_ticket_data(ws, tracker)
 
     # Fetch and write parent ticket if linked
-    if tracker and pt.ticket.linked_issues:
-        for link in pt.ticket.linked_issues:
-            parent_key = link.get("key", "")
-            if parent_key and link.get("type", "").lower() in ("is child of", "parent"):
-                try:
-                    parent = await tracker.get_ticket(parent_key)
-                    parent_md = ticket_to_markdown(parent)
-                    (ws.meta_dir / "parent.md").write_text(parent_md, encoding="utf-8")
-                except Exception as e:
-                    logger.warning("Failed to fetch parent %s: %s", parent_key, e)
-                break
+    await write_parent_file(ws.meta_dir, pt.ticket, tracker)
 
     # Transition tracker ticket to In Progress (provider-aware)
     if tracker:

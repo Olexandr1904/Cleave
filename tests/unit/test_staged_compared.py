@@ -211,7 +211,7 @@ async def test_uncompared_pr_is_unchanged(ws, vcs, tracker, repo_cfg):
 async def test_long_title_is_cut_before_the_mark(ws_long_title, vcs, tracker, repo_cfg):
     await create_pr(ws_long_title, vcs, tracker, repo_cfg, compared=True)
     title = vcs.opened[0][0]
-    assert len(title) == 256 and title.endswith("… [staged]")
+    assert len(title) == 255 and title.endswith("… [staged]")
 
 async def test_tracker_writes_report_each_failure(repo_cfg):
     tracker = FakeTracker(fail={"transition"})

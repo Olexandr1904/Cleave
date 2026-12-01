@@ -1,6 +1,6 @@
 """The skill runner: takes the queued skill runs one at a time, from the checkout's prepare through the session's
 turns to how each turn ended, and sends every run's messages from its outbox. A change is committed by the session,
-checked, gated, pushed and opened as a draft PR (the steps in publish.py); a dropped or released run's worktree is
+checked, gated, pushed and opened as a PR (the steps in publish.py); a dropped or released run's worktree is
 removed. A run parks where the operator moves it on, is deferred over a usage limit or a failing login, and is
 interrupted by a restart. Every message it builds is in the language of the run's project (language_of)."""
 from __future__ import annotations
@@ -16,6 +16,7 @@ from typing import Any
 from uuid import uuid4
 
 from config.schemas import RepoConfig
+from integrations.base.tracker import TrackerInterface
 from orchestrator.reviewer.service import _where, utcnow
 from orchestrator.skillflow.chat import SendError, SkillChat
 from orchestrator.skillflow.checkout import CheckoutError, SkillCheckout
@@ -59,6 +60,7 @@ class SkillRepo:
     cfg: RepoConfig
     checkout: SkillCheckout
     vcs: Any              # the repo's GitHubAdapter
+    reviewed: bool = False  # reviewer mode is on for the repo
 
     @property
     def scope(self) -> str:
@@ -89,6 +91,7 @@ class SkillRunner(PublishSteps):
         environ: Mapping[str, str] = os.environ,
         idle_seconds: float = 30.0,
         language_of: Callable[[str], str] = lambda scope: ENGLISH,
+        tracker_for: Callable[[str], TrackerInterface | None] = lambda project_id: None,
     ) -> None:
         self._repos = {repo.scope: repo for repo in repos}
         self._store = store
@@ -105,6 +108,7 @@ class SkillRunner(PublishSteps):
         self._environ = environ
         self._idle = idle_seconds
         self._language_of = language_of  # (scope): the Telegram language of the run's project
+        self._tracker_for = tracker_for  # (project_id): the project's tracker, None when it has none
         self._woken = asyncio.Event()
         # The end of the current usage-limit or login wait: no run starts before it.
         self._wait_until: datetime | None = None
@@ -255,7 +259,7 @@ class SkillRunner(PublishSteps):
             self._store.drop_sent(run.id, 1, self._stamp(), ask_message_ids=asked)
 
     async def sweep_dropped(self) -> None:
-        """Remove the worktree of each dropped run, and of each open PR the comparison released, not cleaned yet,
+        """Remove the worktree of each dropped run, and of each released open PR, not cleaned yet,
         once; a worktree git refuses to remove is left as it is and the operator told. It runs in the runner's own
         task, as all of Cleave's git in the checkout does; a run that cannot be handled holds back only itself."""
         for run in self._store.in_states(("dropped", "pr_open")):

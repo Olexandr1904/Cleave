@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from config.schemas import GitHubConfig, JiraConfig, JiraStatusesConfig, RepoConfig, RepoInfo, TrackerConfig, VCSConfig
-from orchestrator.pr_creation import PRCreationResult, create_pr
+from orchestrator.pr_creation import PRCreationResult, create_pr, pr_title
 from workspace.workspace import Workspace, WorkspaceState
 
 
@@ -236,3 +236,8 @@ class TestCreatePR:
         call_args = mock_vcs.open_pr.call_args
         title = call_args.kwargs.get("title", call_args.args[0] if call_args.args else "")
         assert "login feature" in title
+
+
+def test_a_title_fits_both_forges():
+    # GitLab takes 255 characters, GitHub 256; a title with no mark is the standalone skill flow's.
+    assert len(pr_title("ACME-1", "x" * 400)) == 255 and pr_title("ACME-1", "Login crashes") == "ACME-1: Login crashes"

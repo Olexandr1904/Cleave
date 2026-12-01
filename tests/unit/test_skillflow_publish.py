@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import timedelta
 
 import httpx
@@ -783,11 +784,11 @@ async def test_a_long_summary_is_cut_so_the_pr_title_fits_githubs_limit(tmp_path
     rig = ready(tmp_path); _with_summary(rig, "x" * 300)
     run = await rig.go()
     title = rig.vcs.opened[0][0]
-    assert run.state == "pr_open" and len(title) == 256
-    assert title == "ACME-1: " + "x" * (256 - len("ACME-1: … [skill]")) + "… [skill]"
+    assert run.state == "pr_open" and len(title) == 255
+    assert title == "ACME-1: " + "x" * (255 - len("ACME-1: … [skill]")) + "… [skill]"
 
 async def test_a_summary_that_fits_the_title_is_not_cut(tmp_path):
-    summary = "y" * (256 - len("ACME-1:  [skill]"))
+    summary = "y" * (255 - len("ACME-1:  [skill]"))
     rig = ready(tmp_path); _with_summary(rig, summary)
     await rig.go()
     assert rig.vcs.opened[0][0] == f"ACME-1: {summary} [skill]"
@@ -812,3 +813,95 @@ async def test_an_unreleased_open_pr_keeps_its_worktree(tmp_path):
     run_in(rig, "pr_open")
     await rig.runner.sweep_dropped()
     assert not any(c[0] == "remove_worktree" for c in rig.checkout.calls if isinstance(c, tuple))
+
+
+# --- the standalone skill flow, Task 10: a standalone run's publish ---
+
+WRITES = ([("ACME-1", "In Review")], [("ACME-1", f"PR opened: {PR_URL}")])
+
+
+def tracker_writes(rig):
+    return rig.tracker.transitions, rig.tracker.comments
+
+async def test_a_standalone_run_opens_a_ready_pr_without_a_mark(tmp_path):
+    rig = ready(tmp_path, standalone=True)
+    run = await rig.go()
+    title, _, head, base, draft = rig.vcs.opened[0]
+    assert (title, draft, run.state, run.released) == ("ACME-1: Login crashes", False, "pr_open", True)
+    assert (head, base) == ("ACME-1-fix", "develop")
+    text = rig.notifier.sent[-1].text
+    assert "PR opened, nothing to do now: " + PR_URL in text and "Cleave answers no review comments on this PR." in text
+
+async def test_a_standalone_run_makes_the_tracker_writes_once(tmp_path):
+    rig = ready(tmp_path, standalone=True)
+    run = await rig.go()
+    assert (run.state, run.tracker_tried, tracker_writes(rig)) == ("pr_open", True, WRITES)
+    assert 'Tracker: the "PR opened" comment and the move to review are made.' in rig.notifier.sent[-1].text
+    rig.store.claim(run.id, ("pr_open",), NOW, "stopped", phase="push")     # the push step taken up again
+    rig.store.claim(run.id, ("stopped",), NOW, "queued")                    # Approve
+    run = await rig.go()
+    assert (run.state, len(rig.vcs.opened), tracker_writes(rig)) == ("pr_open", 1, WRITES)
+
+async def test_tracker_writes_tried_before_a_restart_are_not_made_again(tmp_path):
+    rig = ready(tmp_path, standalone=True)
+    moves = []
+
+    async def cut(ticket_id, status):                     # the daemon stops while the tracker writes
+        moves.append((ticket_id, status))
+        raise asyncio.CancelledError()
+
+    rig.tracker.transition_ticket = cut
+    run = rig.runner.next_run()
+    with pytest.raises(asyncio.CancelledError):
+        await rig.runner.run_job(run)
+    assert (rig.store.run(run.id).tracker_tried, rig.store.run(run.id).pr_url) == (True, PR_URL)
+    await rig.runner.start()
+    rig.store.claim(run.id, ("interrupted",), NOW, "queued")                # Approve
+    run = await rig.go()
+    assert (run.state, run.released, len(rig.vcs.opened)) == ("pr_open", True, 1)
+    assert (moves, rig.tracker.comments) == ([("ACME-1", "In Review")], [])
+    text = rig.notifier.sent[-1].text
+    assert "PR opened, tracker writes left to you: " + PR_URL in text
+    assert "Tracker: the writes were cut by a restart; check the ticket" in text
+
+async def test_a_failed_tracker_write_does_not_stop_the_run(tmp_path):
+    rig = ready(tmp_path, standalone=True)
+    rig.tracker.fail_transition = True
+    run = await rig.go()
+    assert (run.state, run.released, tracker_writes(rig)) == ("pr_open", True, ([], WRITES[1]))
+    text = rig.notifier.sent[-1].text
+    assert "PR opened, tracker writes left to you" in text and "Tracker: move to In Review failed: RuntimeError" in text
+
+async def test_a_project_with_no_tracker_publishes_all_the_same(tmp_path):
+    rig = ready(tmp_path, standalone=True)
+    rig.tracker = None
+    run = await rig.go()
+    assert (run.state, run.released) == ("pr_open", True)
+    assert "PR opened, nothing to do now" in rig.notifier.sent[-1].text
+    assert "Tracker: none configured." in rig.notifier.sent[-1].text
+
+async def test_a_compared_run_publishes_as_before(tmp_path):
+    rig = ready(tmp_path)
+    run = await rig.go()
+    title, _, _, _, draft = rig.vcs.opened[0]
+    assert (title, draft, run.state, run.released, run.tracker_tried) == (
+        "ACME-1: Login crashes [skill]", True, "pr_open", False, False)
+    assert tracker_writes(rig) == ([], []) and "draft PR opened, nothing to do now" in rig.notifier.sent[-1].text
+
+async def test_a_gitlab_forge_error_stops_the_run(tmp_path):
+    rig = ready(tmp_path, standalone=True)
+    error = "GitLab POST /projects/7/merge_requests → 500: Internal Server Error"
+
+    async def open_pr(title, body, head_branch, base_branch):           # GitLab's: no draft argument
+        raise RuntimeError(error)
+
+    rig.vcs.open_pr = open_pr
+    run = await rig.go()
+    assert (run.state, run.phase, run.reason) == ("stopped", "push", f"pull request not opened: {error}")
+    assert (run.tracker_tried, tracker_writes(rig)) == (False, ([], []))
+
+async def test_a_standalone_run_on_a_reviewed_repo_leaves_its_pr_to_reviewer_mode(tmp_path):
+    rig = ready(tmp_path, standalone=True)
+    rig.runner._repos[SCOPE] = replace(rig.repo, reviewed=True)
+    await rig.go()
+    assert "Next: reviewer mode takes the PR from here" in rig.notifier.sent[-1].text

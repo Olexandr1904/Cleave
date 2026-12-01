@@ -1,6 +1,6 @@
 """The skill runner's publish steps: the session commits the change and writes the PR description, the commit is
 checked, Cleave's gates run on it (a failing one goes back to the session), and the commit they passed is pushed and
-opened as a draft PR."""
+opened as a PR: a draft for a compared run, a ready one with the tracker writes for a standalone run."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 
-from orchestrator.pr_creation import SKILL_MARK, pr_title
+from orchestrator.pr_creation import SKILL_MARK, pr_title, tracker_writes_for_pr
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.checkout import CheckoutError
 from orchestrator.skillflow.gates import failing, gate_commands, run_gates
@@ -16,6 +16,7 @@ from orchestrator.skillflow.messages import pr_message, relay
 from orchestrator.skillflow.models import PHASES, SkillRun
 from orchestrator.skillflow.prompts import CUT_PREFIX, DESCRIPTION_FILE, commit_prompt, fix_prompt
 from orchestrator.skillflow.steps import Stop, session_failed
+from orchestrator.tg_i18n import tr
 
 if TYPE_CHECKING:
     from orchestrator.skillflow.runner import SkillRepo
@@ -37,7 +38,7 @@ def _gate_detail(failures: list[GateResult]) -> str:
 
 class PublishSteps:
     """The commit, gates and push steps of SkillRunner (a mixin): it uses the host's _turn, _save, _park, _emit,
-    _env, _worktree, _notes_rel, _slot, _from_deferred and _stamp."""
+    _env, _worktree, _notes_rel, _slot, _from_deferred, _tracker_for and _stamp."""
 
     async def _publish(self, repo: SkillRepo, run: SkillRun) -> None:
         """The commit, gates and push steps, from run.phase on. A step that passes moves the run to the next and
@@ -101,9 +102,10 @@ class PublishSteps:
             return await run_gates(worktree, gate_commands(repo.cfg), env, changed_files=changed)
 
     async def _push(self, repo: SkillRepo, run: SkillRun, passed: list[GateResult] | None) -> None:
-        """Push the commit the gates passed, then take the branch's open PR or open a draft one; the run ends as
-        pr_open. The commit is checked first, and a branch that moved since its gates (a hand, between a stop and
-        Approve, or a gate that commits) is gated again before anything is pushed, at most MAX_REGATES times."""
+        """Push the commit the gates passed, then take the branch's open PR or open one; the run ends as pr_open, a
+        standalone run released once its tracker writes are made. The commit is checked first, and a branch that
+        moved since its gates (a hand, between a stop and Approve, or a gate that commits) is gated again before
+        anything is pushed, at most MAX_REGATES times."""
         regated = 0
         while True:
             await self._check_commit(repo, run, "")
@@ -136,12 +138,32 @@ class PublishSteps:
         # ran them, and the gates that passed are the configured ones.
         gates = passed if passed is not None else [GateResult(name, command, 0, True, "")
                                                     for name, command in gate_commands(repo.cfg).items()]
-        await self._park(run, "pr_open", "", lambda r: pr_message(r, gates))
+        if not run.standalone:
+            await self._park(run, "pr_open", "", lambda r: pr_message(r, gates))
+            return
+        tracker = await self._tracker_writes(repo, run)
+        # No comparison keeps the worktree: the sweep removes it.
+        run.released = True
+        await self._park(run, "pr_open", "", lambda r: pr_message(r, gates, tracker=tracker, reviewed=repo.reviewed))
+
+    async def _tracker_writes(self, repo: SkillRepo, run: SkillRun) -> list[str] | None:
+        """A standalone run's tracker writes for its PR, made once: pr_message's `tracker` lines. They are marked
+        tried, and saved, before they start: a push step that finds them tried (Approve after a restart cut the step
+        once they had started) makes none, since whether they landed is not known."""
+        if run.tracker_tried:
+            return [tr("the writes were cut by a restart; check the ticket")]
+        run.tracker_tried = True
+        self._save(run)
+        if (tracker := self._tracker_for(repo.project_id)) is None:
+            return None
+        return await tracker_writes_for_pr(tracker, repo.cfg, run.ticket_id, run.pr_url)
 
     async def _open_pr(self, repo: SkillRepo, run: SkillRun) -> tuple[int, str]:
-        title = pr_title(run.ticket_id, run.summary, SKILL_MARK)
+        title = pr_title(run.ticket_id, run.summary, "" if run.standalone else SKILL_MARK)
         body = repo.checkout.redact(self._description(repo, run))[:DESCRIPTION_LIMIT]
         try:
+            if run.standalone:  # ready for review, and with no draft argument: GitLab's open_pr has none
+                return await repo.vcs.open_pr(title, body, run.branch, repo.checkout.base_branch)
             return await repo.vcs.open_pr(title, body, run.branch, repo.checkout.base_branch, draft=True)
         except FORGE_ERRORS as e:
             # The PR may stand all the same (an answer lost to a timeout, its retry told "already exists"), and

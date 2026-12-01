@@ -25,17 +25,29 @@ TEXTS: dict[str, str] = {
     " message, then the comparison message with the verdict buttons.":
         "Що потрібно від людини, skill описує у своєму звіті (вище та в REPORT.md у теці нотаток). Далі —"
         " повідомлення про чернетку PR, потім повідомлення-порівняння з кнопками вердикту.",
+    "{header} — {outcome}: Cleave publishes it now (commit, gates, PR); nothing to do now":
+        "{header} — {outcome}: Cleave уже публікує зміну (коміт, перевірки, PR); від вас зараз нічого не потрібно",
+    "What the skill needs from a person is in its report (above, and REPORT.md in the notes). Next: the PR message.":
+        "Що потрібно від людини, skill описує у своєму звіті (вище та в REPORT.md у теці нотаток). Далі —"
+        " повідомлення про PR.",
     "{header} — {outcome} (no change): nothing to publish, nothing to do now":
         "{header} — {outcome} (без змін): публікувати нічого, від вас зараз нічого не потрібно",
     "No worktree at {path}.": "Немає worktree у {path}.",
     "A reply resumes the session; otherwise the comparison message comes once the staged side is at rest.":
         "Відповідь продовжить сесію; інакше повідомлення-порівняння прийде, коли бік «staged» зупиниться.",
+    "A reply resumes the session with what you add.": "Відповідь продовжить сесію з тим, що ви додасте.",
     "{header} — draft PR opened, nothing to do now: {url}":
         "{header} — чернетку PR відкрито, від вас зараз нічого не потрібно: {url}",
+    "{header} — PR opened, nothing to do now: {url}": "{header} — PR відкрито, від вас зараз нічого не потрібно: {url}",
+    "{header} — PR opened, tracker writes left to you: {url}":
+        "{header} — PR відкрито, записи в трекер — за вами: {url}",
     "Gates: {results}": "Перевірки: {results}",
     "none configured": "не налаштовано",
     "Next: the comparison message, once the staged side is at rest; its buttons pick the PR that goes to review.":
         "Далі — повідомлення-порівняння, коли бік «staged» зупиниться; його кнопками обирають PR, що піде на рев'ю.",
+    "Next: reviewer mode takes the PR from here; its turns come to the reviewer chat.":
+        "Далі цим PR займається режим рев'юера; його черги приходять у чат рев'юера.",
+    "Cleave answers no review comments on this PR.": "Cleave не відповідає на коментарі рев'ю до цього PR.",
     "{header} — deferred until {when} UTC ({reason}); nothing to do now":
         "{header} — відкладено до {when} UTC ({reason}); від вас зараз нічого не потрібно",
     "Cleave starts it again then, by itself.": "Тоді Cleave сам запустить його знову.",
@@ -45,6 +57,8 @@ TEXTS: dict[str, str] = {
     "{header} — failed: {reason}; nothing to do now": "{header} — збій: {reason}; від вас зараз нічого не потрібно",
     "The run has ended. Next: the comparison message, once the staged side is at rest.":
         "Запуск завершено. Далі — повідомлення-порівняння, коли бік «staged» зупиниться.",
+    'The run has ended. Send "analyze {ticket}" to run the ticket again.':
+        'Запуск завершено. Надішліть "analyze {ticket}", щоб запустити тікет знову.',
     "{header} — worktree left at {path} (nothing urgent): {why}":
         "{header} — worktree залишено в {path} (не терміново): {why}",
     "Cleave does not try again: remove it by hand once you no longer need its changes.":

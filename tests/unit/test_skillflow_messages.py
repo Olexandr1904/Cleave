@@ -75,7 +75,7 @@ def test_the_stop_condition_is_the_outcome_without_its_stopped(outcome, first):
     (waiting_message(RUN, "t", NOTES), "ACME-1 · skill run (fix-this) — waiting for your answer: reply or tap below",
      "Reply to answer, or tap Approve to say ok; Drop ends the run."),
     (stop_message(RUN, "t", NOTES), "ACME-1 · skill run (fix-this) — stopped, waiting for you: low-confidence",
-     "Reply with new information to continue, or tap Approve to continue without it; Drop ends the run."),
+     "Reply to answer, or tap Approve to say ok; Drop ends the run."),
     (cleave_stop_message(RUN),
      "ACME-1 · skill run (fix-this) — stopped, waiting for you: push rejected: non-fast-forward",
      "Approve tries this step again; a reply goes to the session; Drop ends the run."),

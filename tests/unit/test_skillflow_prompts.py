@@ -26,7 +26,19 @@ def test_first_prompt_unattended():
 
 def test_first_prompt_manual_asks_for_the_status_line():
     text = first_prompt(run_(), CFG, FACTS)
-    assert "Arguments: `ACME-1`" in text and "unattended`" not in text and END_RULE in text
+    assert "Arguments: `ACME-1`\n" in text and END_RULE in text
+
+def test_a_manual_first_prompt_keeps_the_skill_interactive():
+    # Seen live: sessions told only that they run inside an orchestrator passed `unattended` themselves and skipped
+    # the skill's stop before code.
+    text = first_prompt(run_(), CFG, FACTS)
+    assert ("This session is interactive: pass the skill exactly these arguments, never `unattended`, and make the "
+            "stops and questions of its interactive mode, the stop before code included.") in text
+    assert "interactive" not in first_prompt(run_(unattended=True), CFG, FACTS)
+
+def test_no_prompt_points_a_manual_session_at_the_unattended_mode():
+    for text in (END_RULE, CONTINUE, resume_prompt("", True), resume_prompt("x", False), resume_prompt("", False)):
+        assert "unattended" not in text
 
 def test_first_prompt_without_facts_says_none():
     text = first_prompt(run_(facts={}), SkillFlowConfig(), HostFacts("develop", "n/ACME-1", [], []))
@@ -36,10 +48,24 @@ def test_first_prompt_carries_the_operators_text():
     assert "The operator adds:\nlook at the login screen" in first_prompt(run_(pending="look at the login screen"), CFG, FACTS)
 
 def test_resume_prompts():
-    assert resume_prompt("", True).startswith("ok\n") and "unattended mode" in resume_prompt("", True)
+    assert resume_prompt("", True).startswith("ok\n")
     assert resume_prompt("it is screen B", False).startswith("The operator replies:\n\nit is screen B")
     assert resume_prompt("", False).startswith(CONTINUE)
     assert all(END_RULE in p for p in (resume_prompt("", True), resume_prompt("x", False), resume_prompt("", False)))
+
+def test_approve_accepts_the_last_message_and_keeps_the_stop_before_code():
+    # Seen live: Approve on a stop that offered twelve recommendations and a plan still to write was taken as consent
+    # to write the plan and implement it in one turn.
+    text = resume_prompt("", True)
+    assert ("The operator approved your last message: that accepts what you proposed in it, your recommendations "
+            "included, and nothing more.") in text
+    assert ("The skill's stop before code still comes if the operator has not yet seen and approved the plan of the "
+            "change.") in text
+
+def test_continue_approves_nothing():
+    # Seen live: after a cut, the bare "Continue where you stopped." took a session past its stop before code.
+    assert CONTINUE.startswith("Continue where you stopped.\n")
+    assert "it answers nothing and approves nothing" in CONTINUE
 
 DESCRIPTION = Path("/data/skill/repos/acme/app/ai_instructions/ACME-1/PR_DESCRIPTION.md")
 FAKE = GateResult("fake-tests", "Cleave's source-reading test check", 1, True,
@@ -80,11 +106,14 @@ def test_a_line_break_in_a_ticket_value_stays_inside_its_item():
         assert lines[lines.index(f"    - {value}{FLAT}") - 1].startswith(label)
 
 def test_the_constants_text_is_pinned():
-    assert CONTINUE == "Continue where you stopped."
+    assert CONTINUE == ("Continue where you stopped.\nThis message is Cleave's, not the operator's: it answers nothing "
+                        "and approves nothing. A stop or question of the skill's for the operator still comes.")
     assert CUT_PREFIX == "The previous turn was cut short; this message may repeat one you already have.\n\n"
     assert END_RULE == ("When the work is finished or stopped for good, write REPORT.md and make the first line of "
-                        "your final message the status line of the skill's unattended mode. If you still need an "
-                        "answer before that, ask it as your whole final message.")
+                        "your final message the skill's one-line status line (`<KEY> | <outcome> | … | needs user: "
+                        "yes/no`), filled in as the skill's part on the report describes it. A stop at which the "
+                        "skill waits for an answer or an \"ok\" is not the end: ask it as your whole final message, "
+                        "without that line.")
     assert DESCRIPTION_FILE == "PR_DESCRIPTION.md"
     assert commit_prompt(DESCRIPTION).startswith("Cleave will now publish this change.")
 

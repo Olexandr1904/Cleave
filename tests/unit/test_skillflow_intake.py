@@ -1,7 +1,9 @@
 # tests/unit/test_skillflow_intake.py
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
+import shutil
 import sqlite3
 from types import SimpleNamespace
 
@@ -12,7 +14,7 @@ from integrations.base.tracker import TicketData
 from orchestrator.reviewer.db import connect
 from orchestrator.skillflow import intake as intake_module
 from orchestrator.skillflow.compare_store import ComparisonStore
-from orchestrator.skillflow.intake import SkillIntake, choose_skill
+from orchestrator.skillflow.intake import SkillIntake, Taken, choose_skill
 from orchestrator.skillflow.store import SkillStore
 from workspace.workspace import Stage
 
@@ -160,3 +162,234 @@ def test_a_failed_comparison_add_fails_the_run(rig):
     (run,) = rig.runs.runs_for_ticket("acme/app", "ACME-1")
     assert run.state == "failed" and run.reason == "comparison not stored: OperationalError"
     assert rig.woken == 0
+
+
+class FakeTracker:
+    """Answers for the tickets it holds, none while `down`; records every call in order."""
+
+    def __init__(self):
+        self.tickets: dict[str, TicketData] = {}
+        self.down = False
+        self.calls: list[tuple] = []
+
+    async def get_ticket(self, key):
+        self.calls.append(("get_ticket", key))
+        await asyncio.sleep(0)          # a real tracker answers over the network: another take runs meanwhile
+        if self.down or key not in self.tickets:
+            raise ConnectionError(key)
+        return self.tickets[key]
+
+    async def get_comments(self, key):
+        self.calls.append(("get_comments", key))
+        return []
+
+    async def get_status_history(self, key):
+        self.calls.append(("get_status_history", key))
+        return []
+
+    async def add_comment(self, key, text):
+        self.calls.append(("add_comment", key, text))
+
+    async def transition_ticket(self, key, status):
+        self.calls.append(("transition_ticket", key, status))
+
+    def calls_to(self, name):
+        return [call[1:] for call in self.calls if call[0] == name]
+
+    @property
+    def transitions(self):
+        return self.calls_to("transition_ticket")
+
+
+@pytest.fixture
+def standalone_rig(tmp_path):
+    repo_cfg = RepoConfig(repo=RepoInfo(id="app"), ticket_flow="skill",
+                          telegram=TelegramConfig(default_chat_id="-100"),
+                          skill_flow=SkillFlowConfig(bug_skill="fix-this", task_skill="implement-this"))
+    conn = connect(tmp_path / "reviewer.db")
+    r = SimpleNamespace(repo_cfg=repo_cfg, conn=conn, store=SkillStore(conn), comparisons=ComparisonStore(conn),
+                        runs_dir=tmp_path / "runs", tracker=FakeTracker(), woken=0, served=True, active=False,
+                        asked=[])
+
+    def wake():
+        r.woken += 1
+
+    def staged_dir(project_id, repo_id, ticket_id):
+        return tmp_path / "workspaces" / project_id / repo_id / "tickets" / ticket_id
+
+    def staged_active(ticket_id):
+        r.asked.append(ticket_id)
+        return r.active
+
+    r.staged_dir = staged_dir
+    r.intake = SkillIntake(r.store, r.runs_dir, lambda cfg: cfg.telegram.default_chat_id, wake, now=lambda: T0,
+                           serves=lambda scope: r.served, comparisons=r.comparisons,
+                           default_model=lambda: "claude-haiku-5-5", staged_dir=staged_dir,
+                           staged_active=staged_active)
+
+    async def take(*, explicit, **ticket_fields):
+        ticket = TicketData(id="ACME-1", url="https://acme.example/browse/ACME-1", summary="Login crashes",
+                            description="", assignee="Ann", status="To Do", **ticket_fields)
+        r.tracker.tickets[ticket.id] = ticket
+        return await r.intake.take(ticket, "acme", "app", repo_cfg, r.tracker, explicit=explicit)
+
+    def add_run(state):
+        run = r.store.add_run("acme/app", "ACME-1", NOW, skill="fix-this")
+        run.state = state
+        r.store.save(run, NOW)
+
+    r.take = take
+    r.add_run = add_run
+    return r
+
+
+def runs_of(rig):
+    return rig.store.runs_for_ticket("acme/app", "ACME-1")
+
+
+async def test_a_take_stores_a_standalone_run_with_the_tickets_files(standalone_rig):
+    rig = standalone_rig
+    rig.tracker.tickets["ACME-9"] = TicketData(id="ACME-9", url="https://acme.example/browse/ACME-9",
+                                               summary="Sign-in", description="")
+    taken = await rig.take(issue_type="Bug", linked_issues=[{"key": "ACME-9", "type": "Parent"}], explicit=False)
+    run = taken.run
+    assert taken.reason == ""
+    assert (run.state, run.skill, run.standalone, run.scope) == ("queued", "fix-this", True, "acme/app")
+    assert (run.summary, run.chat_id) == ("Login crashes", "-100")
+    assert run.facts == {"assignee": "Ann", "status": "To Do"}          # no staged_branch
+    assert [(stored.id, stored.standalone) for stored in runs_of(rig)] == [(run.id, True)]
+    files = rig.runs_dir / run.id / "ticket"
+    assert (files / "ticket.md").exists() and (files / "parent.md").exists()
+    assert [path.name for path in rig.runs_dir.iterdir()] == [run.id]  # no staging directory left
+    assert rig.comparisons.for_run(run.id) is None and rig.woken == 1
+
+@pytest.mark.parametrize("provider, status", [("jira", "In Development"), ("trello", "in_progress")])
+async def test_the_ticket_moves_to_in_progress_only_after_the_run_is_stored(standalone_rig, provider, status):
+    rig = standalone_rig
+    rig.repo_cfg.tracker.provider = provider
+    rig.repo_cfg.tracker.jira.statuses.in_progress = "In Development"
+    seen = []
+
+    async def transition_ticket(key, to):
+        seen.append((key, to, [(run.state, (rig.runs_dir / run.id / "ticket" / "ticket.md").exists())
+                               for run in runs_of(rig)]))
+    rig.tracker.transition_ticket = transition_ticket
+    await rig.take(explicit=False)
+    assert seen == [("ACME-1", status, [("queued", True)])]
+
+async def test_a_move_that_fails_keeps_the_run(standalone_rig, caplog):
+    rig = standalone_rig
+    rig.tracker.transition_ticket = raising(ValueError("no transition to In Progress"))
+    taken = await rig.take(explicit=False)
+    [run] = runs_of(rig)
+    assert (taken.run.id, run.state, rig.woken) == (run.id, "queued", 1)
+    assert "Failed to transition ACME-1" in caplog.text
+
+@pytest.mark.parametrize("failing", ["tracker", "disk"])
+async def test_a_ticket_that_cannot_be_fetched_stores_nothing(standalone_rig, monkeypatch, failing):
+    rig = standalone_rig
+    if failing == "tracker":
+        rig.tracker.down = True
+    else:                               # the tracker answers, ticket.md cannot be written
+        monkeypatch.setattr(intake_module.Path, "write_text", raising(OSError("disk full")))
+    taken = await rig.take(explicit=False)
+    monkeypatch.undo()
+    assert taken == Taken(None, "ticket not fetched") and runs_of(rig) == []
+    assert not any(rig.runs_dir.iterdir()) and rig.tracker.transitions == [] and rig.woken == 0
+
+@pytest.mark.parametrize("labels, model, warning", [
+    (["model-opus"], "claude-opus-5-5", None),
+    ([], "claude-haiku-5-5", None),
+    (["model-gpt"], "claude-haiku-5-5", "Unknown model label `model-gpt`"),
+])
+async def test_the_model_is_the_labels_else_the_default(standalone_rig, labels, model, warning):
+    rig = standalone_rig
+    taken = await rig.take(labels=labels, explicit=False)
+    assert taken.run.model == model
+    comments = rig.tracker.calls_to("add_comment")
+    if warning is None:
+        assert comments == []
+    else:
+        [(key, text)] = comments
+        assert key == "ACME-1" and warning in text
+
+async def test_a_model_warning_that_cannot_be_posted_is_only_logged(standalone_rig, caplog):
+    rig = standalone_rig
+    rig.tracker.add_comment = raising(ConnectionError("tracker down"))
+    assert (await rig.take(labels=["model-gpt"], explicit=False)).run.model == "claude-haiku-5-5"
+    assert "Failed to post model-label warning to ACME-1" in caplog.text
+
+@pytest.mark.parametrize("state", ["queued", "pr_open", "dropped", "failed"])
+async def test_the_scan_takes_a_ticket_once(standalone_rig, state):
+    rig = standalone_rig
+    rig.add_run(state)
+    assert await rig.take(explicit=False) == Taken(None, f"already has a run ({state})")
+    assert len(runs_of(rig)) == 1 and rig.tracker.calls == [] and rig.woken == 0
+
+@pytest.mark.parametrize("state, taken", [("dropped", True), ("failed", True), ("pr_open", False), ("waiting", False)])
+async def test_an_explicit_take_runs_an_ended_ticket_again(standalone_rig, state, taken):
+    rig = standalone_rig
+    rig.add_run(state)
+    result = await rig.take(explicit=True)
+    assert (result.run is not None, result.reason) == (taken, "" if taken else f"already has a run ({state})")
+    assert len(runs_of(rig)) == (2 if taken else 1)
+
+async def test_the_reason_names_the_newest_run_the_rule_looks_at(standalone_rig):
+    rig = standalone_rig
+    for state in ("pr_open", "waiting", "dropped"):
+        rig.add_run(state)
+    assert (await rig.take(explicit=False)).reason == "already has a run (dropped)"      # every run
+    assert (await rig.take(explicit=True)).reason == "already has a run (waiting)"       # the runs not ended
+
+async def test_a_ticket_the_staged_flow_worked_gets_a_skip_and_no_run(standalone_rig):
+    rig = standalone_rig
+    rig.staged_dir("acme", "app", "ACME-1").mkdir(parents=True)
+    assert (await rig.take(explicit=False)) == Taken(None, "skipped: worked by the staged flow")
+    assert rig.conn.execute("SELECT scope, ticket_id, reason, created_at FROM skill_skips").fetchall() == [
+        ("acme/app", "ACME-1", "worked by the staged flow", NOW)]
+    assert rig.tracker.calls == []
+    shutil.rmtree(rig.staged_dir("acme", "app", "ACME-1"))
+    assert (await rig.take(explicit=False)) == Taken(None, "skipped: worked by the staged flow")  # the skip holds
+    assert (await rig.take(explicit=True)).run is not None              # an explicit take ignores it
+
+async def test_a_host_without_the_staged_flow_looks_for_no_directory(standalone_rig):
+    rig = standalone_rig
+    rig.staged_dir("acme", "app", "ACME-1").mkdir(parents=True)
+    rig.intake = SkillIntake(rig.store, rig.runs_dir, lambda cfg: "-100", lambda: None, now=lambda: T0)
+    assert (await rig.take(explicit=False)).run is not None
+
+async def test_an_explicit_take_is_refused_while_the_staged_workspace_works(standalone_rig):
+    rig = standalone_rig
+    rig.active = True
+    assert await rig.take(explicit=True) == Taken(None, "already active")
+    assert rig.asked == ["ACME-1"] and rig.tracker.calls == [] and runs_of(rig) == []
+    await rig.take(explicit=False)
+    assert rig.asked == ["ACME-1"]                                      # the scan's take never asks
+
+async def test_two_takes_at_once_make_one_run(standalone_rig):
+    rig = standalone_rig
+    a, b = await asyncio.gather(rig.take(explicit=True), rig.take(explicit=True))
+    assert sorted(t.run is not None for t in (a, b)) == [False, True]
+    assert [t.reason for t in (a, b) if t.run is None] == ["already has a run (queued)"]
+    assert len(runs_of(rig)) == 1
+
+async def test_a_take_for_a_repo_no_runner_serves_gets_no_run(standalone_rig):
+    rig = standalone_rig
+    rig.served = False
+    assert await rig.take(explicit=True) == Taken(None, "no skill runner serves acme/app")
+    assert runs_of(rig) == [] and rig.tracker.calls == [] and rig.woken == 0
+    assert not (rig.runs_dir.exists() and any(rig.runs_dir.iterdir()))
+
+@pytest.mark.parametrize("failing", ["store", "rename"])
+async def test_a_take_that_fails_half_way_leaves_no_queued_run_and_no_move(standalone_rig, monkeypatch, failing):
+    rig = standalone_rig
+    if failing == "store":
+        monkeypatch.setattr(rig.store, "add_run", raising(OSError("disk full")))
+    else:
+        monkeypatch.setattr(intake_module.Path, "rename", raising(OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        await rig.take(explicit=True)
+    monkeypatch.undo()
+    assert [(run.state, run.reason) for run in runs_of(rig)] == (
+        [] if failing == "store" else [("failed", "ticket copy not stored: OSError")])
+    assert not any(rig.runs_dir.iterdir()) and rig.tracker.transitions == [] and rig.woken == 0

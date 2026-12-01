@@ -1,21 +1,29 @@
-"""SkillIntake: a skill run for the ticket of a workspace the staged flow has just created, with a copy of the
-ticket's files."""
+"""SkillIntake: a skill run for a ticket, with its own copy of the ticket's files: copied from the workspace the
+staged flow has just created (create), or fetched from the tracker for a run without one (take)."""
 from __future__ import annotations
 
+import asyncio
+import logging
 import shutil
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from config.schemas import RepoConfig, SkillFlowConfig
-from integrations.base.tracker import TicketData
+from integrations.base.tracker import TicketData, TrackerInterface
+from orchestrator.model_resolver import resolve_ticket_model
 from orchestrator.reviewer.service import utcnow
 from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.models import ENDED_STATES, SkillRun
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.switches import scope_of
+from orchestrator.ticket_sync import write_parent_file, write_ticket_files
 from workspace.workspace import Stage
+
+logger = logging.getLogger(__name__)
 
 
 def choose_skill(cfg: SkillFlowConfig, issue_type: str) -> str:
@@ -29,10 +37,19 @@ def _symlinks(directory: str, names: list[str]) -> list[str]:
     return [name for name in names if (Path(directory) / name).is_symlink()]
 
 
+@dataclass(frozen=True)
+class Taken:
+    run: SkillRun | None
+    reason: str = ""          # why no run was made; "" when one was
+
+
 class SkillIntake:
     def __init__(self, store: SkillStore, runs_dir: Path, chat_id_for: Callable[[RepoConfig], str],
                  wake: Callable[[], None], now: Callable[[], datetime] = utcnow, *,
-                 serves: Callable[[str], bool] = lambda scope: True, comparisons: ComparisonStore | None = None):
+                 serves: Callable[[str], bool] = lambda scope: True, comparisons: ComparisonStore | None = None,
+                 default_model: Callable[[], str] = lambda: "",
+                 staged_dir: Callable[[str, str, str], Path] | None = None,
+                 staged_active: Callable[[str], bool] = lambda ticket_id: False):
         self._store = store
         self._runs_dir = runs_dir
         self._chat_id_for = chat_id_for
@@ -40,6 +57,11 @@ class SkillIntake:
         self._now = now
         self._serves = serves   # whether the runner takes this scope's runs
         self._comparisons = comparisons
+        self._default_model = default_model
+        self._staged_dir = staged_dir           # (project, repo, ticket) -> its staged workspace's directory
+        self._staged_active = staged_active     # whether the ticket's staged workspace is still working
+        # One take at a time: a second take of a ticket sees the run the first one stored.
+        self._lock = asyncio.Lock()
 
     def create(self, workspace, ticket: TicketData, project_id: str, repo_cfg: RepoConfig) -> SkillRun | None:
         """A queued run with its copy at runs_dir/<run id>/ticket/; None when the repo runs only the staged flow or
@@ -61,25 +83,10 @@ class SkillIntake:
             "facts": {"assignee": ticket.assignee or "", "status": ticket.status,
                       "staged_branch": workspace.state.branch or ""},
         }
-        self._runs_dir.mkdir(parents=True, exist_ok=True)
-        # The copy is made before the run is stored, so no queued run is ever without its ticket files; the run's
-        # id names the directory only once the store has given it.
-        staging = Path(tempfile.mkdtemp(prefix=".intake-", dir=self._runs_dir))
-        try:
+        with self._staging() as staging:
             # Taken now: the staged flow's agents add their own files to meta_dir later.
             shutil.copytree(workspace.meta_dir, staging / "ticket", ignore=_symlinks)
-            run = self._store.add_run(scope, ticket.id, self._now().isoformat(), **data)
-        except BaseException:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise
-        try:
-            staging.rename(self._runs_dir / run.id)
-        except BaseException as e:
-            # The run is stored by now: it ends, or it would stay queued without its ticket files.
-            self._store.claim(run.id, ("queued",), self._now().isoformat(), "failed",
-                              reason=f"ticket copy not stored: {type(e).__name__}")
-            shutil.rmtree(staging, ignore_errors=True)
-            raise
+            run = self._add_run(staging, scope, ticket.id, **data)
         if self._comparisons is not None:
             try:
                 self._comparisons.add(scope, ticket.id, run.id, self._now().isoformat(), chat_id=run.chat_id,
@@ -93,4 +100,83 @@ class SkillIntake:
                                   reason=f"comparison not stored: {type(e).__name__}")
                 raise
         self._wake()
+        return run
+
+    async def take(self, ticket: TicketData, project_id: str, repo_id: str, repo_cfg: RepoConfig,
+                   tracker: TrackerInterface, *, explicit: bool) -> Taken:
+        """A queued standalone run with the ticket's files fetched into runs_dir/<run id>/ticket/, the ticket then
+        moved to in progress; or no run and why. The scan's take acts on a ticket once and leaves one the staged
+        flow worked; an explicit take (a person named the ticket) runs a ticket whose runs all ended again."""
+        scope = scope_of(project_id, repo_id)
+        async with self._lock:
+            if not self._serves(scope):
+                return Taken(None, f"no skill runner serves {scope}")
+            runs = self._store.runs_for_ticket(scope, ticket.id)    # oldest first
+            if explicit:
+                runs = [run for run in runs if run.state not in ENDED_STATES]
+            if runs:
+                return Taken(None, f"already has a run ({runs[-1].state})")
+            if explicit and self._staged_active(ticket.id):
+                return Taken(None, "already active")
+            if not explicit:
+                if self._store.has_skip(scope, ticket.id):
+                    return Taken(None, "skipped: worked by the staged flow")
+                if self._staged_dir is not None and self._staged_dir(project_id, repo_id, ticket.id).exists():
+                    # A row keeps the ticket out from now on: the directory may be cleaned up, the staged flow deleted.
+                    self._store.add_skip(scope, ticket.id, "worked by the staged flow", self._now().isoformat())
+                    return Taken(None, "skipped: worked by the staged flow")
+            with self._staging() as staging:
+                files = staging / "ticket"
+                files.mkdir()
+                await write_ticket_files(files, ticket.id, tracker)
+                # The file, not the answer, says the ticket arrived: the ticket comes back even when ticket.md could
+                # not be written.
+                if not (files / "ticket.md").exists():
+                    return Taken(None, "ticket not fetched")
+                await write_parent_file(files, ticket, tracker)
+                resolution = resolve_ticket_model(ticket.labels)
+                if resolution.warning:
+                    try:
+                        await tracker.add_comment(ticket.id, resolution.warning)
+                    except Exception as e:
+                        logger.warning("Failed to post model-label warning to %s: %s", ticket.id, e)
+                run = self._add_run(staging, scope, ticket.id,
+                                    skill=choose_skill(repo_cfg.skill_flow, ticket.issue_type), summary=ticket.summary,
+                                    model=resolution.model or self._default_model(),
+                                    chat_id=self._chat_id_for(repo_cfg),
+                                    facts={"assignee": ticket.assignee or "", "status": ticket.status},
+                                    standalone=True)
+            # Only now: a ticket in progress always has its run, and the run its files.
+            tracker_cfg = repo_cfg.tracker
+            in_progress = tracker_cfg.jira.statuses.in_progress if tracker_cfg.provider == "jira" else "in_progress"
+            try:
+                await tracker.transition_ticket(ticket.id, in_progress)
+            except Exception as e:
+                logger.warning("Failed to transition %s: %s", ticket.id, e)
+            self._wake()
+            return Taken(run)
+
+    @contextmanager
+    def _staging(self) -> Iterator[Path]:
+        """A new directory under runs_dir for a run's ticket files, removed on the way out unless _add_run gave it
+        the run's name."""
+        self._runs_dir.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=".intake-", dir=self._runs_dir))
+        try:
+            yield staging
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+    def _add_run(self, staging: Path, scope: str, ticket_id: str, **data) -> SkillRun:
+        """The queued run, with `staging` renamed to runs_dir/<run id>/."""
+        # The files are in place before the run is stored, so no queued run is ever without them; the run's id names
+        # the directory only once the store has given it.
+        run = self._store.add_run(scope, ticket_id, self._now().isoformat(), **data)
+        try:
+            staging.rename(self._runs_dir / run.id)
+        except BaseException as e:
+            # The run is stored by now: it ends, or it would stay queued without its ticket files.
+            self._store.claim(run.id, ("queued",), self._now().isoformat(), "failed",
+                              reason=f"ticket copy not stored: {type(e).__name__}")
+            raise
         return run

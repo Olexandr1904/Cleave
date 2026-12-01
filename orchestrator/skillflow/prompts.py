@@ -112,8 +112,9 @@ def _host_notes(run: SkillRun, cfg: SkillFlowConfig, facts: HostFacts) -> str:
         "- Ownership: the operator handed this ticket to Cleave. As found at intake:",
         f"  - Assignee at intake: {_fact(run, 'assignee', 'nobody')}",
         f"  - Status at intake, before Cleave itself moved it to In Progress: {status}",
-        *_listed("Branch of Cleave's own second attempt at this ticket (it and its PR are to be ignored and not read)",
-                 [staged] if staged else []),
+        # A standalone run has no staged branch: the line would only ever say "none".
+        *([] if run.standalone else _listed("Branch of Cleave's own second attempt at this ticket (it and its PR are "
+                                            "to be ignored and not read)", [staged] if staged else [])),
         *_listed("Other branches that carry the key", facts.other_branches),
         *_listed("Other open PRs that carry the key", facts.other_prs),
     ]

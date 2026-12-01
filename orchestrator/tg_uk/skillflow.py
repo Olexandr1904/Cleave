@@ -41,6 +41,7 @@ TEXTS: dict[str, str] = {
     "{header} — PR opened, nothing to do now: {url}": "{header} — PR відкрито, від вас зараз нічого не потрібно: {url}",
     "{header} — PR opened, tracker writes left to you: {url}":
         "{header} — PR відкрито, записи в трекер — за вами: {url}",
+    "the writes were cut by a restart; check the ticket": "записи перервав перезапуск; перевірте тікет",
     "Gates: {results}": "Перевірки: {results}",
     "none configured": "не налаштовано",
     "Next: the comparison message, once the staged side is at rest; its buttons pick the PR that goes to review.":

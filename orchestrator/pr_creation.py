@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 STAGED_MARK = " [staged]"             # ends a compared ticket's PR title, as SKILL_MARK ends the skill flow's
 SKILL_MARK = " [skill]"
 COMPARED_MARKS = (STAGED_MARK, SKILL_MARK)
-TITLE_LIMIT = 256                     # characters of the PR title: GitHub refuses a longer one
+TITLE_LIMIT = 255                     # characters of the PR title: GitLab takes 255, GitHub 256
 
 
 @dataclass
@@ -179,9 +179,9 @@ async def tracker_writes_for_pr(
     return failed
 
 
-def pr_title(ticket_id: str, summary: str, mark: str) -> str:
-    """`<ticket>: <summary><mark>`, the summary cut so the title fits GitHub's limit; `mark` is the flow's,
-    " [staged]" or " [skill]"."""
+def pr_title(ticket_id: str, summary: str, mark: str = "") -> str:
+    """`<ticket>: <summary><mark>`, the summary cut so the title fits both forges' limits; `mark` is a compared
+    flow's, " [staged]" or " [skill]", and none for a standalone run."""
     title = f"{ticket_id}: {summary}{mark}"
     if len(title) > TITLE_LIMIT:
         room = TITLE_LIMIT - len(f"{ticket_id}: …{mark}")

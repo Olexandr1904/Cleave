@@ -40,6 +40,16 @@ def test_no_prompt_points_a_manual_session_at_the_unattended_mode():
     for text in (END_RULE, CONTINUE, resume_prompt("", True), resume_prompt("x", False), resume_prompt("", False)):
         assert "unattended" not in text
 
+def test_a_standalone_runs_host_notes_name_no_staged_attempt():
+    # A standalone run has no staged branch: the line would only ever say "none".
+    facts = {"assignee": "Ann", "status": "To Do"}
+    status = "  - Status at intake, before Cleave itself moved it to In Progress: To Do\n"
+    text = first_prompt(run_(facts=facts, standalone=True), CFG, FACTS)
+    assert "second attempt" not in text and status + "  - Other branches that carry the key:\n" in text
+    staged = ("  - Branch of Cleave's own second attempt at this ticket (it and its PR are to be ignored and not "
+              "read): none\n")
+    assert status + staged + "  - Other branches" in first_prompt(run_(facts=facts), CFG, FACTS)
+
 def test_first_prompt_without_facts_says_none():
     text = first_prompt(run_(facts={}), SkillFlowConfig(), HostFacts("develop", "n/ACME-1", [], []))
     assert "nobody" in text and "unknown" in text and text.count("none") >= 2

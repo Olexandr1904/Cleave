@@ -149,6 +149,21 @@ class FakeVcs:
         return self.existing[head_branch]
 
 
+class FakeTracker:
+    """The project's tracker: records each move and comment made; with `fail_transition` set a move raises."""
+
+    def __init__(self):
+        self.transitions, self.comments, self.fail_transition = [], [], False
+
+    async def transition_ticket(self, ticket_id, status):
+        if self.fail_transition:
+            raise RuntimeError("tracker said no")
+        self.transitions.append((ticket_id, status))
+
+    async def add_comment(self, ticket_id, text):
+        self.comments.append((ticket_id, text))
+
+
 class FakeLLM:
     """execute_in_workspace records its keyword arguments and answers the next text as a response (an LLMResponse
     as it is), or raises the next exception; on_call runs inside the call, after_call[i] once call i has its
@@ -201,20 +216,22 @@ class FakeNotifier:
 class Rig:
     """A runner on a real store, switches, chat, prompts, status reader and gates; a fake checkout, forge, LLM
     and notifier; a clock that moves only when told. One queued run for ACME-1, its ticket copy on disk, and its
-    worktree a real directory the gate commands run in."""
+    worktree a real directory the gate commands run in. With `standalone` the runs are standalone and the repo is
+    on skill; `tracker` is project acme's tracker (None: the project has none)."""
 
     def __init__(self, tmp_path, mode="auto", texts=(), idle_seconds=0.01, gates=None, gate_rounds=2,
-                 language_of=None, translator=None):
+                 language_of=None, translator=None, standalone=False):
         conn = connect(tmp_path / "reviewer.db")
         self.store, self.switches = SkillStore(conn), Switches(conn)
         self.switches.set("tickets", "running")          # paused on a first boot
         self.clock, self.mode, self.failing, self.events, self.seen = Clock(T0), mode, set(), [], []
         self.slot = asyncio.Semaphore(1)
         self.checkout = FakeCheckout(tmp_path / "skill" / "app", self.slot)
-        self.vcs, self.llm = FakeVcs(), FakeLLM(texts)
+        self.vcs, self.llm, self.tracker, self.standalone = FakeVcs(), FakeLLM(texts), FakeTracker(), standalone
         self.worktree = self.checkout.path / "worktrees" / "ACME-1"
         self.worktree.mkdir(parents=True)
-        cfg = RepoConfig(repo=RepoInfo(id="app"), ticket_flow="both", telegram=TelegramConfig(default_chat_id=CHAT_ID),
+        cfg = RepoConfig(repo=RepoInfo(id="app"), ticket_flow="skill" if standalone else "both",
+                         telegram=TelegramConfig(default_chat_id=CHAT_ID),
                          skill_flow=SkillFlowConfig(
                              bug_skill="fix-this", task_skill="implement-this", notes_dir="ai_instructions/{key}",
                              worktree_dir="worktrees/{key}", required_files=["local.properties"],
@@ -233,15 +250,16 @@ class Rig:
             [self.repo], self.store, self.chat, self.llm, slot=self.slot, switches=self.switches,
             credential_failing=self.failing.__contains__, get_mode=lambda: self.mode, runs_dir=self.runs_dir,
             secret_paths=[tmp_path / ".env"], event_bus=self, now=self.clock.now, environ=self.environ,
-            idle_seconds=idle_seconds, **({} if language_of is None else {"language_of": language_of}))
+            idle_seconds=idle_seconds, tracker_for=lambda project_id: self.tracker if project_id == "acme" else None,
+            **({} if language_of is None else {"language_of": language_of}))
         self.add_run("ACME-1", NOW, summary="Login crashes",
                      facts={"assignee": "Ann", "status": "To Do", "staged_branch": "feature/ACME-1-acme-1"})
         self.gate_seen = []
 
     def add_run(self, key, created, summary="", facts=None):
-        """A queued run of `key` created at `created`, its ticket copy on disk."""
+        """A queued run of `key` created at `created`, standalone as the rig's, its ticket copy on disk."""
         run = self.store.add_run(SCOPE, key, created, skill="fix-this", summary=summary, model="claude-opus-5-5",
-                                 chat_id=CHAT_ID, facts=facts or {})
+                                 chat_id=CHAT_ID, facts=facts or {}, standalone=self.standalone)
         (self.runs_dir / run.id / "ticket").mkdir(parents=True)
         (self.runs_dir / run.id / "ticket" / "ticket.md").write_text(f"# {key} {summary}")
         return run

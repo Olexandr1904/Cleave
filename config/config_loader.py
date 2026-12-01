@@ -75,6 +75,7 @@ from config.schemas import (
     VCSConfig,
     WorkspacesConfig,
 )
+from config.skill_forge import clone_target
 from integrations.llm.claude_code_adapter import API_KEY_VARS
 
 ENV_VAR_PATTERN = re.compile(r"\$\{([^}]+)\}")
@@ -898,10 +899,11 @@ def _repo_relative(path: str) -> bool:
 
 
 def _parse_skill_flow(
-    data: dict, vcs: VCSConfig, config_vars: set[str], file_path: str, repo_enabled: bool,
+    data: dict, vcs: VCSConfig, git: GitConfig, config_vars: set[str], file_path: str, repo_enabled: bool,
 ) -> tuple[str, SkillFlowConfig]:
     """Parse the repo's `ticket_flow` and `skill_flow:`; the section is validated only when the flow is `both` or
-    `skill` and the repo is enabled. `config_vars`: the variables the global, project and repo configs read."""
+    `skill` and the repo is enabled, and a repo on `skill` must have a clone target from `vcs` and `git`.
+    `config_vars`: the variables the global, project and repo configs read."""
 
     def fail(message: str, field_name: str) -> ConfigError:
         return ConfigError(message, file_path=file_path, field=field_name)
@@ -919,6 +921,11 @@ def _parse_skill_flow(
 
     if ticket_flow == "both" and vcs.provider != "github":
         raise fail("ticket_flow 'both' supports only GitHub repos in this version", "ticket_flow")
+    if ticket_flow == "skill":
+        try:
+            clone_target(vcs, git)
+        except ValueError as e:
+            raise fail(str(e), "git.clone_url") from e
     if not raw:
         raise fail(f"ticket_flow {ticket_flow!r} needs a skill_flow section", "skill_flow")
     for name in ("bug_skill", "task_skill"):
@@ -1007,7 +1014,7 @@ def _load_repo_config(repo_path: Path, project_config: ProjectConfig, global_def
     # token.
     config_vars = {*(global_env_vars or set()), *project_config.env_vars, *env_vars}
     repo_cfg.ticket_flow, repo_cfg.skill_flow = _parse_skill_flow(
-        data, repo_cfg.vcs, config_vars, file_str, repo_cfg.repo.enabled)
+        data, repo_cfg.vcs, repo_cfg.git, config_vars, file_str, repo_cfg.repo.enabled)
 
     # Backward-compat: accept the old `jira_repo_label` key.
     if repo_cfg.jira_repo_label and not repo_cfg.tracker_label:

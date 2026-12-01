@@ -77,6 +77,21 @@ def test_both_on_gitlab_is_an_error(tmp_path):
     with pytest.raises(ConfigError, match="only GitHub"):
         load_repo(tmp_path, {"ticket_flow": "both", "skill_flow": VALID, "vcs": {"provider": "gitlab"}})
 
+def test_skill_is_allowed_on_gitlab(tmp_path):
+    vcs = {"provider": "gitlab", "gitlab": {"project_id": "acme/app"}}
+    repo = load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": VALID, "vcs": vcs})
+    assert repo.ticket_flow == "skill" and repo.vcs.provider == "gitlab"
+
+NO_CLONE_TARGET = {"provider": "gitlab", "gitlab": {"project_id": 123}}   # a numeric id, and no git.clone_url
+
+def test_a_gitlab_repo_with_no_clone_target_stops_the_load(tmp_path):
+    with pytest.raises(ConfigError) as e:
+        load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": VALID, "vcs": NO_CLONE_TARGET})
+    assert e.value.field == "git.clone_url"
+
+def test_a_repo_on_staged_needs_no_clone_target(tmp_path):
+    assert load_repo(tmp_path, {"vcs": NO_CLONE_TARGET}).ticket_flow == "staged"
+
 def test_bug_types_as_a_bare_string_is_an_error(tmp_path):
     """A bare string would be matched character by character."""
     with pytest.raises(ConfigError) as e:

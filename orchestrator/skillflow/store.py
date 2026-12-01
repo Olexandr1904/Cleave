@@ -1,4 +1,4 @@
-"""SkillStore: skill runs and their reply anchors in reviewer.db."""
+"""SkillStore: skill runs, their reply anchors and the skipped tickets in reviewer.db."""
 from __future__ import annotations
 
 import dataclasses
@@ -127,6 +127,20 @@ class SkillStore:
 
     def has_anchors(self) -> bool:
         return self._conn.execute("SELECT 1 FROM skill_anchors LIMIT 1").fetchone() is not None
+
+    def add_skip(self, scope: str, ticket_id: str, reason: str, now: str) -> None:
+        """Skip the ticket; skipped again, it keeps the first reason and time."""
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO skill_skips (scope, ticket_id, reason, created_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (scope, ticket_id) DO NOTHING",
+                (scope, ticket_id, reason, now),
+            )
+
+    def has_skip(self, scope: str, ticket_id: str) -> bool:
+        return self._conn.execute(
+            "SELECT 1 FROM skill_skips WHERE scope = ? AND ticket_id = ?", (scope, ticket_id)
+        ).fetchone() is not None
 
     def _select(self, where: str, args: tuple) -> list[SkillRun]:
         # Oldest first; rowid breaks ties between runs created at the same `now`.

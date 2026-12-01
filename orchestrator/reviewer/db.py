@@ -46,6 +46,8 @@ MIGRATIONS: list[str] = [
     "created_at TEXT NOT NULL, updated_at TEXT NOT NULL, data TEXT NOT NULL); "
     "CREATE INDEX comparisons_ticket ON comparisons (scope, ticket_id); "
     "CREATE INDEX comparisons_run ON comparisons (run_id)",
+    "CREATE TABLE skill_skips (scope TEXT NOT NULL, ticket_id TEXT NOT NULL, reason TEXT NOT NULL, "
+    "created_at TEXT NOT NULL, PRIMARY KEY (scope, ticket_id))",
 ]
 
 

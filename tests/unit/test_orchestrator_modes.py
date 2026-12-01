@@ -259,3 +259,12 @@ async def test_analyze_ticket_ids_passes_both_gates(orchestrator):
     kwargs = impl.await_args.kwargs
     assert kwargs["is_repo_running"] == orchestrator._tickets_running
     assert kwargs["tickets_paused_globally"] == orchestrator._tickets_paused_globally
+
+
+async def test_the_staged_poll_is_given_the_skill_worked_check(orchestrator):
+    def worked(project_id, repo_id, ticket_id):
+        return False
+    orchestrator.set_skill_worked(worked)
+    with patch("orchestrator.ingest.poll_and_create_workspaces", new=AsyncMock(return_value=[])) as impl:
+        await orchestrator._poll_and_create_workspaces()
+    assert impl.await_args.kwargs["skill_worked"] is worked

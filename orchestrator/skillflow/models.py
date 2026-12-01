@@ -12,6 +12,8 @@ FINAL_STATES = ("pr_open", "no_change", "failed", "dropped")
 # A run of the ticket in any other state may still work in the ticket's worktree, and keeps the ticket from
 # getting another run.
 ENDED_STATES = ("dropped", "failed")
+# A run in these still needs the runner and holds a place in the queue; one parked for the operator does not.
+QUEUE_STATES = ("queued", "running", "gates", "deferred")
 PHASES = ("work", "commit", "gates", "push")
 
 
@@ -63,6 +65,11 @@ class SkillRun:
     cleaned: bool = False           # a dropped or released run's worktree was removed, or the refusal reported
     # The comparison has its verdict: the worktree is no longer kept for it (the sweep removes it).
     released: bool = False
+    # Made without a staged workspace: no comparison, a ready PR and the tracker writes. A run stored before has
+    # no key and is compared.
+    standalone: bool = False
+    # The PR's tracker writes were started, saved before they run: a retry or a restart never makes them again.
+    tracker_tried: bool = False
     # {"text": str, "buttons": bool, "ids": [int]}: `ids` (only once a part went out and a later one failed) are
     # the parts already sent, which the next send leaves out.
     outbox: list[dict] = field(default_factory=list)

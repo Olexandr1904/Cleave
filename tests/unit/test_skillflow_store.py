@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import pytest
-from orchestrator.reviewer.db import connect
+from orchestrator.reviewer.db import MIGRATIONS, connect
 from orchestrator.skillflow.store import SkillStore
 
 NOW, LATER = "2026-11-16T10:00:00+00:00", "2026-11-16T10:05:00+00:00"
@@ -154,3 +154,26 @@ def test_the_gated_commit_is_kept(store):
     run.gated_sha = "b" * 40
     store.save(run, LATER)
     assert store.run(run.id).gated_sha == "b" * 40
+
+def test_a_skip_is_kept_once(store):
+    store.add_skip("acme/app", "ACME-1", "worked by the staged flow", NOW)
+    store.add_skip("acme/app", "ACME-1", "again", LATER)
+    assert store.has_skip("acme/app", "ACME-1") and not store.has_skip("acme/app", "ACME-2")
+    assert not store.has_skip("acme/web", "ACME-1")
+
+def test_a_run_stored_before_is_not_standalone(store):
+    run = store.add_run("acme/app", "ACME-1", NOW, skill="fix-this", standalone=True, tracker_tried=True)
+    got = store.run(run.id)
+    assert (got.standalone, got.tracker_tried) == (True, True)
+    store._conn.execute("UPDATE skill_runs SET data = ? WHERE id = ?", (json.dumps({"skill": "fix-this"}), run.id))
+    got = store.run(run.id)
+    assert (got.skill, got.standalone, got.tracker_tried) == ("fix-this", False, False)
+
+def test_a_database_of_the_last_version_gets_the_table(tmp_path, monkeypatch):
+    path = tmp_path / "reviewer.db"
+    monkeypatch.setattr("orchestrator.reviewer.db.MIGRATIONS", MIGRATIONS[:-1])
+    assert connect(path).execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS) - 1
+    monkeypatch.undo()
+    conn = connect(path)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
+    assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'skill_skips'").fetchone() is not None

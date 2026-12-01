@@ -59,6 +59,10 @@ class VCSInterface(ABC):
         """Find an open PR for the given branch. Returns (pr_number, pr_url) or None."""
 
     @abstractmethod
+    async def open_prs_for_key(self, key: str) -> list[tuple[int, str, str]]:
+        """(number, title, head branch) of the open PRs whose title or head branch carries the key (carries_key)."""
+
+    @abstractmethod
     async def get_pr_comments(self, pr_number: int) -> list[PRComment]:
         """Get all review comments on a PR."""
 

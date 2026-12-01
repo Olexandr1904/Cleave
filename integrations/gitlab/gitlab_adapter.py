@@ -11,6 +11,7 @@ from urllib.parse import quote
 import httpx
 
 from integrations.base.auth_failure import auth_failure_hook
+from integrations.base.ticket_key import carries_key
 from integrations.base.vcs import PRComment, PRStatus, VCSInterface
 
 logger = logging.getLogger(__name__)
@@ -187,6 +188,17 @@ class GitLabAdapter(VCSInterface):
         except Exception as e:
             logger.warning("Failed to find MR for branch %s: %s", branch, e)
         return None
+
+    async def open_prs_for_key(self, key: str) -> list[tuple[int, str, str]]:
+        """(iid, title, source branch) of the open MRs whose title or source branch holds the key as a whole key
+        (carries_key), as branches are matched."""
+        data = await self._request(
+            "GET", self._mr_path, params={"state": "opened", "per_page": 100},
+        )
+        return [
+            (mr["iid"], mr["title"], mr["source_branch"]) for mr in data
+            if carries_key(mr["title"], key) or carries_key(mr["source_branch"], key)
+        ]
 
     async def get_pr_comments(self, pr_number: int) -> list[PRComment]:
         """Fetch all diff-position notes across the MR's discussions.

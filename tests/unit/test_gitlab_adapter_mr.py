@@ -78,6 +78,22 @@ async def test_find_pr_by_branch_swallows_errors_and_returns_none():
     assert await adapter.find_pr_by_branch("feature/x") is None
 
 
+@pytest.mark.asyncio
+async def test_open_prs_for_key_lists_the_open_merge_requests_that_carry_it():
+    adapter = _make_adapter()
+    adapter._request = AsyncMock(return_value=[
+        {"iid": 1, "title": "ACME-1: x", "source_branch": "feature/x"},
+        {"iid": 2, "title": "Other", "source_branch": "feature/ACME-10-y"},   # ACME-10 is not ACME-1
+        {"iid": 3, "title": "Another", "source_branch": "task/ACME-1-z"},
+    ])
+
+    assert await adapter.open_prs_for_key("ACME-1") == [(1, "ACME-1: x", "feature/x"),
+                                                         (3, "Another", "task/ACME-1-z")]
+    method, path = adapter._request.await_args.args[:2]
+    assert (method, path) == ("GET", "/projects/group%2Fproj/merge_requests")
+    assert adapter._request.await_args.kwargs["params"] == {"state": "opened", "per_page": 100}
+
+
 def _diff_note(note_id: int, body: str, path: str = "a.py", line: int = 5):
     return {
         "id": note_id,

@@ -60,6 +60,16 @@ def test_git_env_carries_token_only_as_header(monkeypatch):
     assert (env["GIT_CONFIG_KEY_4"], env["GIT_CONFIG_VALUE_4"]) == ("core.hooksPath", "/dev/null")
     assert (env["GIT_CONFIG_KEY_5"], env["GIT_CONFIG_VALUE_5"]) == ("core.fsmonitor", "false")
 
+def test_the_header_is_bound_to_the_given_host_and_user():
+    env = git_env("tok", user="oauth2", host="https://git.acme.example/")
+    assert env["GIT_CONFIG_KEY_1"] == "http.https://git.acme.example/.extraheader"
+    assert base64.b64decode(env["GIT_CONFIG_VALUE_1"].split()[-1]) == b"oauth2:tok"
+
+def test_the_default_is_githubs():
+    env = git_env("tok")
+    assert env["GIT_CONFIG_KEY_1"] == "http.https://github.com/.extraheader"
+    assert base64.b64decode(env["GIT_CONFIG_VALUE_1"].split()[-1]) == b"x-access-token:tok"
+
 async def test_refresh_runs_no_planted_hook_or_fsmonitor(tmp_path, origin):
     # Environment config outranks .git/config: nothing planted in the clone runs in a git call with the token.
     bare, work = origin

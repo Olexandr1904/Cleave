@@ -29,8 +29,9 @@ def _fetchable(branch: str, base: str) -> bool:
             and folded not in (base.casefold(), "pr-review", "head"))
 
 
-def git_env(token: str) -> dict[str, str]:
-    """base_env() plus git config that resets every credential helper and sends the token as a header.
+def git_env(token: str, *, user: str = "x-access-token", host: str = "https://github.com/") -> dict[str, str]:
+    """base_env() plus git config that resets every credential helper and sends the token as a header: basic auth
+    for `user`, bound to `host` (scheme and host, with a trailing slash), so a call to any other host carries none.
 
     The token lives only in this environment: never in .git/config, never in the keychain. System and
     global config are not read at all, so no askPass, helper or insteadOf from the host can apply.
@@ -38,7 +39,7 @@ def git_env(token: str) -> dict[str, str]:
     Hooks and fsmonitor are off (environment config outranks .git/config); the rest of .git/config is the
     clone's own, which no session ever touches (sessions run in job clones, removed after their job).
     """
-    header = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    header = base64.b64encode(f"{user}:{token}".encode()).decode()
     return {
         **base_env(),
         **NO_HOST_GIT_ENV,
@@ -47,7 +48,7 @@ def git_env(token: str) -> dict[str, str]:
         "GIT_CONFIG_COUNT": "6",
         "GIT_CONFIG_KEY_0": "credential.helper",
         "GIT_CONFIG_VALUE_0": "",
-        "GIT_CONFIG_KEY_1": "http.https://github.com/.extraheader",
+        "GIT_CONFIG_KEY_1": f"http.{host}.extraheader",
         "GIT_CONFIG_VALUE_1": f"AUTHORIZATION: basic {header}",
         "GIT_CONFIG_KEY_2": "maintenance.autoDetach",
         "GIT_CONFIG_VALUE_2": "false",

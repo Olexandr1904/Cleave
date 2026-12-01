@@ -590,6 +590,42 @@ def config_entries(env):
     count = int(env["GIT_CONFIG_COUNT"])
     return {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(count)}
 
+async def forge_and_local_envs(co, monkeypatch, url):
+    """The environments of a prepare and a push through a SkillCheckout on `url`, the forge's calls answered
+    here: (those of the calls to `url`, those of the rest)."""
+    forge, local = [], []
+    async def fake(argv, **kwargs):     # the forge's answers; the calls between checkout and courier run
+        if url in argv:
+            forge.append(kwargs["env"])
+            return CommandResult(returncode=0, stdout="", stderr="", timed_out=False)
+        local.append(kwargs["env"])
+        return await run_command(argv, **kwargs)
+    monkeypatch.setattr("orchestrator.skillflow.checkout.run_command", fake)
+    git("branch", "ACME-1-fix", cwd=co.path)
+    await co.prepare()
+    await co.push("ACME-1-fix", tip(co))
+    return forge, local
+
+@pytest.mark.parametrize("url, host", [("https://git.acme.example/g/app.git", "https://git.acme.example/"),
+                                       ("https://git.acme.example:8443/g/app.git", "https://git.acme.example:8443/")])
+async def test_the_network_calls_authenticate_to_the_checkouts_own_host(repo, monkeypatch, url, host):
+    # A header bound to github.com would leave every other host's call without credentials; GitLab takes the
+    # token as the password of oauth2.
+    _, _, co = repo
+    co = SkillCheckout(co.path, url, "develop", "tok", auth_user="oauth2")
+    forge, _ = await forge_and_local_envs(co, monkeypatch, url)
+    header = "AUTHORIZATION: basic " + base64.b64encode(b"oauth2:tok").decode()
+    assert [config_entries(env).get(f"http.{host}.extraheader") for env in forge] == [header, header]
+    assert not any("http.https://github.com/.extraheader" in config_entries(env) for env in forge)
+
+async def test_local_calls_carry_no_header(repo, monkeypatch):
+    _, _, co = repo
+    url = "https://git.acme.example/g/app.git"
+    co = SkillCheckout(co.path, url, "develop", "tok", auth_user="oauth2")
+    _, local = await forge_and_local_envs(co, monkeypatch, url)
+    header = base64.b64encode(b"oauth2:tok").decode()
+    assert local and not any(header in value or "AUTHORIZATION" in value for env in local for value in env.values())
+
 async def test_fetch_runs_no_planted_alternate_refs_command(repo, tmp_path):
     # Fetch negotiation runs core.alternateRefsCommand through the shell when the checkout has alternates; the
     # session can write both. The checkout's own token-less fetch may run it, the fetch from the forge must not.

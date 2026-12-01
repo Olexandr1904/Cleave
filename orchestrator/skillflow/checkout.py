@@ -63,15 +63,18 @@ def _local_env() -> dict[str, str]:
     }
 
 
-def _network_env(token: str, protocol: str) -> dict[str, str]:
-    """git_env(token), held to the transport of the checkout's own URL and with _NETWORK_OVERRIDES on top."""
-    env = git_env(token)
+def _network_env(token: str, url: str, user: str) -> dict[str, str]:
+    """git_env(token) for `user`, its header bound to the host of the checkout's own URL (port kept), held to that
+    URL's transport and with _NETWORK_OVERRIDES on top."""
+    parts = urlsplit(url)
+    # Bound to https whatever the URL says: the token never goes out in clear.
+    env = git_env(token, user=user, host=f"https://{parts.netloc}/")
     first = int(env["GIT_CONFIG_COUNT"])
     for i, (key, value) in enumerate(_NETWORK_OVERRIDES, start=first):
         env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = key, value
     env["GIT_CONFIG_COUNT"] = str(first + len(_NETWORK_OVERRIDES))
     # An insteadOf cannot send the call through ssh's or ext's program: this outranks every protocol.* setting.
-    env["GIT_ALLOW_PROTOCOL"] = protocol
+    env["GIT_ALLOW_PROTOCOL"] = parts.scheme
     return env
 
 
@@ -101,11 +104,13 @@ class SkillCheckout:
     alternates; token-less local calls move refs between the two. The token lives only in those two calls'
     environment, never in a config file, and the origin URL in .git/config is left as the operator set it."""
 
-    def __init__(self, path: Path, url: str, base_branch: str, token: str, timeout: float = 300.0):
+    def __init__(self, path: Path, url: str, base_branch: str, token: str, timeout: float = 300.0, *,
+                 auth_user: str = "x-access-token"):
         self.path = Path(path).absolute()
         self.base_branch = base_branch
         self._url = url
         self._token = token
+        self._auth_user = auth_user
         self._timeout = timeout
         self._courier = self.path.parent / (self.path.name + ".courier.git")
 
@@ -316,7 +321,7 @@ class SkillCheckout:
     async def _git(self, verb: str, args: list[str], repo: Path | _Courier) -> str:
         """git in the checkout or one of its worktrees (a Path), or in the courier, named as the git directory
         so nothing is looked up; only _Courier.FORGE holds the token."""
-        env = _network_env(self._token, urlsplit(self._url).scheme) if repo is _Courier.FORGE else _local_env()
+        env = _network_env(self._token, self._url, self._auth_user) if repo is _Courier.FORGE else _local_env()
         env["LC_ALL"] = "C"   # _reason reads git's own words, and the reason reaches the operator in English
         if isinstance(repo, _Courier):
             where = ["--git-dir", str(self._courier)]

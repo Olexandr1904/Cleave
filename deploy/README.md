@@ -160,7 +160,7 @@ A restart fails a running job with `interrupted (daemon restarted)` (a review or
 
 ## Skill flow: host prerequisites
 
-The [skill flow](../docs/skill-flow.md) runs a repo's own skill in one `claude` session per ticket, in a long-lived checkout of the repo. Do these steps once per repo, in a Terminal on the host's desktop (Screen Sharing is fine), before you set `ticket_flow: both` on the repo and restart. None of them prints a token or asks you to type one.
+The [skill flow](../docs/skill-flow.md) runs a repo's own skill in one `claude` session per ticket, in a long-lived checkout of the repo. Do these steps once per repo, in a Terminal on the host's desktop (Screen Sharing is fine), before you set `ticket_flow: both` or `ticket_flow: skill` on the repo and restart. They are the same for both values and, for `skill`, on GitHub and GitLab; steps 1, 6 and 7 say what differs. None of them prints a token or asks you to type one.
 
 The checkout's path is `<the directory of reviewer.db>/skill/repos/<project_id>/<repo_id>`; with the default database that is:
 ```bash
@@ -168,7 +168,7 @@ C=~/CleaveData/reviewer/skill/repos/<project_id>/<repo_id>
 ```
 With `reviewer.db_path` set, put that file's directory in place of `~/CleaveData/reviewer`. The steps below use `$C`.
 
-**1. Make the checkout by hand, as a full clone.** The daemon never clones it. A shallow clone is refused by name (`the skill checkout is a shallow clone`), so give no `--depth`. This clones through the daemon's own git environment: the token is read from `.env` inside the script and goes only into a request header, never into the clone's `.git/config` or the keychain.
+**1. Make the checkout by hand, as a full clone.** The daemon never clones it, on either forge. A shallow clone is refused by name (`the skill checkout is a shallow clone`), so give no `--depth`. This clones through the daemon's own git environment: the token is read from `.env` inside the script and goes only into a request header, never into the clone's `.git/config` or the keychain.
 ```bash
 mkdir -p "$(dirname "$C")"
 cd ~/Cleave
@@ -182,6 +182,21 @@ EOF
 git -C "$C" rev-parse --is-shallow-repository
 ```
 `<TOKEN_VAR>` is the `.env` variable the repo's GitHub token names. A good result: git's `Cloning into …` and no error, then `false`.
+
+On a GitLab repo, clone from the URL Cleave fetches from, as the user it authenticates as (`oauth2`), with the header bound to that URL's host:
+```bash
+mkdir -p "$(dirname "$C")"
+cd ~/Cleave
+(set -a; source .env; set +a; C="$C" .venv/bin/python - <<'EOF'
+import os, subprocess
+from orchestrator.reviewer.clone import git_env
+subprocess.run(["git", "clone", "<url>", os.environ["C"]],
+               env=git_env(os.environ["<TOKEN_VAR>"], user="oauth2", host="https://<host>/"), check=True)
+EOF
+)
+git -C "$C" rev-parse --is-shallow-repository
+```
+`<url>` is `<vcs.gitlab.url>/<vcs.gitlab.project_id>.git` (`https://gitlab.example.com/acme/app.git`), or `git.clone_url` when `project_id` is a numeric id (see [GitLab](../docs/skill-flow.md#gitlab)); `<host>` is that URL's host, with its port when it has one; `<TOKEN_VAR>` is the `.env` variable `vcs.gitlab.token` names. The same good result. The GitLab path, this clone included, has not been run against a real GitLab yet.
 
 Then place the files `skill_flow.required_files` names (a local build properties file, say) in the checkout, and check that each is there:
 ```bash
@@ -261,12 +276,16 @@ security find-internet-password -s github.com ~/Library/Keychains/login.keychain
 ```
 A good result: no file line (or `0 github.com line(s)`), then `no github.com item in the login keychain`. Without `-g` or `-w`, `security find-internet-password` reads only the item's attributes, not its password, and asks for nothing. To remove what it found: delete the github.com lines from that file, and the github.com item in Keychain Access (search for github.com in the login keychain); then run the check again.
 
+On a GitLab repo, the same holds for its host: no `glab` login for the host user, and the two git checks above with the GitLab host in place of `github.com` (in the `grep` pattern and after `-s`).
+
 **7. The repo takes draft PRs, and the token can carry out a verdict.** With `both`, both flows open draft PRs, and a [comparison verdict](../docs/skill-flow.md#what-a-verdict-does) marks one ready, edits its title, comments on the other and closes it. Two things on GitHub's side:
 
 - The repo's GitHub plan must accept draft PRs. A private repo on the Free plan does not: both flows then fail to open their PR (the skill run stops with `pull request not opened: …`, and the staged flow's push stage reports GitHub's refusal).
 - The repo's token must be able to mark a PR ready for review (a GraphQL call, `markPullRequestReadyForReview`), edit a PR's title, comment on a PR and close one: write access to the repo's pull requests (for a fine-grained token, **Pull requests: Read and write**; for a classic one, the `repo` scope).
 
 There is no dry check for either: the first compared ticket on the host is the check. A good result: both PRs open as drafts, the comparison message comes, and a tap gives a closing message that lists `Ready for review: PR #…` and `Closed: PR #…`, with no `not finished` message. A verdict stuck on `marking PR #… ready`, `retitling PR #…`, `commenting on PR #…` or `closing PR #…` names GitHub's answer: fix the token's rights, then tap Retry.
+
+With `skill`, this step does not apply: the run opens a ready PR (a merge request on GitLab) and no verdict follows. The token needs only to fetch, to push the run's branch, and to list and open the repo's PRs. The first run is the check: a token that cannot do one of these stops the run at its prepare (git's reason for the fetch, or `host facts not read: …` for the list of open PRs), with `push failed: …`, or with `pull request not opened: …`.
 
 ---
 

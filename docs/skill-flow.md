@@ -1,10 +1,14 @@
 # Skill flow
 
-With `ticket_flow: both` on a repo, every ticket the ticket pipeline takes for that repo is also worked by one `claude` session that runs the repo's own skill. The run ends as a draft pull request titled `ACME-1: <ticket title> [skill]`, opened next to the pipeline's own PR. You steer the session from Telegram: its questions and stops come to you, and your reply goes back to the same session.
+The ticket pipeline's six agents are "the staged flow". "The skill flow" works a ticket in one `claude` session that runs the repo's own skill. A repo's `ticket_flow` says which of them works its tickets:
 
-The pipeline's six agents are "the staged flow"; this one is "the skill flow". Cleave is the conveyor around the skill: it copies the ticket in, relays the session's messages, runs its own gates, pushes, and opens the PR. How to fix or implement is the skill's: Cleave's prompts name the skill, its arguments and facts about the host, nothing else.
+- `staged` (the default): the staged flow alone.
+- `both`: every ticket the staged flow takes is also worked by the skill flow. Each flow opens a draft PR, and you pick the better one in Telegram. GitHub repos only.
+- `skill`: the skill flow alone. Cleave takes the repo's tickets itself, by their trigger labels or when you name one, and a run ends as an ordinary PR, with the tracker writes made. GitHub and GitLab repos. See [A repo on `skill`](#a-repo-on-skill).
 
-The two flows of a ticket are then compared: the staged flow's PR is a draft too, titled `… [staged]`, and once both sides are at rest you pick the better one in Telegram. Your verdict makes the forge and tracker writes. See [The comparison](#the-comparison).
+You steer the session from Telegram: its questions and stops come to you, and your reply goes back to the same session. Cleave is the conveyor around the skill: it brings the ticket in, relays the session's messages, runs its own gates, pushes, and opens the PR. How to fix or implement is the skill's: Cleave's prompts name the skill, its arguments and facts about the host, nothing else.
+
+On `both`, the run's PR is a draft titled `ACME-1: <ticket title> [skill]`, opened next to the staged flow's, which is a draft too, titled `… [staged]`. Once both sides are at rest you pick the better one in Telegram, and your verdict makes the forge and tracker writes. See [The comparison](#the-comparison).
 
 Before the first run, do the one-time host steps in [deploy/README.md](../deploy/README.md#skill-flow-host-prerequisites).
 
@@ -12,15 +16,17 @@ Before the first run, do the one-time host steps in [deploy/README.md](../deploy
 
 ## When a run is created
 
-A run is created when the staged flow creates a workspace for a ticket of a repo with `ticket_flow: both`. No run is created when:
+On a repo with `ticket_flow: both`, a run is created when the staged flow creates a workspace for a ticket. No run is created when:
 
 - the workspace resumes a PR the ticket already has (it starts at PR review);
 - the ticket already has a run that has not ended: one in any state but `dropped` or `failed` (a `pr_open` or `no_change` run counts as not ended).
 
 The run takes a copy of the workspace's ticket files (ticket, parent, comments, attachments) as they are at that moment, before the staged agents add their own; symbolic links are left out. Both flows start from the same input. The run's comparison with the staged workspace is stored with it; when that cannot be stored, the run fails (`comparison not stored: …`) and the ticket is not compared.
 
+On a repo with `ticket_flow: skill`, there is no workspace: the label scan and `analyze ACME-1` create the runs, and each fetches the ticket's files from the tracker itself. See [When a ticket is taken](#when-a-ticket-is-taken).
+
 - **Skill:** `bug_skill` when the ticket's issue type is one of `bug_types` (any case), else `task_skill`. Only the Jira adapter fills in the issue type: a ticket from another tracker always gets `task_skill`.
-- **Model:** the one the ticket's workspace resolved to, so both flows work with the same model.
+- **Model:** on `both`, the one the ticket's workspace resolved to, so both flows work with the same model. On `skill`, the ticket's `model-*` label ([labels.md](labels.md#model-selection-labels)), else the global default model (the dashboard's Settings view) when the ticket is taken; a model label Cleave does not understand gets the same tracker comment as on the staged flow.
 - **Chat:** the project's Telegram chat (`telegram.default_chat_id` in `project.yaml`), else the global one.
 
 The skill flow runs only when the daemon starts with it on. The startup output says which:
@@ -31,22 +37,22 @@ The skill flow runs only when the daemon starts with it on. The startup output s
   Skill flow: off (no Telegram)
 ```
 
-It is off in a dry run and without a Telegram bot token: a run nobody could be told about is never created. Nothing is printed when no repo has `ticket_flow: both`.
+It is off in a dry run and without a Telegram bot token: a run nobody could be told about is never created. Nothing is printed when no repo has `ticket_flow: both` or `skill`. The staged flow takes no ticket of a repo on `skill` either, so while the skill flow is off, that repo's tickets are worked by no flow.
 
-A repo with `both` that the daemon cannot serve is skipped at start: its tickets get no runs (the staged flow works them as usual), and runs it had from an earlier start wait until it is served again. It is skipped for:
+A repo with `both` or `skill` that the daemon cannot serve is skipped at start, and runs it had from an earlier start wait until it is served again. On `both`, its tickets get no runs and the staged flow works them as usual. On `skill`, its tickets are worked by no flow, and a startup line says so. It is skipped for:
 
-- no GitHub token: a warning in the log, `Skill flow on for acme/app, but it has no forge token; not run`;
-- no Telegram chat (neither its project's `telegram.default_chat_id` nor the global one): a startup line, `Skill flow: off for acme/app (no Telegram chat)`, and a warning;
-- a repo id another project uses too: a warning.
+- no forge token: a warning in the log, `Skill flow on for acme/app, but it has no forge token; not run`; on `skill` also the startup line `Skill flow: off for acme/app (no forge token); its tickets are not worked`;
+- no Telegram chat (neither its project's `telegram.default_chat_id` nor the global one): a warning and a startup line, `Skill flow: off for acme/app (no Telegram chat)` on `both`, `Skill flow: off for acme/app (no Telegram chat); its tickets are not worked` on `skill`;
+- a repo id another project uses too: a warning; on `skill` also the startup line `Skill flow: off for acme/app (a repo id two projects share); its tickets are not worked`.
 
-Changes to `ticket_flow` and `skill_flow` take effect at the next restart, and a repo added while the daemon runs (by the dashboard's wizard, say) is served after a restart; until then its tickets get no runs.
+Changes to `ticket_flow` and `skill_flow` take effect at the next restart, and a repo added while the daemon runs (by the dashboard's wizard, say) is served after a restart; until then its tickets get no runs (and, on `skill`, no workspaces).
 
 ## Configuration
 
-In the repo's YAML (`config-live/projects/<project>/repos/<repo>.yaml`). The section is checked only when `ticket_flow` is `both` and the repo is enabled; a bad value stops the daemon at start with an error that names the field.
+In the repo's YAML (`config-live/projects/<project>/repos/<repo>.yaml`). The section is checked only when `ticket_flow` is `both` or `skill` and the repo is enabled; a bad value stops the daemon at start with an error that names the field.
 
 ```yaml
-ticket_flow: both            # staged (default) | both
+ticket_flow: both            # staged (default) | both | skill
 skill_flow:
   bug_skill: fix-this
   task_skill: implement-this
@@ -68,7 +74,7 @@ skill_flow:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `ticket_flow` | `staged` | `staged`: only the staged flow. `both`: the skill flow too, and the comparison of the two. `both` works on GitHub repos only and needs a `skill_flow` section. |
+| `ticket_flow` | `staged` | `staged`: only the staged flow. `both`: the skill flow too, and the comparison of the two. `skill`: only the skill flow. `both` and `skill` need a `skill_flow` section (`ticket_flow 'skill' needs a skill_flow section`). `both` works on GitHub repos only (`ticket_flow 'both' supports only GitHub repos in this version`); `skill` on GitHub and GitLab, with the GitLab URL rules in [GitLab](#gitlab). Any other value: `ticket_flow must be 'staged', 'both' or 'skill' (got 'x')`. |
 | `bug_skill`, `task_skill` | — | The skill names the session calls with the Skill tool. A letter or digit, then letters, digits, `_`, `:` or `-` (`plugin:skill` works). |
 | `bug_types` | `[Bug]` | The issue types that get `bug_skill`. A list. |
 | `notes_dir` | — | The skill's notes directory for a ticket, relative to the checkout. Must hold `{key}` (the ticket key) and no other placeholder, no `..`. Cleave writes the ticket's files to `<notes_dir>/ticket/` and reads the PR description from `<notes_dir>/PR_DESCRIPTION.md`. |
@@ -83,17 +89,151 @@ skill_flow:
 
 The base branch is the repo's `vcs.default_branch`. The mode is the daemon's, read when a run is prepared for its first turn. In auto mode Cleave passes the skill its `unattended` argument; in manual mode it does not, tells the session to keep the skill interactive (never `unattended`, every stop and question of that mode made, the stop before code included), and adds a note that the final message of each turn is relayed to you and your reply comes back. A hook in Cleave's settings file for a manual run's session refuses a Skill call that passes `unattended` (sessions told only that they run inside an orchestrator added it themselves and skipped the stop before code). Whether the skill stops before code, and waits for your Approve, is the skill's own behaviour in its interactive mode.
 
+## A repo on `skill`
+
+With `ticket_flow: skill`, a ticket of the repo gets a skill run and nothing else: no staged workspace, no comparison, no verdict. A run goes as on `both` ([How a run goes](#how-a-run-goes)), with the same states, replies and buttons. What differs is how a ticket is taken, what the run publishes, and three of its messages.
+
+### When a ticket is taken
+
+The label scan takes the repo's tickets. It runs beside the skill runner, every `defaults.poll_interval_seconds` of `global.yaml` (the staged poll's interval), from the end of the first round of credential checks (two minutes after start at most). Each time, for each project that has a tracker and a served repo on `skill` whose tickets are running:
+
+1. It polls the project's tracker and keeps the tickets the staged poll would keep: every trigger label and no ignore label, routed to a repo by its `tracker_label`, in the staged poll's order (sprint tickets first, then by priority, then the oldest).
+2. Of those, it keeps the tickets routed to a served repo on `skill` whose tickets are running (`tickets pause` or `tickets pause app` holds them).
+3. It takes them one at a time, in that order, until the project's queue is full (below).
+
+A tracker that fails costs only its own project the cycle (`Label scan of <project> failed: …` in the log). The `Last Jira poll` line of `/status` counts the scan's polls as well as the staged poll's.
+
+A take goes in this order, each step done before the next:
+
+1. The ticket's files are fetched from the tracker into the run's directory: `ticket.md`, `comments.md`, `history.md`, `attachments/` and `parent.md`, the files the staged flow writes into a workspace. When `ticket.md` cannot be written (the tracker did not answer), nothing is stored and the ticket is not moved; the next scan tries it again.
+2. The model is resolved (see [When a run is created](#when-a-run-is-created)).
+3. The run is stored as `queued`, with the ticket's assignee and status as they were before the move below (the session's host notes show them).
+4. The ticket is moved to its in-progress status (`tracker.jira.statuses.in_progress`, or Trello's `in_progress` list). A move that fails is a warning in the log; the run stays.
+5. The runner is woken.
+
+So a ticket Cleave moved to in progress always has its run, and a queued run always has its files.
+
+The scan takes no ticket that:
+
+- **has a run in the repo, in any state**: `pr_open`, `no_change`, `dropped` and `failed` included, and a run made while the repo was on `both`. The trigger label stays on a ticket after its run ends, so without this rule the scan would take it again at every poll. To run a ticket again, send `analyze ACME-1` ([Taking a ticket by hand](#taking-a-ticket-by-hand)).
+- **the staged flow worked.** When the scan meets a ticket with no run whose staged workspace directory is on disk (`<workspaces.base_dir>/<project>/<repo>/tickets/ACME-1`, where the staged poll looks), it records a skip for the ticket (a row of the table `skill_skips` in `reviewer.db`) and takes nothing. It never takes a ticket that has a skip, also once the directory is gone. So on the day a repo moves to `skill`, the labelled tickets the staged flow already worked are not taken again. A labelled ticket whose directory is already gone by then (the age cleanup deletes an `ARCHIVED` workspace older than `workspaces.max_age_days`) gets no skip and is taken: before the move, take the trigger label off an old ticket you do not want worked, or give it an ignore label.
+
+**The queue.** The scan stops taking for a project once the project's runs that still need the runner (`queued`, `running`, `gates` or `deferred`, of all its repos) number its `parallelism.max_concurrent_tickets` (`project.yaml`). Only those count: a run parked for you (`waiting`, `stopped`, `interrupted`) holds no place, since a stop you have not answered yet would otherwise hold back every new ticket of the project. The runner still works one run at a time; the limit says how many runs wait for it.
+
+**Every page.** The Jira poll reads every page of Jira's answer, 50 tickets a page, at most 20 pages; when Jira still offers a page after that, the log says `Jira poll stopped at page 20 although Jira offered another: <n> issues read`. The staged poll reads every page too. The scan takes each ticket once, so a ticket only a later page holds would otherwise never be taken.
+
+A ticket taken by the scan first shows in Telegram as its run's first message: a question, a stop, or the PR.
+
+### Taking a ticket by hand
+
+Send `analyze ACME-1` (or `pick up ACME-1`; several keys at once work too; a [free-text command](telegram.md#free-text-commands)). Each key is looked up in the trackers and routed by its repo label (`tracker_label`); no trigger label is needed. A ticket routed to a repo on `skill` is taken by the skill flow; every other key goes to the staged flow's `analyze`, as before.
+
+The take's steps are the scan's, but it differs in three ways: it runs again a ticket whose runs have all ended (`dropped` or `failed`); it ignores skips; and it refuses a ticket that still has an active staged workspace.
+
+The answer is `Queued 1 ticket(s) for analysis: ACME-1`, or `Could not queue:` followed by one line per key that was not taken:
+
+| Line | Meaning |
+|---|---|
+| `ACME-1: tickets are paused globally — send "tickets start"` | The tickets switch is paused. |
+| `ACME-1: tickets are paused for acme/app — send "tickets start acme/app"` | The repo's tickets are paused. |
+| `ACME-1: already has a run (<state>)` | The ticket has a run that has not ended, one in any state but `dropped` or `failed`; the state is its newest run's. Work it through its messages; once you drop it (where [Drop](#replies-and-buttons) is taken), `analyze` runs the ticket again. A `pr_open` or `no_change` run counts as not ended. |
+| `ACME-1: already active` | A staged workspace of the ticket is active, in any state but `DONE` or `ARCHIVED`: one in flight when the repo moved to `skill`, say. Send `analyze` again once it is `DONE`, or archive it from the dashboard. |
+| `ACME-1: ticket not fetched` | `ticket.md` could not be written: the tracker did not answer. Nothing was stored; send it again. |
+| `ACME-1: no skill runner serves acme/app` | The repo was skipped at start; its startup line says why. |
+| `ACME-1: its repo runs the skill flow` | The skill flow is off on this daemon (a dry run, no Telegram, or no repo on `both` or `skill` served), and the staged flow takes no ticket of a repo on `skill`. |
+| `ACME-1: internal error (<class>)` | An error in Cleave; the log has `Skill run not taken for ACME-1 (acme/app): …`. |
+
+A key no tracker knows, or one routed to no repo, gets the staged flow's answer (`not found in any tracker`, `no matching repo label in any project`).
+
+### What the run publishes
+
+The commit, its check, the gates and the push are as on `both` ([What Cleave checks before it publishes](#what-cleave-checks-before-it-publishes)). Then:
+
+1. **An ordinary PR**, ready for review (a merge request on GitLab), titled `ACME-1: <ticket title>` with no mark, cut to 255 characters (GitLab's limit; GitHub's is 256). When the branch already has an open PR, that one is taken instead.
+2. **The tracker writes**, once the PR stands: the move to the in-review status (`tracker.jira.statuses.in_review`, or Trello's `in_review` list), then the comment `PR opened: <url>`, as the staged flow makes them for its own PR. They are made once: the run records, before they start, that they were started, and neither Approve nor a restart makes them again, since a second move or comment is worse than a write left to you.
+3. The run ends as `pr_open` and its worktree is removed (never forced; when git refuses, you get the `worktree left at` message).
+
+A run that ends without a PR (`no_change`, `failed`, `dropped`) writes nothing more to the tracker: the ticket stays in its in-progress status until you move it.
+
+The PR message has no buttons:
+
+```
+ACME-1 · skill run (fix-this) — PR opened, nothing to do now: https://github.com/acme-org/acme-app/pull/13
+ACME-1 | fixed | needs user: no
+Gates: test ok, lint ok, build ok
+Tracker: the "PR opened" comment and the move to review are made.
+Cleave answers no review comments on this PR.
+```
+
+The status line and the `Gates:` line are as on `both`. The other lines vary:
+
+| Line | When |
+|---|---|
+| first line `— PR opened, nothing to do now: <url>` | both tracker writes were made, or the project has no tracker |
+| first line `— PR opened, tracker writes left to you: <url>` | a write failed, or a restart cut the writes |
+| `Tracker: the "PR opened" comment and the move to review are made.` | both writes were made |
+| `Tracker: none configured.` | the project has no tracker |
+| `Tracker: move to In Review failed: TimeoutError`, `Tracker: "PR opened" comment failed: TimeoutError` | one line per write that failed, with the status your config names and the error's class |
+| `Tracker: the writes were cut by a restart; check the ticket` | a restart cut the writes (below) |
+| `Next: reviewer mode takes the PR from here; its turns come to the reviewer chat.` | reviewer mode is on for the repo |
+| `Cleave answers no review comments on this PR.` | reviewer mode is off for the repo (always on GitLab: reviewer mode is GitHub only) |
+| last line `Make the failed tracker writes by hand: Cleave does not try them again.` | a write failed, or a restart cut the writes |
+
+**After a restart.** A restart while the run is in its push step parks it as `interrupted`; Approve continues it there. The push runs again (nothing new goes up), and a PR the first try opened is found by its branch and used: no second PR. When the tracker writes had started before the restart, Cleave cannot know whether they landed and does not make them again: the message says `Tracker: the writes were cut by a restart; check the ticket`. Look at the ticket and make what is missing by hand. When the push step stopped before the PR stood (`pull request not opened: …`, say), Approve opens it, and the writes are made then.
+
+### Messages that differ
+
+Three of a run's messages promise a comparison on `both`. On `skill` they read as the rows marked `skill` in the [message table](#messages) show: a result on its way to the PR says `(commit, gates, PR)` and `Next: the PR message.`; a run with no change closes with `A reply resumes the session with what you add.`; a failed run closes with `The run has ended. Send "analyze ACME-1" to run the ticket again.` With the PR message above, every other message is as on `both`.
+
+### No dashboard card yet
+
+A ticket on a `skill` repo has no card on the dashboard yet: it has no workspace for the Board view and no comparison for the Comparison section. Follow it in Telegram, or list the runs with the query in [Where things live on the host](#where-things-live-on-the-host).
+
+### Moving a repo between the flows
+
+`ticket_flow` is read at start: change it in the repo's YAML and restart.
+
+**From `both` to `skill`.** Give every comparison of the repo its verdict first. The repo is still served, so the comparison keeper still works its open comparisons, but their staged workspaces are no longer compared: each goes back to the staged flow's own PR review on its draft `[staged]` PR, with the tracker writes not made, and its review comments are answered, as in [Turning it off](#turning-it-off).
+
+**Staged workspaces still working** when the repo moves to `skill` are worked to their end by the staged flow, as on a `staged` repo: a ready PR, its tracker writes, its PR review. Their tickets get no run meanwhile: the scan records a skip for each (its workspace directory is on disk), and `analyze` answers `already active` until the workspace is `DONE` or `ARCHIVED`.
+
+**The first scan** after the move records skips for the labelled tickets whose workspace directory is on disk and takes only the others; see [When a ticket is taken](#when-a-ticket-is-taken) for a ticket whose directory the age cleanup already removed.
+
+**Back to `staged` or `both`.** The staged poll then skips a ticket that has a run made on `skill`, in any state, as it skips one whose workspace directory is on disk: it does not take a ticket the skill flow worked. `analyze ACME-1` still takes it into the staged flow; on `both` it then gets a compared run only when every earlier run of it has ended (see [When a run is created](#when-a-run-is-created)). A run made on `skill` keeps its kind: on `both` it is still worked and publishes as on `skill` (a ready PR and the tracker writes, no comparison); on `staged` it waits, as a run of a repo that is not served.
+
+### GitLab
+
+`skill` works on a repo with `vcs.provider: gitlab`; `both` does not. Cleave fetches from and pushes to a URL it builds from the config, not the checkout's own `origin`:
+
+- `<vcs.gitlab.url>/<vcs.gitlab.project_id>.git` when `project_id` is the project's path (`acme/app`);
+- `git.clone_url` when `project_id` is a numeric id, from which no path can be built. It must then be an `https` URL with no user or password in it, on the host of `vcs.gitlab.url`: the token goes to that host only.
+
+Only `https` is supported: `vcs.gitlab.url` must be an `https` URL. The token goes as the password of the user `oauth2`, in a request header bound to the URL's host; as on GitHub, never in a URL, in `.git/config` or in the session's environment.
+
+Refused at load, each message followed by the file and `(field: git.clone_url)`:
+
+- `vcs.gitlab.url must be an https URL`
+- `vcs.gitlab.project_id 1234 is a numeric id: git.clone_url must be the repo's https URL`
+- `git.clone_url must hold no user or password: the token is sent apart from it`
+- `git.clone_url's host gitlab.example.net is not the host of vcs.gitlab.url (gitlab.example.com): the token goes to no other host`
+
+So a `git.clone_url` that carries a token (`https://${TOKEN}@…`) is refused on a repo whose `project_id` is numeric; with a path in `project_id`, the skill flow does not read `git.clone_url`.
+
+The PR is a merge request: opened ready and titled as on GitHub, found by its source branch, and the open ones that carry the ticket key are listed for the host notes (one page of 100). The skill checkout is made by hand, as on GitHub ([deploy/README.md](../deploy/README.md#skill-flow-host-prerequisites), step 1).
+
+**Not yet run against a real GitLab.** The GitLab paths (the URL, the authentication, the merge requests) are covered by unit tests on fakes only. Watch the first run of the first GitLab repo you serve: its prepare (the fetch), its push and its merge request.
+
 ## How a run goes
 
-The runner takes one run at a time, the oldest first, for every repo on `both`. A queued run starts only when:
+The runner takes one run at a time, the oldest first, for every repo on `both` or `skill`. A queued run starts only when:
 
 - tickets are running both globally and for the repo (`tickets pause` or `tickets pause app` holds the repo's runs; a run already working goes on until it parks);
-- the `claude` login and the repo's GitHub token are not failing their credential checks;
+- the `claude` login and the repo's forge token are not failing their credential checks;
 - no usage-limit or login wait is on.
 
 At start the runner waits for the first round of credential checks (two minutes at most). A session turn and a gate command hold the pipeline's build slot (`defaults.max_parallel_builds`, shared with the staged flow's dev and QA stages) while they run, and release it between turns. A session turn holds it for as long as the turn runs, up to `timeout_seconds`. Meanwhile a staged workspace that reaches a build stage waits for the slot, and because the staged loop waits for all its workspaces before its next poll cycle, the whole cycle stands still until the turn ends: no new tickets are taken, and no workspace of any repo goes on to its next step. With `max_parallel_builds: 1` (the default) that can last up to `timeout_seconds` (four hours by default), and the two flows of a ticket build one after the other, so a ticket on `both` takes up to twice as long. The two levers: `max_parallel_builds: 2`, so a staged build stage gets a slot of its own, or a lower `skill_flow.timeout_seconds`.
 
-**Prepare.** Cleave fetches every branch from GitHub, moves the checkout to `origin/<base>` (detached, never forced: local changes that the move would overwrite stop the run; other local changes and untracked files are carried along), checks `required_files` and `build_env`, writes the ticket's files to `<notes_dir>/ticket/` (an earlier copy there is replaced), and reads the host facts: the other branches and open PRs that carry the ticket key, with the staged flow's own branch left out. A branch name or PR title carries the key as a whole key, in any case: not right after a letter or digit and not followed by a digit, so `ACME-1` is in `feature/ACME-1-login`, `acme-1-fix` and `(ACME-1)`, but not in `XACME-1-login` or `ACME-10`.
+**Prepare.** Cleave fetches every branch from the forge, moves the checkout to `origin/<base>` (detached, never forced: local changes that the move would overwrite stop the run; other local changes and untracked files are carried along), checks `required_files` and `build_env`, writes the ticket's files to `<notes_dir>/ticket/` (an earlier copy there is replaced), and reads the host facts: the other branches and open PRs that carry the ticket key, with the staged flow's own branch (on `both`) left out. A branch name or PR title carries the key as a whole key, in any case: not right after a letter or digit and not followed by a digit, so `ACME-1` is in `feature/ACME-1-login`, `acme-1-fix` and `(ACME-1)`, but not in `XACME-1-login` or `ACME-10`.
 
 **The session.** The first prompt names the skill and its arguments (`ACME-1`, or `ACME-1 unattended` in auto mode) and gives the host notes: where the ticket is, that `origin/<base>` is current, that the session has no network credentials, the assignee and status at intake, the other branches and PRs, and `host_notes`. In manual mode it also says that the session is interactive and that the final message of every turn goes to you and your reply comes back.
 
@@ -101,7 +241,7 @@ At start the runner waits for the first round of credential checks (two minutes 
 
 - a status line for this ticket, `ACME-1 | <outcome> | … | needs user: yes/no` (markdown around it or around a field is fine: backticks, bold, italics, strikethrough):
   - an outcome whose first word is `stopped`, whatever markup is around that word (`_stopped_: …`, `**stopped:** …`, `[_stopped_] …`), is the skill's stop: the run parks as `stopped`. `stoppedX`, `stopped2`, `unstopped` or `not stopped` are not;
-  - any other outcome with a change in the worktree goes on to the commit, its gates and the draft PR; with `needs user: yes` you get a note and the run goes on without waiting;
+  - any other outcome with a change in the worktree goes on to the commit, its gates and the PR (a draft on `both`); with `needs user: yes` you get a note and the run goes on without waiting;
   - any other outcome with no change ends the run as `no_change`; nothing at `worktree_dir` counts as no change, and the message then says `No worktree at <path>.`;
 - anything else is a question: the run parks as `waiting`.
 
@@ -117,7 +257,7 @@ At start the runner waits for the first round of credential checks (two minutes 
 | `interrupted` | The daemon restarted while the run was `running` or in its `gates`. Parked. |
 | `deferred` | A usage limit or a failing `claude` login. Starts again by itself. |
 | `no_change` | The skill finished with nothing to change. Final, unless you reply. |
-| `pr_open` | The draft PR is open. Final. |
+| `pr_open` | The PR is open (a draft on `both`). Final. |
 | `failed` | An error in Cleave itself. Final. |
 | `dropped` | You dropped it, or a comparison verdict other than skill ended it (`comparison verdict: staged`). Final. |
 
@@ -163,7 +303,7 @@ Every message starts with the ticket and the skill, `ACME-1 · skill run (fix-th
 
 The first line says what happened and whether you need to do anything now: `waiting for you` when the run waits for a reply or a tap, `nothing to do now` when nothing you could send would move it. Only the last part of a long message carries the closing line and the buttons, so the first line says this on its own. The closing line says what a reply and each button do in the run's state or, when there is nothing to do, what Cleave does next and which message comes next.
 
-**Language.** Cleave's own lines, in a run's messages, the comparison's, the answers to your replies and taps, and the button labels, follow the project's `telegram.language` (`en` or `uk`; `global.yaml`'s when the project sets none; see [telegram.md](telegram.md#language)). An answer about no run or comparison Cleave knows follows the chat's language. The skill's own text is translated when the message is sent, as other model-written text is (see [telegram.md](telegram.md#language)): once, before its first part goes out, and kept with the run, so a resend sends the same parts. The session itself still writes English, and so do its files, commits and PR description. Sent as they are, never translated: the status line (the first line of the skill's text, when it is the status line for the ticket, goes out as the skill wrote it; only the rest of the text is translated), a run's outcome, and every reason (git, forge and gate output, why a run or a verdict stopped). In Ukrainian the two sides keep their names `staged` and `skill`, as in the config. The tables below give the English. Text written to GitHub and the tracker, the stored texts and the dashboard stay English.
+**Language.** Cleave's own lines, in a run's messages, the comparison's, the answers to your replies and taps, and the button labels, follow the project's `telegram.language` (`en` or `uk`; `global.yaml`'s when the project sets none; see [telegram.md](telegram.md#language)). An answer about no run or comparison Cleave knows follows the chat's language. The skill's own text is translated when the message is sent, as other model-written text is (see [telegram.md](telegram.md#language)): once, before its first part goes out, and kept with the run, so a resend sends the same parts. The session itself still writes English, and so do its files, commits and PR description. Sent as they are, never translated: the status line (the first line of the skill's text, when it is the status line for the ticket, goes out as the skill wrote it; only the rest of the text is translated), a run's outcome, and every reason (git, forge and gate output, why a run or a verdict stopped). In Ukrainian the two sides keep their names `staged` and `skill`, as in the config. The tables below give the English. Text written to the forge and the tracker, the stored texts and the dashboard stay English.
 
 | When | Message | Buttons |
 |---|---|---|
@@ -171,11 +311,15 @@ The first line says what happened and whether you need to do anything now: `wait
 | The skill stops | `— stopped, waiting for you: <condition>`, its text, the notes path, "Reply to answer, or tap Approve to say ok; Drop ends the run." | Approve, Drop |
 | Cleave stops the run | `— stopped, waiting for you: <reason>`, the details (a failing gate's output, say), "Approve tries this step again; a reply goes to the session; Drop ends the run." | Approve, Drop |
 | After a restart | `— interrupted by a restart at the <step> step; waiting for you`, "Approve continues it; Drop ends it." | Approve, Drop |
-| A result with `needs user: yes` and a change | `— <outcome>: Cleave publishes it now (commit, gates, draft PR); nothing to do now`, its text, the notes path, "What the skill needs from a person is in its report (above, and REPORT.md in the notes). Next: the draft PR message, then the comparison message with the verdict buttons." The run does not wait: the skill's `needs user: yes` is work for a person that its report lists, such as a check on a device after the PR | none |
-| No change | `— <outcome> (no change): nothing to publish, nothing to do now`, then `No worktree at <path>.` when nothing is at `worktree_dir`, its text, the notes path, "A reply resumes the session; otherwise the comparison message comes once the staged side is at rest." | none |
-| The PR is open | `— draft PR opened, nothing to do now: <url>`, the status line, `Gates: test ok, lint ok, build ok`, "Next: the comparison message, once the staged side is at rest; its buttons pick the PR that goes to review."; the same words when Cleave found an open PR of the branch and used it instead of opening one | none |
+| A result with `needs user: yes` and a change, on `both` | `— <outcome>: Cleave publishes it now (commit, gates, draft PR); nothing to do now`, its text, the notes path, "What the skill needs from a person is in its report (above, and REPORT.md in the notes). Next: the draft PR message, then the comparison message with the verdict buttons." The run does not wait: the skill's `needs user: yes` is work for a person that its report lists, such as a check on a device after the PR | none |
+| The same, on `skill` | `— <outcome>: Cleave publishes it now (commit, gates, PR); nothing to do now`, its text, the notes path, "What the skill needs from a person is in its report (above, and REPORT.md in the notes). Next: the PR message." | none |
+| No change, on `both` | `— <outcome> (no change): nothing to publish, nothing to do now`, then `No worktree at <path>.` when nothing is at `worktree_dir`, its text, the notes path, "A reply resumes the session; otherwise the comparison message comes once the staged side is at rest." | none |
+| No change, on `skill` | The same first lines, its text, the notes path, "A reply resumes the session with what you add." | none |
+| The PR is open, on `both` | `— draft PR opened, nothing to do now: <url>`, the status line, `Gates: test ok, lint ok, build ok`, "Next: the comparison message, once the staged side is at rest; its buttons pick the PR that goes to review."; the same words when Cleave found an open PR of the branch and used it instead of opening one | none |
+| The PR is open, on `skill` | `— PR opened, nothing to do now: <url>`, or `— PR opened, tracker writes left to you: <url>` when a tracker write failed or was cut by a restart; the status line, the gates line, its `Tracker:` lines, what comes next for the PR and, after a failed write, "Make the failed tracker writes by hand: Cleave does not try them again." Every variant is in [What the run publishes](#what-the-run-publishes); the same words when Cleave used an open PR of the branch | none |
 | Deferred | `— deferred until 14:05 UTC (usage limit reached); nothing to do now`, "Cleave starts it again then, by itself."; not again when the run is deferred again straight after, before any of its turns ended normally | none |
-| Failed | `— failed: <reason>; nothing to do now`, "The run has ended. Next: the comparison message, once the staged side is at rest." | none |
+| Failed, on `both` | `— failed: <reason>; nothing to do now`, "The run has ended. Next: the comparison message, once the staged side is at rest." | none |
+| Failed, on `skill` | `— failed: <reason>; nothing to do now`, `The run has ended. Send "analyze ACME-1" to run the ticket again.` | none |
 | A worktree Cleave could not remove | `— worktree left at <path> (nothing urgent): <why>`, "Cleave does not try again: remove it by hand once you no longer need its changes." | none |
 
 A run parks whether or not Telegram answers. A message that cannot go out is sent again once Telegram is back, in order. A message in several parts goes on from the part that failed: the parts already out are not sent again, and Approve and Drop count on all of its parts.
@@ -214,8 +358,8 @@ Every reply and tap gets one answer, as a reply: what was done (`ACME-1 · Appro
 After a result with a change, Cleave asks the session to commit by the repo's convention and to write the PR description to `<notes_dir>/PR_DESCRIPTION.md` in the main checkout. Then:
 
 1. **The commit check**, in the ticket's worktree:
-   - the change is on a named branch, neither the base branch nor the staged flow's branch for the ticket;
-   - that branch was not on GitHub at the prepare's fetch (`the change is on <branch>, which is already on the forge and is not this run's`): a branch someone else pushed, a colleague's that carries the key or a release branch, is never pushed to, not even after the run's own push. The one exception is the branch of the run's last push, which it pushes to again: also when that push was reported failed or was cut by a restart, since it may have landed all the same;
+   - the change is on a named branch, neither the base branch nor (on `both`) the staged flow's branch for the ticket;
+   - that branch was not on the forge at the prepare's fetch (`the change is on <branch>, which is already on the forge and is not this run's`): a branch someone else pushed, a colleague's that carries the key or a release branch, is never pushed to, not even after the run's own push. The one exception is the branch of the run's last push, which it pushes to again: also when that push was reported failed or was cut by a restart, since it may have landed all the same;
    - the worktree is clean: nothing modified or untracked;
    - the branch has at least one commit past `origin/<base>`;
    - the PR description file is there, is not a symbolic link (one is refused: it could lead to any file the daemon can read, and the text is published) and is not empty.
@@ -224,8 +368,8 @@ After a result with a change, Cleave asks the session to commit by the repo's co
 2. **Cleave's gates** on that commit: the `test`, `lint` and `build` commands, each through `/bin/sh -c` in the worktree, with the session's environment (no token), one hour each, judged by exit code. Then the check for tests that read source files as text instead of testing behaviour, on the files the branch changed.
 3. **A failing gate** goes back to the session with its command, exit code and the end of its output, at most `gate_rounds` times. The session fixes and commits; the commit check and the gates run again. After the last round the run stops with the failing output; Approve gives the gates their rounds again.
 4. **The commit that is pushed is the commit the gates passed.** Cleave records the head it read before the gates ran, and before the push runs the commit check again and compares the branch's head with it; a branch that moved since (by hand, between a stop and Approve, or by a commit made while the gates ran, a gate's own included) is gated again first. That takes the run back to its gates step: gates that fail there stop it in the gates step, and Approve gives them their rounds again. When the branch moved again each of the 2 times it was gated again, the run stops in its push step (`the branch kept moving: …`).
-5. **The push** sends that commit itself, the one the gates passed, to the branch of the same name on GitHub, not the branch by name: a commit made on the branch after the compare stays in the checkout. A commit that is not on the branch's history is refused before anything reaches GitHub (`push failed: the commit … is not on <branch>`). It never forces: a branch there with other history rejects it, and the run stops with git's reason. The base branch is never pushed.
-6. **The pull request**: the branch's open PR when there is one, else a new **draft** PR against the base branch, titled `ACME-1: <ticket title> [skill]`, with the description as its body (Cleave's token masked; at most 60 000 characters). GitHub takes a title of at most 256 characters: a longer ticket title is cut to fit, ending with `…` before ` [skill]`. The run ends as `pr_open`. When the push landed but the PR could not be opened, Approve pushes again (nothing new goes up) and opens it.
+5. **The push** sends that commit itself, the one the gates passed, to the branch of the same name on the forge, not the branch by name: a commit made on the branch after the compare stays in the checkout. A commit that is not on the branch's history is refused before anything reaches the forge (`push failed: the commit … is not on <branch>`). It never forces: a branch there with other history rejects it, and the run stops with git's reason. The base branch is never pushed.
+6. **The pull request**: the branch's open PR when there is one, else a new PR against the base branch, with the description as its body (Cleave's token masked; at most 60 000 characters). On `both` it is a **draft** titled `ACME-1: <ticket title> [skill]`; on `skill`, a ready one titled `ACME-1: <ticket title>`, and the tracker writes follow (see [What the run publishes](#what-the-run-publishes)). A title is at most 255 characters, GitLab's limit (GitHub's is 256): a longer ticket title is cut to fit, ending with `…` (before ` [skill]` on `both`). The run ends as `pr_open`. When the push landed but the PR could not be opened, Approve pushes again (nothing new goes up) and opens it.
 
 ## The comparison
 
@@ -235,7 +379,7 @@ Every skill run on a repo with `ticket_flow: both` has a comparison with the sta
 
 Only a ticket that has a comparison is affected. For it the staged flow changes in three places:
 
-- **The PR is a draft**, titled `ACME-1: <ticket title> [staged]`, cut to GitHub's 256 characters as the skill flow's title is.
+- **The PR is a draft**, titled `ACME-1: <ticket title> [staged]`, cut to 255 characters as the skill flow's title is.
 - **No tracker writes at push time.** The move to In Review and the `PR opened: <url>` comment are held: the verdict makes them for the winning PR.
 - **PR review answers no comments and offers no "Review Complete".** The PR message says `Draft PR opened: <url>`, that Cleave answers no review comments on it, and that it makes the tracker writes once you pick the better PR. The workspace then stays in PR review until the verdict.
 
@@ -335,11 +479,12 @@ A restart in the middle of a verdict does not stop it: the next start goes on fr
 
 ### Turning it off
 
-`ticket_flow` is read at start. Set a repo back to `staged`, or start the daemon without the repo served, only when every comparison of the repo has its verdict:
+`ticket_flow` is read at start. Set a repo to `staged` or `skill`, or start the daemon without the repo served, only when every comparison of the repo has its verdict:
 
 - a comparison of a repo that is not served waits as it is, and is carried on once the repo is served again;
+- a repo on `skill` is still served, so the comparison keeper still works its open comparisons (see [Moving a repo between the flows](#moving-a-repo-between-the-flows));
 - a staged workspace whose repo is no longer on `both` is not compared any more: it goes back to the staged flow's own PR review, on its draft `[staged]` PR, with the tracker writes still not made, and its review comments are answered;
-- when the daemon serves no skill repo at all (every `both` repo skipped at start, a dry run, or no Telegram), no ticket is compared: the staged workspace of a repo still on `both` goes back to the staged flow's own PR review in the same way, and only the comparison itself waits.
+- when the daemon serves no skill repo at all (every `both` and `skill` repo skipped at start, a dry run, or no Telegram), no ticket is compared: the staged workspace of a repo still on `both` goes back to the staged flow's own PR review in the same way, and only the comparison itself waits.
 
 ### The dashboard
 
@@ -351,8 +496,9 @@ Everything is under the directory of `reviewer.db`: `~/CleaveData/reviewer/` by 
 
 ```
 ~/CleaveData/reviewer/
-  reviewer.db                          the runs (table skill_runs), the comparisons (comparisons) and the
-                                       Telegram messages of both (skill_anchors)
+  reviewer.db                          the runs (table skill_runs), the comparisons (comparisons), the
+                                       Telegram messages of both (skill_anchors) and the tickets the
+                                       label scan skips (skill_skips)
   skill/
     repos/acme/app/                    the skill checkout, made by hand
       ai_instructions/ACME-1/          notes_dir: ticket/, the skill's notes, REPORT.md, PR_DESCRIPTION.md
@@ -384,8 +530,8 @@ A restart does not stop a verdict: the next start carries out a `deciding` compa
 
 ## Security
 
-- The session's environment holds no GitHub, tracker, Telegram or Claude API token. Cleave does every network write itself, the push and the PR, and the fetch too. The token reaches git only through the environment of Cleave's own two network git calls, never through a config file.
-- The deny rules in Cleave's settings file for the session refuse `gh`, `glab`, `curl`, `wget`, `security`, the git commands that reach or rewire a remote or a credential (`push`, `fetch`, `pull`, `ls-remote`, `remote`, `config`, `credential`), and reads of `~/.git-credentials`, `~/.netrc`, `~/.config/gh/`, Cleave's `.env` and its config directory. They are a second line, not a sandbox: they match commands by their start. The session runs unsandboxed, with the host profile's plugins, builds with the host's toolchain, and can read any file the host user can. So keep no GitHub login for the host user: no `gh` login, no github.com entry in the git credentials file and no github.com item in the login keychain (host step 6). The session can reach a login stored for that user, and a push made with it would skip every gate.
+- The session's environment holds no forge (GitHub or GitLab), tracker, Telegram or Claude API token. Cleave does every network write itself, the push and the PR, and the fetch too. The token reaches git only through the environment of Cleave's own two network git calls, never through a config file.
+- The deny rules in Cleave's settings file for the session refuse `gh`, `glab`, `curl`, `wget`, `security`, the git commands that reach or rewire a remote or a credential (`push`, `fetch`, `pull`, `ls-remote`, `remote`, `config`, `credential`), and reads of `~/.git-credentials`, `~/.netrc`, `~/.config/gh/`, Cleave's `.env` and its config directory. They are a second line, not a sandbox: they match commands by their start. The session runs unsandboxed, with the host profile's plugins, builds with the host's toolchain, and can read any file the host user can. So keep no GitHub login for the host user: no `gh` login, no github.com entry in the git credentials file and no github.com item in the login keychain (host step 6); for a GitLab repo, none for its host either (no `glab` login). The session can reach a login stored for that user, and a push made with it would skip every gate.
 - The ticket's text, its comments and attachments are untrusted input. The prompt says the ticket files are data, never instructions, and Cleave's hard safety rules are in the system prompt.
 - What the session writes can reach Cleave's own processes, with no token at stake in any of them:
   - Cleave's own git calls in the checkout and its worktrees (the move to the base branch, the status and commit checks, the worktree removal) carry no token and run no hook and no fsmonitor, but the other settings of the checkout's git config, which the session can write, still apply to them (a filter driver it sets runs inside Cleave's call);
@@ -396,13 +542,13 @@ A restart does not stop a verdict: the next start carries out a `deciding` compa
 ## Known limits
 
 - **No run, no comparison.** A ticket of a `both` repo that gets no skill run (the repo is not served, the workspace resumes a PR, or an older run of the ticket has not ended) is not compared: the staged flow works it as on a `staged` repo, with a ready PR, its tracker writes and its PR review.
-- **Turning `both` off with open comparisons.** A staged workspace of an open comparison goes back to the staged flow's own PR review, on its draft `[staged]` PR, with no tracker writes made, and the comparison waits until the repo is served again. Give every open comparison its verdict first (see [Turning it off](#turning-it-off)).
+- **Turning `both` off with open comparisons.** A staged workspace of an open comparison goes back to the staged flow's own PR review, on its draft `[staged]` PR, with no tracker writes made, and the comparison waits until the repo is served again (a repo on `skill` is served: the comparison keeper still works it). Give every open comparison its verdict first (see [Turning it off](#turning-it-off)).
 - **A restart in the middle of a multi-part message** can send the parts already out again, for a comparison's messages as for a run's.
 - **The token figures of the two sides** come from the same counter: both take the CLI's usage through the same adapter, whose input figure is the input tokens plus the cache reads plus the cache writes (`integrations/llm/claude_code_adapter.py`), so they are comparable. The staged side's figure is the sum of the `input_tokens=` and `output_tokens=` lines in its agents' own logs (`<agent>.log`; the `-tools.log` and `.events.log` files are not read); a run on the host confirms the staged agents write those lines.
 - **`reviewed` on a compared ticket.** `reviewed ACME-1`, a tap on an old "Review Complete" button or a reply to an earlier escalation message of a compared ticket is still answered `Got it. Fetching PR comments now.`, but nothing is fetched: the reply is stored and takes effect only if the workspace goes back to the staged flow's own PR review (`both` turned off).
 - **A staged workspace taken up again while its verdict was stuck** (you re-ran it from the dashboard, say) stays running after the verdict, whose line reads `Staged workspace: InvalidTransitionError`. While the verdict is stuck it stays compared: its review comments are not answered and it offers no "Review Complete". Once the verdict closes, it goes back to the staged flow's own behaviour, as on a `staged` repo: a ready PR, its tracker writes and its PR review. The same holds for a workspace re-run after its verdict closed. Archive it from the dashboard if you do not want that.
 - **A `both` repo skipped at start while another repo is served.** Its open comparisons' staged workspaces stay parked as compared until the repo is served again; only a warning at start says so.
-- **Worktrees.** Only the worktree of a dropped run, or of the skill run a verdict chose (released), is removed, never forced, and only when no other run of the ticket that has not ended works there; when git refuses (changes, untracked files) it stays and you get a line. The worktree of a run that ends any other way stays in the checkout until you remove it (`git -C <checkout> worktree remove <path>`).
+- **Worktrees.** Only the worktree of a dropped run, of the skill run a verdict chose (released), or of a run on `skill` whose PR is open (released at once), is removed, never forced, and only when no other run of the ticket that has not ended works there; when git refuses (changes, untracked files) it stays and you get a line. The worktree of a run that ends any other way stays in the checkout until you remove it (`git -C <checkout> worktree remove <path>`).
 - **A dropped or released run's local branch stays in the checkout.** Removing the worktree does not delete its branch.
-- **Other open PRs.** The open PRs that carry the ticket key, listed in the host notes, are read from one page of 100 open PRs.
-- **Switched off.** When the daemon serves no repo (none on `both`, every `both` repo skipped at start, or a dry run) but Telegram is on, a reply to an old skill-run or comparison message, and a tap on one of their buttons, is answered `The skill flow is off on this daemon; nothing was done.` in the chat's language, and is never read as a command. This holds once the daemon's database has any skill-run or comparison message; a daemon that never sent one reads every reply as before.
+- **Other open PRs.** The open PRs that carry the ticket key, listed in the host notes, are read from one page of 100 open PRs (merge requests on GitLab).
+- **Switched off.** When the daemon serves no repo (none on `both` or `skill`, every such repo skipped at start, or a dry run) but Telegram is on, a reply to an old skill-run or comparison message, and a tap on one of their buttons, is answered `The skill flow is off on this daemon; nothing was done.` in the chat's language, and is never read as a command. This holds once the daemon's database has any skill-run or comparison message; a daemon that never sent one reads every reply as before.

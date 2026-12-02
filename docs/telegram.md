@@ -150,7 +150,7 @@ Recognized intents (from `integrations/telegram/intent_parser.py`):
 |---|---|---|
 | `status` | `what's running`, `pipeline status` (`status` and `/status` are [fixed commands](#switch-commands)) | The switch block first, then [the status summary](#the-status-summary) |
 | `status` (drill-down) | `status of TICKET-123` | Per-workspace detail: stage, branch, Jira URL, PR URL, iteration counts |
-| `analyze` | `analyze TICKET-1, TICKET-2`, `pick up TICKET-1` | Validate tickets against Jira and create workspaces (used in manual mode) |
+| `analyze` | `analyze TICKET-1, TICKET-2`, `pick up TICKET-1` | Validate tickets against Jira and take them: a workspace for a ticket of a repo on `staged` or `both` (used in manual mode), a skill run and no workspace for one of a repo on `ticket_flow: skill` ([skill-flow.md](skill-flow.md#taking-a-ticket-by-hand)) |
 | `approve` | `approve`, `approve TICKET-1`, `yes` (when one approval pending) | Resolve an AWAITING_APPROVAL gate to its happy-path next state |
 | `reject` | `reject`, `reject TICKET-1`, `no` (when one approval pending) | Stop a workspace at the gate |
 | `set_mode` | `/auto`, `/manual`, `auto mode`, `manual mode` | Switch pipeline mode |

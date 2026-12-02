@@ -202,12 +202,12 @@ Then place the files `skill_flow.required_files` names (a local build properties
 ```bash
 ls -l "$C/local.properties"
 ```
-A repo that uses Cleave's skills needs no environment file in the checkout: it sits beside the repo's YAML (`skill_flow.environment_file`), and `required_files` lists only what the build needs.
+A repo whose two skills are both Cleave's needs no environment file in the checkout: it sits beside the repo's YAML (`skill_flow.environment_file`), and `required_files` lists only what the build needs. A skill of the repo's own beside one of Cleave's still reads its own environment file in the checkout (the repo's `fix-this/environment.md`, for its own `fix-this` or `implement-this`): leave that file there, and keep it in `required_files`.
 Leave `submodule.recurse` unset in the checkout: Cleave fetches no submodules, and with `submodule.recurse=true` in the checkout's own config the move to the base branch can fail. A good result for this prints nothing (or `false`):
 ```bash
 git -C "$C" config --local --get submodule.recurse
 ```
-Last, trust the directory, as for the review clones: `cd "$C" && claude`, accept the workspace-trust prompt and type `/exit`.
+Last, trust the directory, as for the review clones: `cd "$C" && claude`, accept the workspace-trust prompt and type `/exit`. A run's own `plugin/` directory needs no such step: in `-p` mode the CLI loads a plugin directory it has not seen before without a prompt (checked on a host with CLI 2.1.332).
 
 **2. The skills' plugins are installed in the host's `claude` profile, and a skill can be called by name in `-p` mode.** Install the plugins that carry the repo's skills for the host user (`claude`, then `/plugin`). A repo that uses Cleave's skills needs the `superpowers` plugin installed for the host user: both skills call its skills by name, and Cleave does not check that it is there (the code review skill they call comes with the CLI). Cleave's own plugin is not installed: each run loads its own copy with `--plugin-dir`. Then ask a `-p` session in the checkout which skills it can call:
 ```bash

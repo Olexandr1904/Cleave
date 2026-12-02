@@ -47,3 +47,6 @@ config-live/
 data/events.db
 data/*.log
 data/*.log.*
+
+# Cleave's fix-this, run straight from this checkout, asks for an environment.md beside it: a host's own facts.
+plugins/cleave/skills/fix-this/environment.md

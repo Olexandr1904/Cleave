@@ -38,7 +38,7 @@ what is not in the saved copy is a gap to name.
 - **When `git fetch origin develop` fails:** it always does here (denied). Cleave fetched
   `origin/develop` just before the session: use it as it is.
 - **After the work:** do not push and do not remove the worktree. Cleave pushes, and removes the
-  worktree itself after the operator's verdict.
+  worktree itself once it no longer needs it.
 
 ```
 git worktree add --no-track -b <branch> .claude/worktrees/<KEY> origin/develop
@@ -59,8 +59,8 @@ host without such a neighbour). Gradle dependencies come from the host's shared 
 - One test class:
   `./gradlew :app:testDebugUnitTest --tests "com.acme.app.ClassName" -x installGitHook --no-daemon --init-script <path on the host>/app.test-heap.init.gradle`
 - All unit tests: the same without `--tests`. The `--init-script` is this example host's own: it gives
-  the test JVM a 2 GB heap, without which the suite fails with OutOfMemoryError on any branch (drop
-  the argument, or put the repo's own script in its place, for a repo that has no such script).
+  the test JVM a 2 GB heap, without which the suite fails with OutOfMemoryError on any branch (for
+  another host or repo, drop the argument or name that host's own script).
 - Build: `./gradlew :app:assembleDebug -x installGitHook --no-daemon`
 - Linter (what the repo's pre-push hook and CI run):
   `./gradlew detekt -x installGitHook --no-daemon`, then

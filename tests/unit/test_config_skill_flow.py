@@ -211,6 +211,8 @@ def test_a_name_that_only_looks_like_cleaves_is_the_repos_own(tmp_path, name):  
     ({"bug_skill": "cleave:review"}, "skill_flow.bug_skill", "Cleave has no skill 'cleave:review'"),
     ({"task_skill": "cleave:"}, "skill_flow.task_skill", "Cleave has no skill 'cleave:'"),
     ({"environment_file": ""}, "skill_flow.environment_file", "is needed when a skill is Cleave's"),
+    ({"bug_skill": "fix-this", "environment_file": ""},                        # guard: only task_skill is Cleave's
+     "skill_flow.environment_file", "is needed when a skill is Cleave's"),
     ({"environment_file": "missing.md"}, "skill_flow.environment_file", "names no file: missing.md"),
     ({"environment_file": "../r1.environment.md"}, "skill_flow.environment_file", "without '..'"),
     ({"environment_file": "/etc/hosts"}, "skill_flow.environment_file", "without '..'"),

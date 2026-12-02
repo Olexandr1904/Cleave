@@ -62,11 +62,15 @@ class ManualTake:
         return None
 
     def _route(self, ticket: TicketData) -> tuple[str, str, RepoConfig] | None:
-        """The first project and repo whose tracker label the ticket carries, as the staged path routes it."""
+        """The first project with a repo the ticket's labels name, and in it the repo the first such label names: the
+        rule of route_tickets, by which the label scan routes the ticket, so a ticket with two repo labels goes to one
+        repo either way. Written out rather than called: route_tickets warns for every project the ticket has no
+        label of."""
         for project_id, project in self._projects.items():
-            for repo_id, repo_cfg in project.repos.items():
-                if repo_cfg.tracker_label and repo_cfg.tracker_label in ticket.labels:
-                    return project_id, repo_id, repo_cfg
+            labels = {cfg.tracker_label: repo_id for repo_id, cfg in project.repos.items() if cfg.tracker_label}
+            for label in ticket.labels:
+                if label in labels:
+                    return project_id, labels[label], project.repos[labels[label]]
         return None
 
     async def _take(self, ticket: TicketData, project_id: str, repo_id: str, repo_cfg: RepoConfig,

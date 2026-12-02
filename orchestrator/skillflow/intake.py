@@ -6,7 +6,7 @@ import asyncio
 import logging
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -49,7 +49,8 @@ class SkillIntake:
                  serves: Callable[[str], bool] = lambda scope: True, comparisons: ComparisonStore | None = None,
                  default_model: Callable[[], str] = lambda: "",
                  staged_dir: Callable[[str, str, str], Path] | None = None,
-                 staged_active: Callable[[str], bool] = lambda ticket_id: False):
+                 staged_active: Callable[[str], bool] = lambda ticket_id: False,
+                 project_repos: Callable[[str], Iterable[str]] = lambda project_id: ()):
         self._store = store
         self._runs_dir = runs_dir
         self._chat_id_for = chat_id_for
@@ -60,6 +61,7 @@ class SkillIntake:
         self._default_model = default_model
         self._staged_dir = staged_dir           # (project, repo, ticket) -> its staged workspace's directory
         self._staged_active = staged_active     # whether the ticket's staged workspace is still working
+        self._project_repos = project_repos     # (project) -> its repo ids
         # One take at a time: a second take of a ticket sees the run the first one stored.
         self._lock = asyncio.Lock()
 
@@ -106,22 +108,29 @@ class SkillIntake:
                    tracker: TrackerInterface, *, explicit: bool) -> Taken:
         """A queued standalone run with the ticket's files fetched into runs_dir/<run id>/ticket/, the ticket then
         moved to in progress; or no run and why. The scan's take acts on a ticket once and leaves one the staged
-        flow worked; an explicit take (a person named the ticket) runs a ticket whose runs all ended again."""
+        flow worked; an explicit take (a person named the ticket) runs a ticket whose runs all ended again. The
+        rules look at the ticket under every repo of the project: a ticket with two repo labels may have been routed
+        to the other one before."""
         scope = scope_of(project_id, repo_id)
+        repo_ids = list(dict.fromkeys([repo_id, *self._project_repos(project_id)]))
+        scopes = [scope_of(project_id, other) for other in repo_ids]
         async with self._lock:
             if not self._serves(scope):
                 return Taken(None, f"no skill runner serves {scope}")
-            runs = self._store.runs_for_ticket(scope, ticket.id)    # oldest first
+            runs = sorted((run for each in scopes for run in self._store.runs_for_ticket(each, ticket.id)),
+                          key=lambda run: run.created_at)    # oldest first
             if explicit:
                 runs = [run for run in runs if run.state not in ENDED_STATES]
             if runs:
                 return Taken(None, f"already has a run ({runs[-1].state})")
-            if explicit and self._staged_active(ticket.id):
+            # No skip: once the workspace ends, the directory rule below records one.
+            if self._staged_active(ticket.id):
                 return Taken(None, "already active")
             if not explicit:
-                if self._store.has_skip(scope, ticket.id):
+                if any(self._store.has_skip(each, ticket.id) for each in scopes):
                     return Taken(None, "skipped: worked by the staged flow")
-                if self._staged_dir is not None and self._staged_dir(project_id, repo_id, ticket.id).exists():
+                if self._staged_dir is not None and any(self._staged_dir(project_id, other, ticket.id).exists()
+                                                        for other in repo_ids):
                     # A row keeps the ticket out from now on: the directory may be cleaned up, the staged flow deleted.
                     self._store.add_skip(scope, ticket.id, "worked by the staged flow", self._now().isoformat())
                     return Taken(None, "skipped: worked by the staged flow")

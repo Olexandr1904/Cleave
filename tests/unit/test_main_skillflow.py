@@ -106,6 +106,17 @@ def test_skill_flow_off(tmp_path, capsys, kwargs, line):
     assert line in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("kwargs, why", [({"dry_run": True, "telegram": True}, "dry-run"),
+                                         ({"dry_run": False, "telegram": False}, "no Telegram")])
+@pytest.mark.parametrize("skill, end", [((), ""), (("api",), "; tickets of repos on skill are not worked")])
+def test_the_off_line_says_when_a_skill_repos_tickets_are_worked_by_no_flow(tmp_path, capsys, kwargs, why, skill,
+                                                                            end):
+    """The staged poll leaves a repo on skill alone: with the skill flow off, no flow works its tickets."""
+    projects = projects_with(both=["app"], skill=skill)
+    assert _skill_repos(projects, adapters_for(projects), tmp_path, **kwargs) == []
+    assert capsys.readouterr().out == f"  Skill flow: off ({why}){end}\n"
+
+
 def test_nothing_is_printed_without_a_both_repo(tmp_path, capsys):
     projects = projects_with(staged=["web"])
     assert _skill_repos(projects, adapters_for(projects), tmp_path, dry_run=True, telegram=False) == []

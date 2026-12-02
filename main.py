@@ -302,7 +302,8 @@ def _staged_dir(base_dir: str) -> Callable[[str, str, str], Path]:
 
 def _staged_active(active_workspaces: Callable[[], list]) -> Callable[[str], bool]:
     """(ticket) -> whether the staged flow still works the ticket: an active workspace of it that is
-    neither DONE nor ARCHIVED. A take, explicit or the scan's, waits for it."""
+    neither DONE nor ARCHIVED. An explicit take waits for it; the scan's does too, unless the workspace's directory
+    has already got the ticket a skip."""
     return lambda ticket_id: any(
         ws.state.ticket_id == ticket_id
         and ws.state.current_state not in (Stage.DONE, Stage.ARCHIVED)

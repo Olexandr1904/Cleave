@@ -61,6 +61,14 @@ def test_a_missing_environment_file_leaves_no_plugin(tmp_path):
         assemble(tmp_path / "gone.md", dest, source=source)
     assert not dest.exists() and list((tmp_path / "run").iterdir()) == []
 
+def test_the_leftover_of_a_copy_that_died_is_removed(tmp_path):                  # guard
+    source, env, dest = make_source(tmp_path), tmp_path / "e.md", tmp_path / "run" / "plugin"
+    env.write_text("one\n")
+    leftover = dest.with_name("plugin.new")
+    leftover.mkdir(parents=True); (leftover / "junk").write_text("x")
+    assemble(env, dest, source=source)
+    assert (dest / "skills" / "fix-this" / "environment.md").read_text() == "one\n" and not leftover.exists()
+
 def test_the_real_plugin_assembles(tmp_path):
     env = tmp_path / "e.md"; env.write_text("x\n")
     assemble(env, tmp_path / "plugin")

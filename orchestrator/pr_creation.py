@@ -145,6 +145,12 @@ async def create_pr(
         return PRCreationResult(success=False, error=str(e))
 
 
+# How each comment Cleave posts on a ticket once the ticket's PR stands begins: tracker_writes_for_pr's, below, and
+# the staged flow's at finalize (orchestrator/pipeline/actions/finalize.py). The label scan leaves a ticket that has
+# one (orchestrator/skillflow/intake.py).
+PR_COMMENTS = ("PR opened: ", "Pipeline complete. PR ready for merge: ")
+
+
 async def tracker_writes_for_pr(
     tracker: TrackerInterface,
     repo_config: RepoConfig,

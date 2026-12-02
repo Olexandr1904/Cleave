@@ -11,11 +11,12 @@ from types import SimpleNamespace
 import pytest
 
 from config.schemas import RepoConfig, RepoInfo, SkillFlowConfig, TelegramConfig
-from integrations.base.tracker import TicketData
+from integrations.base.tracker import TicketComment, TicketData
 from orchestrator.reviewer.db import connect
 from orchestrator.skillflow import intake as intake_module
 from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.intake import SkillIntake, Taken, choose_skill
+from orchestrator.pr_creation import PR_COMMENTS, tracker_writes_for_pr
 from orchestrator.skillflow.store import SkillStore
 from workspace.workspace import Stage
 
@@ -170,6 +171,7 @@ class FakeTracker:
 
     def __init__(self):
         self.tickets: dict[str, TicketData] = {}
+        self.comments: dict[str, list[TicketComment]] = {}
         self.down = False
         self.calls: list[tuple] = []
 
@@ -182,7 +184,7 @@ class FakeTracker:
 
     async def get_comments(self, key):
         self.calls.append(("get_comments", key))
-        return []
+        return self.comments.get(key, [])
 
     async def get_status_history(self, key):
         self.calls.append(("get_status_history", key))
@@ -465,3 +467,51 @@ async def test_another_projects_run_skip_or_workspace_of_the_same_key_does_not_r
     rig.staged_dir("beta", "android", "ACME-1").mkdir(parents=True)
     taken = await rig.take(explicit=False, repo_id="backend")
     assert (taken.reason, taken.run.scope) == ("", "acme/backend")
+
+
+# --- a ticket with Cleave's PR comment: the staged flow opened its PR, and its workspace may be gone ---
+
+PR_7 = "https://github.com/acme/app/pull/7"
+
+
+def comment(body, comment_id="10001", author="Cleave Bot"):
+    return TicketComment(id=comment_id, author=author, created="2026-11-02", body=body)
+
+@pytest.mark.parametrize("body", [f"PR opened: {PR_7}", f"Pipeline complete. PR ready for merge: {PR_7}"])
+async def test_a_ticket_with_cleaves_pr_comment_is_skipped_by_the_scan(standalone_rig, body, caplog):
+    rig = standalone_rig
+    rig.tracker.comments["ACME-1"] = [comment("Can we also cover the tablet?", "10000", "Ann"), comment(body)]
+    with caplog.at_level(logging.INFO, logger="orchestrator.skillflow.intake"):
+        taken = await rig.take(labels=["model-gpt"], explicit=False)      # a label that would get a warning comment
+    assert taken == Taken(None, "skipped: the ticket has Cleave's PR comment")
+    assert runs_of(rig) == [] and skips(rig) == [("acme/app", "ACME-1", "the ticket has Cleave's PR comment")]
+    assert rig.tracker.transitions == [] and rig.tracker.calls_to("add_comment") == [] and rig.woken == 0
+    assert not any(rig.runs_dir.iterdir())                              # the fetched files are gone
+    assert "Skill scan: ACME-1 skipped (acme/app): the ticket has Cleave's PR comment" in caplog.text
+    assert (await rig.take(explicit=False)).reason == "skipped: worked by the staged flow"   # the skip holds
+
+@pytest.mark.parametrize("body", [
+    f"The bot wrote PR opened: {PR_7} but nothing came of it",
+    f"Two things.\n\nPR opened: {PR_7} was closed by hand.",
+    f"## Notes\n\nPR opened: {PR_7}",
+])
+async def test_a_human_comment_that_quotes_it_is_not_cleaves(standalone_rig, body):
+    rig = standalone_rig
+    rig.tracker.comments["ACME-1"] = [comment(body, author="Ann")]
+    taken = await rig.take(explicit=False)
+    assert taken.reason == "" and taken.run is not None and skips(rig) == []
+
+async def test_an_explicit_take_of_a_ticket_with_cleaves_pr_comment_makes_a_run(standalone_rig):
+    rig = standalone_rig
+    rig.tracker.comments["ACME-1"] = [comment(f"PR opened: {PR_7}")]
+    taken = await rig.take(explicit=True)
+    assert taken.reason == "" and [run.id for run in runs_of(rig)] == [taken.run.id] and skips(rig) == []
+
+async def test_the_texts_matched_are_the_ones_cleave_posts_once_a_pr_stands():
+    from orchestrator.pipeline.actions.finalize import action_finalize
+
+    tracker = FakeTracker()
+    await tracker_writes_for_pr(tracker, RepoConfig(), "ACME-1", PR_7)
+    await action_finalize(SimpleNamespace(state=SimpleNamespace(ticket_id="ACME-1", pr_url=PR_7)), None, "", tracker)
+    posted = [text for _, text in tracker.calls_to("add_comment")]
+    assert [next(p for p in PR_COMMENTS if text.startswith(p)) for text in posted] == list(PR_COMMENTS)

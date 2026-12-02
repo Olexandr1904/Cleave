@@ -93,7 +93,7 @@ The base branch is the repo's `vcs.default_branch`. The mode is the daemon's, re
 
 ## Cleave's skills
 
-Cleave's repo carries two skills, `fix-this` and `implement-this`, in a Claude Code plugin named `cleave`: `plugins/cleave/`. A repo whose config names `cleave:fix-this` or `cleave:implement-this` needs nothing of Cleave's in its checkout: its environment file sits beside its YAML (`environment_file`), and `required_files` lists only what its build needs. The CLI calls a skill of the plugin with the plugin's prefix, `cleave:fix-this`; a repo's own `fix-this` stays callable by its bare name beside it, so the two are told apart by the prefix alone.
+Cleave's repo carries two skills, `fix-this` and `implement-this`, in a Claude Code plugin named `cleave`: `plugins/cleave/`. A repo whose config names `cleave:fix-this` or `cleave:implement-this` needs nothing of Cleave's in its checkout: the environment file of Cleave's skills sits beside its YAML (`environment_file`). When both skills are Cleave's, the checkout needs no environment file, and `required_files` lists only what its build needs; when one is the repo's own, that skill still reads its own environment file in the checkout (the repo's `fix-this/environment.md`, for its own `fix-this` or `implement-this`), and `required_files` should keep naming it. The CLI calls a skill of the plugin with the plugin's prefix, `cleave:fix-this`; a repo's own `fix-this` stays callable by its bare name beside it, so the two are told apart by the prefix alone.
 
 **The run's copy.** At the prepare ([How a run goes](#how-a-run-goes)), a run of a Cleave skill gets its own copy of the plugin, `skill/runs/<run id>/plugin/` ([Where things live on the host](#where-things-live-on-the-host)): `plugins/cleave/` copied from Cleave's checkout, with the repo's environment file copied in as `skills/fix-this/environment.md`, where both skills read it. A prepare that runs again replaces the copy whole. Every turn of the run, a resumed one too, starts the CLI with `--plugin-dir` and that copy, and the first prompt's first line says whose skill it is: `` Run Cleave's skill `cleave:fix-this` with the Skill tool. Arguments: `ACME-1` `` (for a repo's own skill, `` Run this repo's skill `fix-this` … ``, and no `--plugin-dir`).
 
@@ -105,6 +105,7 @@ The plugin and the environment file are copied from disk at each prepare: a chan
 
 - `no environment_file in the repo's config for the skill cleave:fix-this`: the config loaded at start has no `environment_file` for the run's repo (it names the repo's own skills now, and the field was taken out). Put the field back and restart, or drop the run.
 - `environment file not found: app.environment.md`: the file `environment_file` names (as the config writes it) is gone since the config was loaded. Put it back.
+- `environment file not read: app.environment.md (PermissionError)`: whether that file is there could not be checked (a directory on its path cannot be searched, say); the reason names the error's class. Give the host user access to it again.
 - `Cleave's skills not copied for the run: PermissionError`: the environment file was there, but making the copy failed (Cleave's plugin, the run's directory, or reading the file); the reason names only the error's class.
 
 Approve prepares again.
@@ -331,7 +332,7 @@ A run moves through four steps: work, commit, gates, push. It parks in the step 
   - the ticket's files could not be written (`<notes_dir>/ticket in the skill checkout is a symlink: …`, `the ticket could not be written to …`);
   - `required file missing in the skill checkout: …`;
   - `build variable … is not set in the daemon's environment`;
-  - for a run of a Cleave skill, `no environment_file in the repo's config for the skill …`, `environment file not found: …` or `Cleave's skills not copied for the run: …` (see [Cleave's skills](#cleaves-skills));
+  - for a run of a Cleave skill, `no environment_file in the repo's config for the skill …`, `environment file not found: …`, `environment file not read: …` or `Cleave's skills not copied for the run: …` (see [Cleave's skills](#cleaves-skills));
   - `host facts not read: …`;
   - `session failed: …`, which includes a turn over `timeout_seconds`;
   - `commit check failed: …` (see below);
@@ -601,7 +602,8 @@ A restart does not stop a verdict: the next start carries out a `deciding` compa
 - What the session writes can reach Cleave's own processes, with no token at stake in any of them:
   - Cleave's own git calls in the checkout and its worktrees (the move to the base branch, the status and commit checks, the worktree removal) carry no token and run no hook and no fsmonitor, but the other settings of the checkout's git config, which the session can write, still apply to them (a filter driver it sets runs inside Cleave's call);
   - the gate commands run the session's code;
-  - a later session in the same checkout loads whatever the checkout's own Claude Code settings (`.claude/settings.json`) hold, hooks included.
+  - a later session in the same checkout loads whatever the checkout's own Claude Code settings (`.claude/settings.json`) hold, hooks included;
+  - with no sandbox, the session can write to its run's own copy of the plugin (`plugin/`), which its later turns load, and to `plugins/cleave/` in Cleave's checkout, which each run of a Cleave skill prepared later copies: the same reach it already had over the checkout's `.claude/` and the host user's `~/.claude/`, not a new one.
 - The PR description and the commits are the session's, published under the account of the repo's token.
 
 ## Known limits

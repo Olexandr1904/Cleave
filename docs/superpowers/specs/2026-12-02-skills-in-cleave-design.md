@@ -1,7 +1,7 @@
 # The skills live in Cleave — Design
 
 Project 2 of seven in [The skill flow replaces the staged flow](2026-12-01-skill-flow-replaces-staged-design.md).
-Status: written 2026-12-02, awaiting the operator's approval.
+Status: written 2026-12-02, approved by the operator on 2026-12-02.
 
 ## Decision (operator, 2026-12-02)
 

@@ -1,4 +1,4 @@
-"""Skill-flow data: a run of a repo's skill on one ticket, and the run states."""
+"""Skill-flow data: a run of a skill, the repo's own or Cleave's, on one ticket, and the run states."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field

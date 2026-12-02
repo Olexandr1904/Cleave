@@ -142,7 +142,11 @@ def interrupted_message(run: SkillRun) -> str:
 def failed_line(run: SkillRun) -> str:
     first = tr("{header} — failed: {reason}; nothing to do now", header=header(run), reason=run.reason)
     if run.standalone:
-        again = tr('The run has ended. Send "analyze {ticket}" to run the ticket again.', ticket=run.ticket_id)
+        if run.pr_url:      # the PR stays open: a run made again opens its own
+            again = tr('The run has ended; its PR stands: {url}. Send "analyze {ticket}" to run the ticket again: that'
+                       " opens another PR.", url=run.pr_url, ticket=run.ticket_id)
+        else:
+            again = tr('The run has ended. Send "analyze {ticket}" to run the ticket again.', ticket=run.ticket_id)
         return f"{first}\n{again}"
     return f"{first}\n{tr('The run has ended. Next: the comparison message, once the staged side is at rest.')}"
 

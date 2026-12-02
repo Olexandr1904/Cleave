@@ -279,9 +279,17 @@ def test_a_standalone_no_change_takes_a_reply_and_promises_no_comparison():
 
 
 def test_a_standalone_failure_says_how_to_run_the_ticket_again():
-    assert failed_line(replace(STANDALONE, reason="internal error: KeyError")) == (
+    assert failed_line(replace(STANDALONE, reason="internal error: KeyError", pr_url="")) == (
         f"{FIRST} failed: internal error: KeyError; nothing to do now\n"
         'The run has ended. Send "analyze ACME-1" to run the ticket again.')
+
+
+def test_a_standalone_failure_after_its_pr_was_opened_names_the_pr():
+    """Another "analyze" makes another run, and its PR is another one: this one is not taken up again."""
+    assert failed_line(replace(STANDALONE, reason="internal error: KeyError")) == (
+        f"{FIRST} failed: internal error: KeyError; nothing to do now\n"
+        f'The run has ended; its PR stands: {PR}. Send "analyze ACME-1" to run the ticket again: that opens another'
+        " PR.")
 
 
 @pytest.mark.parametrize("run, gates, tracker, reviewed, expected", [
@@ -328,7 +336,8 @@ def test_a_standalone_pr_message_after_writes_a_restart_cut():
 def test_in_ukrainian_a_standalone_runs_lines_are_translated(catalogue_uk):
     def built():
         return [result_note(STANDALONE, "t", NOTES), no_change_message(STANDALONE, "t", NOTES),
-                failed_line(STANDALONE), pr_message(STANDALONE, GATES, tracker=PROBLEMS),
+                failed_line(STANDALONE), failed_line(replace(STANDALONE, pr_url="")),
+                pr_message(STANDALONE, GATES, tracker=PROBLEMS),
                 pr_message(STANDALONE, GATES, tracker=[], reviewed=True), pr_message(STANDALONE, GATES),
                 pr_message(STANDALONE, GATES, tracker=[tr(CUT_WRITES)], cut=True)]
     english = built()

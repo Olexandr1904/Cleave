@@ -469,6 +469,14 @@ class ReviewerConfig:
 # --- Skill flow config (repo-level) ---
 
 
+# The skills of the plugin in Cleave's own repo (plugins/cleave); the CLI calls a plugin's skill by this prefix.
+CLEAVE_SKILLS: tuple[str, ...] = ("cleave:fix-this", "cleave:implement-this")
+
+
+def is_cleave_skill(name: str) -> bool:
+    return name.startswith("cleave:")
+
+
 @dataclass
 class SkillFlowConfig:
     bug_skill: str = ""

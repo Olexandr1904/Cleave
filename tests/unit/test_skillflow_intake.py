@@ -377,13 +377,27 @@ async def test_an_explicit_take_is_refused_while_the_staged_workspace_works(stan
     assert await rig.take(explicit=True) == Taken(None, "already active")
     assert rig.asked == ["ACME-1"] and rig.tracker.calls == [] and runs_of(rig) == []
 
-async def test_a_scan_take_is_refused_while_the_staged_workspace_works(standalone_rig):
-    """Whichever repo the workspace is under: it is the ticket's. No skip: the scan offers the ticket again."""
+async def test_a_scan_take_is_refused_while_a_staged_workspace_with_no_directory_here_works(standalone_rig):
+    """A working workspace of the ticket whose directory is under no repo of the project. No skip: the scan offers
+    the ticket again."""
     rig = standalone_rig
     rig.active = True
     assert await rig.take(explicit=False) == Taken(None, "already active")
     assert rig.asked == ["ACME-1"] and rig.tracker.calls == [] and runs_of(rig) == []
     assert rig.conn.execute("SELECT COUNT(*) FROM skill_skips").fetchone() == (0,)
+
+async def test_a_staged_workspace_still_working_gets_its_skip_at_the_first_scan(standalone_rig):
+    """Its directory may be deleted before the workspace ends (a FAILED one, from the dashboard): the skip holds."""
+    rig = standalone_rig
+    rig.staged_dir("acme", "app", "ACME-1").mkdir(parents=True)
+    rig.active = True
+    assert await rig.take(explicit=False) == Taken(None, "skipped: worked by the staged flow")
+    assert skips(rig) == [("acme/app", "ACME-1", "worked by the staged flow")]
+    assert rig.tracker.calls == [] and runs_of(rig) == []
+    shutil.rmtree(rig.staged_dir("acme", "app", "ACME-1"))
+    rig.active = False
+    assert await rig.take(explicit=False) == Taken(None, "skipped: worked by the staged flow")
+    assert runs_of(rig) == []
 
 async def test_two_takes_at_once_make_one_run(standalone_rig):
     rig = standalone_rig

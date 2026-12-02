@@ -156,6 +156,20 @@ async def test_a_paused_repo_is_left_while_its_neighbour_is_taken(rig):
     await rig.cycle()
     assert rig.intake.offered == [("ACME-2", "acme/api")]
 
+async def test_a_pause_sent_during_a_take_stops_the_takes_after_it(rig):
+    tracker = rig.add("acme", repo("app"), repo("api"))
+    tracker.tickets = [ticket("ACME-1", priority="High"), ticket("ACME-2", priority="Low"),
+                       ticket("ACME-3", "api", priority="Lowest")]
+    take = rig.intake.take
+
+    async def pausing(*args, **kwargs):
+        rig.paused.add("acme/app")          # "tickets pause acme/app" arrives while the tracker answers
+        return await take(*args, **kwargs)
+
+    rig.intake.take = pausing
+    await rig.cycle()
+    assert rig.intake.offered == [("ACME-1", "acme/app"), ("ACME-3", "acme/api")]   # the neighbour still runs
+
 async def test_tickets_are_taken_in_priority_order(rig):
     tracker = rig.add("acme", repo("app"))
     tracker.tickets = [ticket("ACME-1", priority="Low", created="2026-11-01"),

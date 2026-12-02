@@ -76,6 +76,9 @@ class TicketScan:
         for pt in taking:
             if in_queue >= limit:
                 return
+            # Asked again before each take: a "tickets pause" may have come while an earlier take waited on the tracker.
+            if not self._is_running(project_id, pt.repo_id):
+                continue
             scope = scope_of(project_id, pt.repo_id)
             try:
                 taken = await self._intake.take(pt.ticket, project_id, pt.repo_id, project.repos[pt.repo_id], tracker,

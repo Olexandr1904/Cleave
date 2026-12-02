@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import shutil
 import tempfile
 from collections.abc import Callable, Iterable, Iterator
@@ -15,6 +16,7 @@ from pathlib import Path
 from config.schemas import RepoConfig, SkillFlowConfig
 from integrations.base.tracker import TicketData, TrackerInterface
 from orchestrator.model_resolver import resolve_ticket_model
+from orchestrator.pr_creation import PR_COMMENTS
 from orchestrator.reviewer.service import utcnow
 from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.models import ENDED_STATES, SkillRun
@@ -25,10 +27,23 @@ from workspace.workspace import Stage
 
 logger = logging.getLogger(__name__)
 
+# A comment in comments.md as write_ticket_files writes it (orchestrator/ticket_sync.py): the marker of its id, then
+# "## <author> (<date>)", a blank line and its body; the group is the body's first line.
+_COMMENT = re.compile(r"^(?:<!-- comment:\S+ -->\n)?## .* \([^()\n]*\)\n\n(.*)", re.MULTILINE)
+
 
 def choose_skill(cfg: SkillFlowConfig, issue_type: str) -> str:
     bug = issue_type.casefold() in {t.casefold() for t in cfg.bug_types}
     return cfg.bug_skill if bug else cfg.task_skill
+
+
+def _has_pr_comment(comments: Path) -> bool:
+    """Whether a comment of the ticket begins as Cleave's comments do once its PR stands (PR_COMMENTS). A human comment
+    that quotes one further down does not."""
+    if not comments.exists():   # no comments
+        return False
+    return any(found.group(1).startswith(PR_COMMENTS)
+               for found in _COMMENT.finditer(comments.read_text(encoding="utf-8")))
 
 
 def _symlinks(directory: str, names: list[str]) -> list[str]:
@@ -142,6 +157,11 @@ class SkillIntake:
                 # not be written.
                 if not (files / "ticket.md").exists():
                     return Taken(None, "ticket not fetched")
+                # The staged flow opened its PR, and the age cleanup may have removed its workspace since: no directory
+                # says so then. Before anything is written to the tracker.
+                if not explicit and _has_pr_comment(files / "comments.md"):
+                    self._skip(scope, ticket.id, "the ticket has Cleave's PR comment")
+                    return Taken(None, "skipped: the ticket has Cleave's PR comment")
                 await write_parent_file(files, ticket, tracker)
                 resolution = resolve_ticket_model(ticket.labels)
                 if resolution.warning:

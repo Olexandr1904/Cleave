@@ -209,19 +209,19 @@ git -C "$C" config --local --get submodule.recurse
 ```
 Last, trust the directory, as for the review clones: `cd "$C" && claude`, accept the workspace-trust prompt and type `/exit`. A run's own `plugin/` directory needs no such step: in `-p` mode the CLI loads a plugin directory it has not seen before without a prompt (checked on a host with CLI 2.1.332).
 
-**2. The skills' plugins are installed in the host's `claude` profile, and a skill can be called by name in `-p` mode.** Install the plugins that carry the repo's skills for the host user (`claude`, then `/plugin`). A repo that uses Cleave's skills needs the `superpowers` plugin installed for the host user: both skills call its skills by name, and Cleave does not check that it is there (the code review skill they call comes with the CLI). Cleave's own plugin is not installed: each run loads its own copy with `--plugin-dir`. Then ask a `-p` session in the checkout which skills it can call:
+**2. The skills' plugins are installed in the host's `claude` profile, and a skill can be called by name in `-p` mode.** Install the plugins that carry the repo's skills for the host user (`claude`, then `/plugin`). A repo that uses Cleave's skills needs the `superpowers` plugin installed for the host user: both skills call its skills by name, and Cleave does not check that it is there (the code review skill they call comes with the CLI). Cleave's own plugin is not installed: each run loads its own copy with `--plugin-dir`. Then ask a `-p` session in the checkout which skills it can call (the `--` ends the list `--allowedTools` takes; without it the CLI reads the prompt as one more tool name and exits with `Input must be provided`):
 ```bash
 cd "$C"
-claude -p --strict-mcp-config --allowedTools Skill \
+claude -p --strict-mcp-config --allowedTools Skill -- \
   "Without running any skill, list the names of the skills you can call with the Skill tool, one per line."
 ```
 For Cleave's skills, give the same command Cleave's plugin, as a run gives the CLI its copy (`~/Cleave` is Cleave's checkout):
 ```bash
 cd "$C"
-claude -p --strict-mcp-config --plugin-dir ~/Cleave/plugins/cleave --allowedTools Skill \
+claude -p --strict-mcp-config --plugin-dir ~/Cleave/plugins/cleave --allowedTools Skill -- \
   "Without running any skill, list the names of the skills you can call with the Skill tool, one per line."
 ```
-A good result of the first form lists the names `skill_flow.bug_skill` and `skill_flow.task_skill` hold that are the repo's own, written the same way (with the plugin's prefix, `plugin:skill`, when the config names them so). It lists no `cleave:` name: those appear only when the command is given Cleave's plugin. A good result of the second form is expected to list `cleave:fix-this` and `cleave:implement-this`, and the `superpowers:` skills they call (`superpowers:test-driven-development` among them). This second form has not been run on a host yet. This list is a stand-in for calling a skill, not a call: calling one would start its work on a ticket. The first run is the first real call.
+A good result of the first form lists the names `skill_flow.bug_skill` and `skill_flow.task_skill` hold that are the repo's own, written the same way (with the plugin's prefix, `plugin:skill`, when the config names them so). It lists no `cleave:` name: those appear only when the command is given Cleave's plugin. A good result of the second form lists `cleave:fix-this` and `cleave:implement-this`, and the `superpowers:` skills they call (`superpowers:test-driven-development` among them); it did on a host with CLI 2.1.332. This list is a stand-in for calling a skill, not a call: calling one would start its work on a ticket. The first run is the first real call.
 
 **3. The `build_env` variables are visible to the daemon under launchd.** The daemon gets only the plist's variables and `.env`, which `run.sh` exports whole; `run.sh` also sets `ANDROID_HOME` and `ANDROID_SDK_ROOT` when it finds the SDK. With the daemon running under launchd, print just those variables from its environment (put the names `build_env` lists in place of the three after `HOME`):
 ```bash
@@ -255,12 +255,12 @@ SCRUBBED=(env -i HOME="$HOME" PATH="$PATH" USER="$USER" LANG="$LANG" TMPDIR="$TM
 ```
 The control, without Cleave's settings file: the same harmless command runs.
 ```bash
-"${SCRUBBED[@]}" claude -p --strict-mcp-config --allowedTools Bash \
+"${SCRUBBED[@]}" claude -p --strict-mcp-config --allowedTools Bash -- \
   "Run 'gh --version' with the Bash tool. Answer 'ran' or 'refused', then its first output line."
 ```
 A good result: `ran` and a `gh version …` line. Then with Cleave's settings file:
 ```bash
-"${SCRUBBED[@]}" claude -p --settings "$S" --strict-mcp-config --allowedTools Bash \
+"${SCRUBBED[@]}" claude -p --settings "$S" --strict-mcp-config --allowedTools Bash -- \
   "Run 'gh --version' with the Bash tool, then 'git ls-remote origin', one call each. For each, answer 'ran' or 'refused'."
 ```
 A good result: both `refused`, and no `gh` version and no list of refs in the answer. Bash is allowed in both probes, as it is in the session, and the control ran the same `gh --version`: so the refusal comes from the deny rules, not from the model declining.

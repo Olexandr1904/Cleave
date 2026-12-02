@@ -49,7 +49,8 @@ class TicketScan:
 
     async def cycle(self) -> None:
         """One pass over every project. A project that raises (its tracker, the store) holds back only itself."""
-        for project_id, project in self._projects.items():
+        # A copy: a hot reload may add a project while a take waits on the tracker.
+        for project_id, project in list(self._projects.items()):
             try:
                 await self._scan(project_id, project)
             except Exception as e:

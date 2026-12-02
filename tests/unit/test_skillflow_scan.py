@@ -218,6 +218,20 @@ async def test_a_take_that_raises_holds_back_only_its_ticket(rig, caplog):
     await rig.cycle()
     assert rig.queued() == [("acme/app", "ACME-1"), ("acme/app", "ACME-2")]
 
+async def test_a_project_added_during_a_cycle_does_not_end_it(rig):
+    rig.add("acme", repo("app")).tickets = [ticket("ACME-1")]
+    rig.add("beta", repo("web")).tickets = [ticket("BETA-1", "web")]
+    take = rig.intake.take
+
+    async def reloading(*args, **kwargs):
+        if "gamma" not in rig.projects:
+            rig.add("gamma", repo("web"))      # a hot reload adds a project while the tracker answers
+        return await take(*args, **kwargs)
+
+    rig.intake.take = reloading
+    await rig.cycle()
+    assert rig.intake.offered == [("ACME-1", "acme/app"), ("BETA-1", "beta/web")]
+
 async def test_the_poll_listener_hears_each_answer(rig):
     rig.add("acme", repo("app"))                                # answers with no ticket
     rig.add("beta", repo("web")).tickets = [ticket("BETA-1", "web")]

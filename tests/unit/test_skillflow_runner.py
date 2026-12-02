@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import shutil
 import sqlite3
 from datetime import timedelta
 from pathlib import Path
@@ -751,3 +752,64 @@ async def test_a_message_recover_queued_goes_out_in_the_runs_language(tmp_path):
     sent = rig.notifier.sent[-1]
     assert "interrupted by a restart" not in sent.text and [b.label for b in sent.buttons] != ["Approve", "Drop"]
     assert set(asked) == {"acme/app"}
+
+
+# --- a run of a Cleave skill: its own copy of the plugin ---
+
+async def test_a_cleave_skill_run_gets_its_own_plugin_before_the_session(tmp_path):
+    rig = Rig(tmp_path, cleave=True, texts=["ACME-1 | no app fix | needs user: no"])
+    seen = []
+
+    def at_the_call():
+        [run_dir] = rig.runs_dir.iterdir()      # the one run's: its id is known only once rig.go() took it
+        seen.append((run_dir / "plugin" / "skills" / "fix-this" / "environment.md").exists())
+
+    rig.llm.on_call = at_the_call
+    run = await rig.go()
+    plugin = rig.runs_dir / run.id / "plugin"
+    assert (plugin / "skills" / "fix-this" / "environment.md").read_text() == rig.environment.read_text()
+    assert (plugin / "skills" / "implement-this" / "SKILL.md").is_file()
+    assert seen == [True] and run.state == "no_change"    # the plugin was whole when the session started
+
+
+async def test_a_run_of_the_repos_own_skill_gets_no_plugin(tmp_path):            # guard
+    rig = Rig(tmp_path, texts=["ACME-1 | no app fix | needs user: no"])
+    run = await rig.go()
+    assert not (rig.runs_dir / run.id / "plugin").exists()
+
+
+async def test_a_bare_name_run_gets_no_plugin_on_a_repo_that_now_names_cleaves_skills(tmp_path):   # guard
+    rig = Rig(tmp_path, texts=["ACME-1 | no app fix | needs user: no"])
+    rig.repo.cfg.skill_flow.bug_skill = "cleave:fix-this"          # the config changed after the run was stored
+    run = await rig.go()
+    # Not stopped: an implementation that went by the config would stop here for want of an environment file.
+    assert (run.skill, run.state) == ("fix-this", "no_change") and len(rig.llm.calls) == 1
+    assert not (rig.runs_dir / run.id / "plugin").exists()
+
+
+@pytest.mark.parametrize("break_it, reason", [
+    (lambda r: r.environment.unlink(), "environment file not found: app.environment.md"),
+    (lambda r: setattr(r.repo.cfg.skill_flow, "environment_path", ""),
+     "no environment_file in the repo's config for the skill cleave:fix-this"),
+    (lambda r: shutil.rmtree(r.plugin_source), "Cleave's skills not copied for the run: FileNotFoundError"),
+])
+async def test_a_cleave_skill_run_without_its_environment_file_stops_before_any_session(tmp_path, break_it, reason):
+    rig = Rig(tmp_path, cleave=True); break_it(rig)
+    run = await rig.go()
+    assert run.state == "stopped" and run.reason == reason and rig.llm.calls == [] and run.session_id == ""
+    assert not (rig.runs_dir / run.id / "plugin").exists()
+
+
+async def test_approve_after_the_file_is_back_prepares_again(tmp_path):
+    rig = Rig(tmp_path, cleave=True, texts=[RESULT])
+    rig.environment.unlink()
+    run = await rig.go()
+    assert (run.state, run.reason, run.session_id) == ("stopped", "environment file not found: app.environment.md", "")
+    rig.environment.write_text("base branch: main\n")
+    rig.store.claim(run.id, ("stopped",), NOW, "queued", approved=True)
+    run = await rig.go()
+    assert run.state == "no_change" and run.session_id != "" and rig.checkout.calls.count("prepare") == 2
+    [call] = rig.llm.calls
+    assert call["resume"] is False
+    plugin = rig.runs_dir / run.id / "plugin"
+    assert (plugin / "skills" / "fix-this" / "environment.md").read_text() == "base branch: main\n"

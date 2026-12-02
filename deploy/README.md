@@ -218,10 +218,10 @@ claude -p --strict-mcp-config --allowedTools Skill \
 For Cleave's skills, give the same command Cleave's plugin, as a run gives the CLI its copy (`~/Cleave` is Cleave's checkout):
 ```bash
 cd "$C"
-claude -p --strict-mcp-config --allowedTools Skill --plugin-dir ~/Cleave/plugins/cleave \
+claude -p --strict-mcp-config --plugin-dir ~/Cleave/plugins/cleave --allowedTools Skill \
   "Without running any skill, list the names of the skills you can call with the Skill tool, one per line."
 ```
-A good result lists the names `skill_flow.bug_skill` and `skill_flow.task_skill` hold, written the same way (with the plugin's prefix, `plugin:skill`, when the config names them so). For Cleave's skills, the second form's good result lists `cleave:fix-this` and `cleave:implement-this`, and the `superpowers:` skills they call (`superpowers:test-driven-development` among them). This list is a stand-in for calling a skill, not a call: calling one would start its work on a ticket. The first run is the first real call.
+A good result of the first form lists the names `skill_flow.bug_skill` and `skill_flow.task_skill` hold that are the repo's own, written the same way (with the plugin's prefix, `plugin:skill`, when the config names them so). It lists no `cleave:` name: those appear only when the command is given Cleave's plugin. A good result of the second form is expected to list `cleave:fix-this` and `cleave:implement-this`, and the `superpowers:` skills they call (`superpowers:test-driven-development` among them). This second form has not been run on a host yet. This list is a stand-in for calling a skill, not a call: calling one would start its work on a ticket. The first run is the first real call.
 
 **3. The `build_env` variables are visible to the daemon under launchd.** The daemon gets only the plist's variables and `.env`, which `run.sh` exports whole; `run.sh` also sets `ANDROID_HOME` and `ANDROID_SDK_ROOT` when it finds the SDK. With the daemon running under launchd, print just those variables from its environment (put the names `build_env` lists in place of the three after `HOME`):
 ```bash

@@ -372,6 +372,7 @@ class SkillRunner(PublishSteps):
                 self._llm, checkout_dir=repo.checkout.path, session_dir=self._runs_dir / run.id / "session",
                 prompt=prompt, session_id=run.session_id, resume=resume, model=run.model, cfg=repo.cfg.skill_flow,
                 secret_paths=self._secret_paths, env=env, turn=run.turn_count, interactive=not run.unattended,
+                plugin_dir=plugin_dir(self._runs_dir, run),
             )
         # The CLI's total_cost_usd counts from the session's start, its resumed turns included; a failed turn
         # reports none. A run has one session that reports a cost: the cold start replaces only a session none of

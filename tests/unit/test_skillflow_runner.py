@@ -787,6 +787,23 @@ async def test_a_bare_name_run_gets_no_plugin_on_a_repo_that_now_names_cleaves_s
     assert not (rig.runs_dir / run.id / "plugin").exists()
 
 
+async def test_every_turn_of_a_cleave_skill_run_loads_its_plugin(tmp_path):
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=["Which screen?", "Plan. Reply ok."])
+    run = await rig.go()
+    rig.store.claim(run.id, ("waiting",), NOW, "queued", pending="the login screen")
+    run = await rig.go()
+    assert [call["extra_args"][-2:] for call in rig.llm.calls] == [["--plugin-dir", str(rig.runs_dir / run.id / "plugin")]] * 2
+    assert rig.llm.calls[0]["prompt"].startswith("Run Cleave's skill `cleave:fix-this`") and rig.llm.calls[1]["resume"] is True
+
+
+async def test_a_bare_name_run_loads_no_plugin_whatever_the_config_names_now(tmp_path):     # guard
+    rig = Rig(tmp_path, texts=["ACME-1 | no app fix | needs user: no"])
+    rig.repo.cfg.skill_flow.bug_skill = "cleave:fix-this"
+    await rig.go()
+    assert all("--plugin-dir" not in call["extra_args"] for call in rig.llm.calls)
+    assert rig.llm.calls[0]["prompt"].startswith("Run this repo's skill `fix-this`")
+
+
 @pytest.mark.parametrize("break_it, reason", [
     (lambda r: r.environment.unlink(), "environment file not found: app.environment.md"),
     (lambda r: setattr(r.repo.cfg.skill_flow, "environment_path", ""),

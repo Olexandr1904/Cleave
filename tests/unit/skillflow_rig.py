@@ -217,10 +217,12 @@ class Rig:
     """A runner on a real store, switches, chat, prompts, status reader and gates; a fake checkout, forge, LLM
     and notifier; a clock that moves only when told. One queued run for ACME-1, its ticket copy on disk, and its
     worktree a real directory the gate commands run in. With `standalone` the runs are standalone and the repo is
-    on skill; `tracker` is project acme's tracker (None: the project has none)."""
+    on skill; `tracker` is project acme's tracker (None: the project has none). With `cleave` the runs are stored
+    with Cleave's skill `cleave:fix-this` (the config's skill names stay bare), the repo's environment file is
+    `environment` and the runner copies the small plugin at `plugin_source`."""
 
     def __init__(self, tmp_path, mode="auto", texts=(), idle_seconds=0.01, gates=None, gate_rounds=2,
-                 language_of=None, translator=None, standalone=False):
+                 language_of=None, translator=None, standalone=False, cleave=False):
         conn = connect(tmp_path / "reviewer.db")
         self.store, self.switches = SkillStore(conn), Switches(conn)
         self.switches.set("tickets", "running")          # paused on a first boot
@@ -237,6 +239,16 @@ class Rig:
                              worktree_dir="worktrees/{key}", required_files=["local.properties"],
                              build_env=["JAVA_HOME"], effort="xhigh", gates=dict(gates or {}),
                              gate_rounds=gate_rounds))
+        self.cleave = cleave
+        if cleave:
+            self.environment = tmp_path / "app.environment.md"
+            self.environment.write_text("base branch: develop\n")
+            cfg.skill_flow.environment_file = "app.environment.md"
+            cfg.skill_flow.environment_path = str(self.environment)     # as the config loader sets it
+            self.plugin_source = tmp_path / "plugin_source"
+            for rel in (".claude-plugin/plugin.json", "skills/fix-this/SKILL.md", "skills/implement-this/SKILL.md"):
+                (self.plugin_source / rel).parent.mkdir(parents=True, exist_ok=True)
+                (self.plugin_source / rel).write_text(f"{rel}\n")
         self.repo = SkillRepo("acme", "app", cfg, self.checkout, self.vcs)
         self.notifier = FakeNotifier()
 
@@ -251,15 +263,18 @@ class Rig:
             credential_failing=self.failing.__contains__, get_mode=lambda: self.mode, runs_dir=self.runs_dir,
             secret_paths=[tmp_path / ".env"], event_bus=self, now=self.clock.now, environ=self.environ,
             idle_seconds=idle_seconds, tracker_for=lambda project_id: self.tracker if project_id == "acme" else None,
-            **({} if language_of is None else {"language_of": language_of}))
+            **({} if language_of is None else {"language_of": language_of}),
+            **({"plugin_source": self.plugin_source} if cleave else {}))
         self.add_run("ACME-1", NOW, summary="Login crashes",
                      facts={"assignee": "Ann", "status": "To Do", "staged_branch": "feature/ACME-1-acme-1"})
         self.gate_seen = []
 
     def add_run(self, key, created, summary="", facts=None):
-        """A queued run of `key` created at `created`, standalone as the rig's, its ticket copy on disk."""
-        run = self.store.add_run(SCOPE, key, created, skill="fix-this", summary=summary, model="claude-opus-5-5",
-                                 chat_id=CHAT_ID, facts=facts or {}, standalone=self.standalone)
+        """A queued run of `key` created at `created`, standalone and of a Cleave skill as the rig's, its ticket copy
+        on disk."""
+        run = self.store.add_run(SCOPE, key, created, skill="cleave:fix-this" if self.cleave else "fix-this",
+                                 summary=summary, model="claude-opus-5-5", chat_id=CHAT_ID, facts=facts or {},
+                                 standalone=self.standalone)
         (self.runs_dir / run.id / "ticket").mkdir(parents=True)
         (self.runs_dir / run.id / "ticket" / "ticket.md").write_text(f"# {key} {summary}")
         return run

@@ -33,6 +33,7 @@ from orchestrator.skillflow.messages import (
     worktree_left_line,
 )
 from orchestrator.skillflow.models import ENDED_STATES, SkillRun
+from orchestrator.skillflow.plugin import PLUGIN_SOURCE, assemble, plugin_dir
 from orchestrator.skillflow.prompts import CONTINUE, CUT_PREFIX, HostFacts, first_prompt, resume_prompt
 from orchestrator.skillflow.publish import PublishSteps
 from orchestrator.skillflow.session import MissingBuildVariable, TurnOutcome, run_turn, skill_env
@@ -92,6 +93,7 @@ class SkillRunner(PublishSteps):
         idle_seconds: float = 30.0,
         language_of: Callable[[str], str] = lambda scope: ENGLISH,
         tracker_for: Callable[[str], TrackerInterface | None] = lambda project_id: None,
+        plugin_source: Path = PLUGIN_SOURCE,
     ) -> None:
         self._repos = {repo.scope: repo for repo in repos}
         self._store = store
@@ -109,6 +111,7 @@ class SkillRunner(PublishSteps):
         self._idle = idle_seconds
         self._language_of = language_of  # (scope): the Telegram language of the run's project
         self._tracker_for = tracker_for  # (project_id): the project's tracker, None when it has none
+        self._plugin_source = plugin_source  # what a run of a Cleave skill gets its own copy of
         self._woken = asyncio.Event()
         # The end of the current usage-limit or login wait: no run starts before it.
         self._wait_until: datetime | None = None
@@ -302,9 +305,9 @@ class SkillRunner(PublishSteps):
         await self._read_turn(repo, run, outcome.text)
 
     async def _prepare(self, repo: SkillRepo, run: SkillRun) -> None:
-        """Move the checkout to the base, check it and the build's variables, copy the ticket in and read the host
-        facts; then give the run its session. A failure stops the run with none of it kept: Approve prepares
-        again."""
+        """Move the checkout to the base, check it and the build's variables, copy the ticket in, give a run of a
+        Cleave skill its own copy of the plugin and read the host facts; then give the run its session. A failure
+        stops the run with none of it kept: Approve prepares again."""
         checkout, flow, key = repo.checkout, repo.cfg.skill_flow, run.ticket_id
         try:
             await checkout.prepare()
@@ -314,6 +317,17 @@ class SkillRunner(PublishSteps):
             checkout.write_ticket(self._runs_dir / run.id / "ticket", self._notes_rel(repo, run))
         except CheckoutError as e:
             raise Stop(str(e)) from None
+        if (plugin := plugin_dir(self._runs_dir, run)) is not None:
+            if not flow.environment_path:
+                raise Stop(f"no environment_file in the repo's config for the skill {run.skill}")
+            if not Path(flow.environment_path).is_file():
+                raise Stop(f"environment file not found: {flow.environment_file}")
+            try:
+                assemble(Path(flow.environment_path), plugin, source=self._plugin_source)
+            except OSError as e:
+                # The repo's file was there: the plugin's own files or the run's directory failed, and a reason
+                # naming the file would send the operator to the wrong one. The class only: its text holds paths.
+                raise Stop(f"Cleave's skills not copied for the run: {type(e).__name__}") from None
         # Cleave's own staged branch and its PR are not someone else's work on the ticket.
         staged = run.facts.get("staged_branch", "")
         try:

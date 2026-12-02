@@ -149,8 +149,9 @@ approved):
 1. When the run's skill is a Cleave skill, assemble `<runs_dir>/<run id>/plugin/`: a copy of `plugins/cleave/`
    from Cleave's own checkout, and the repo's environment file copied to `skills/fix-this/environment.md` in it.
    An earlier assembly of the same run is replaced whole.
-2. A missing or unreadable environment file, or a failed copy, stops the run like the other prepare failures,
-   with a reason that names the file by its config path; Approve prepares again.
+2. A missing environment file stops the run like the other prepare failures, with a reason that names the file
+   by its config path; a copy that fails for another cause stops it with a reason of its own, so the operator is
+   not sent to the wrong file. Approve prepares again.
 
 The environment file's content is read here, at each run's start: an edit takes effect for the next run without
 a restart. Its path comes from the loaded config, which changes only at a restart.
@@ -162,9 +163,10 @@ so, and the operator restores the field or drops the run. A run stored with a ba
 plugin.
 
 **A trap the session writes down** (the skills end with "a trap discovered during a run goes into
-environment.md") lands in the run's copy, `<runs_dir>/<run id>/plugin/skills/fix-this/environment.md`, and stays
-there. The operator copies what he wants to keep into the config's file. This is a known limit and is
-documented; Cleave shows no diff of it.
+environment.md") can land only in the run's copy, `<runs_dir>/<run id>/plugin/skills/fix-this/environment.md`,
+and stays there. The operator copies what he wants to keep into the config's file. This is a known limit and is
+documented; Cleave shows no diff of it. Whether the CLI lets a session write to that file has not been checked
+on the host; either way no later run reads it.
 
 ## The session
 

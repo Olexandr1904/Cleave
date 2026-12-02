@@ -28,6 +28,7 @@ from config.schemas import (
     BuildConfig,
     CIConfig,
     ClaudeConfig,
+    CLEAVE_SKILLS,
     DashboardConfig,
     DefaultsConfig,
     FailureSummarizerConfig,
@@ -38,6 +39,7 @@ from config.schemas import (
     HeartbeatConfig,
     HelpersConfig,
     IntentParserConfig,
+    is_cleave_skill,
     JOB_PATH_PLACEHOLDERS,
     JenkinsConfig,
     JiraConfig,
@@ -933,6 +935,9 @@ def _parse_skill_flow(
         if not isinstance(value, str) or not _SKILL_NAME.fullmatch(value):
             raise fail(f"skill_flow.{name} must be a skill name: a letter or digit, then letters, digits, '_', ':' "
                        f"or '-' (got {value!r})", f"skill_flow.{name}")
+        if is_cleave_skill(value) and value not in CLEAVE_SKILLS:
+            raise fail(f"skill_flow.{name}: Cleave has no skill '{value}' (it has {' and '.join(CLEAVE_SKILLS)})",
+                       f"skill_flow.{name}")
     # A bare string would be matched character by character.
     if not isinstance(skill_flow.bug_types, list) or not all(isinstance(t, str) for t in skill_flow.bug_types):
         raise fail("skill_flow.bug_types must be a list of ticket type names", "skill_flow.bug_types")
@@ -979,6 +984,23 @@ def _parse_skill_flow(
         if name in API_KEY_VARS:
             raise fail(f"skill_flow.build_env must not pass {name}: with it `claude` bills an API key",
                        "skill_flow.build_env")
+    environment = skill_flow.environment_file
+    if not isinstance(environment, str) or (environment and not _repo_relative(environment)):
+        raise fail(f"skill_flow.environment_file must be a path beside the repo's YAML, without '..' "
+                   f"(got {environment!r})", "skill_flow.environment_file")
+    # Checked whoever the skills are: going back to a repo's own skills may leave the field set.
+    environment_path = (Path(file_path).parent / environment).absolute()
+    if environment and not environment_path.is_file():
+        raise fail(f"skill_flow.environment_file names no file: {environment}", "skill_flow.environment_file")
+    if is_cleave_skill(skill_flow.bug_skill) or is_cleave_skill(skill_flow.task_skill):
+        if not environment:
+            raise fail("skill_flow.environment_file is needed when a skill is Cleave's", "skill_flow.environment_file")
+        # Cleave's skills write the ticket's notes there, whatever the config says.
+        if posixpath.normpath(skill_flow.notes_dir) != "ai_instructions/{key}":
+            raise fail(f"skill_flow.notes_dir must be 'ai_instructions/{{key}}' when a skill is Cleave's "
+                       f"(got {skill_flow.notes_dir!r})", "skill_flow.notes_dir")
+    if environment:
+        skill_flow.environment_path = str(environment_path)
     return ticket_flow, skill_flow
 
 

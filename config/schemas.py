@@ -491,6 +491,8 @@ class SkillFlowConfig:
     gate_rounds: int = 2
     effort: str = ""
     timeout_seconds: int = 14400
+    environment_file: str = ""                               # beside the repo's YAML, as the YAML writes it
+    environment_path: str = field(default="", init=False)    # set by the loader: the file's absolute path
 
 
 # --- Repo config ---

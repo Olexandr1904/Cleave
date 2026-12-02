@@ -1,5 +1,5 @@
-"""One turn of the skill session: the `claude` run that works a ticket with the repo's own skill — its scrubbed
-environment with the build's variables, Cleave's own settings file, and how the turn ended."""
+"""One turn of the skill session: the `claude` run that works a ticket with a skill, Cleave's own or the repo's — its
+scrubbed environment with the build's variables, Cleave's own settings file, and how the turn ended."""
 from __future__ import annotations
 
 import json

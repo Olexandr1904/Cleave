@@ -115,13 +115,19 @@ reviewer:
     dry_run_flag: "--dry-run"
     confirm_flag: "--yes"
 
-# Optional: the skill flow, which works a ticket in one `claude` session running the repo's own skill
-# (docs/skill-flow.md). Validated only when ticket_flow is both or skill. both: beside the staged flow, compared,
-# GitHub repos only. skill: the skill flow alone, GitHub or GitLab (an https URL; see the doc's GitLab section).
+# Optional: the skill flow, which works a ticket in one `claude` session running a skill, Cleave's own or the
+# repo's (docs/skill-flow.md). Validated only when ticket_flow is both or skill. both: beside the staged flow,
+# compared, GitHub repos only. skill: the skill flow alone, GitHub or GitLab (an https URL; see the doc's GitLab
+# section). A skill name without `cleave:` is the repo's own skill (fix-this, say); environment_file is needed only
+# when a name is Cleave's.
+# environment_file names a file this example does not have: create it beside this YAML as a copy of
+# plugins/cleave/skills/fix-this/environment.example.md, filled in for the repo. It is given to the session
+# whole: no secret in it.
 # ticket_flow: both            # staged (default) | both | skill
 # skill_flow:
-#   bug_skill: fix-this        # the repo's skill for bug tickets
-#   task_skill: implement-this # the repo's skill for every other ticket
+#   bug_skill: cleave:fix-this          # Cleave's skill for bug tickets
+#   task_skill: cleave:implement-this   # Cleave's skill for every other ticket
+#   environment_file: example-repo.environment.md   # beside this YAML
 #   bug_types: [Bug, Defect]
 #   notes_dir: "ai_instructions/{key}"
 #   worktree_dir: ".claude/worktrees/{key}"

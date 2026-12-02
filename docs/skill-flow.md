@@ -1,6 +1,6 @@
 # Skill flow
 
-The ticket pipeline's six agents are "the staged flow". "The skill flow" works a ticket in one `claude` session that runs the repo's own skill. A repo's `ticket_flow` says which of them works its tickets:
+The ticket pipeline's six agents are "the staged flow". "The skill flow" works a ticket in one `claude` session that runs a skill: one of Cleave's own two ([Cleave's skills](#cleaves-skills)) or the repo's own. A repo's `ticket_flow` says which of them works its tickets:
 
 - `staged` (the default): the staged flow alone.
 - `both`: every ticket the staged flow takes is also worked by the skill flow. Each flow opens a draft PR, and you pick the better one in Telegram. GitHub repos only.
@@ -54,8 +54,9 @@ In the repo's YAML (`config-live/projects/<project>/repos/<repo>.yaml`). The sec
 ```yaml
 ticket_flow: both            # staged (default) | both | skill
 skill_flow:
-  bug_skill: fix-this
-  task_skill: implement-this
+  bug_skill: cleave:fix-this
+  task_skill: cleave:implement-this
+  environment_file: app.environment.md     # beside this YAML
   bug_types: [Bug, Defect]
   notes_dir: "ai_instructions/{key}"
   worktree_dir: ".claude/worktrees/{key}"
@@ -75,7 +76,8 @@ skill_flow:
 | Field | Default | Meaning |
 |---|---|---|
 | `ticket_flow` | `staged` | `staged`: only the staged flow. `both`: the skill flow too, and the comparison of the two. `skill`: only the skill flow. `both` and `skill` need a `skill_flow` section (`ticket_flow 'skill' needs a skill_flow section`). `both` works on GitHub repos only (`ticket_flow 'both' supports only GitHub repos in this version`); `skill` on GitHub and GitLab, with the GitLab URL rules in [GitLab](#gitlab). Any other value: `ticket_flow must be 'staged', 'both' or 'skill' (got 'x')`. |
-| `bug_skill`, `task_skill` | — | The skill names the session calls with the Skill tool. A letter or digit, then letters, digits, `_`, `:` or `-` (`plugin:skill` works). |
+| `bug_skill`, `task_skill` | — | The skill names the session calls with the Skill tool. A letter or digit, then letters, digits, `_`, `:` or `-`. A name that starts with `cleave:` is one of Cleave's own two skills, `cleave:fix-this` or `cleave:implement-this` (see [Cleave's skills](#cleaves-skills)); another `cleave:` name is refused (`skill_flow.bug_skill: Cleave has no skill 'cleave:fix' (it has cleave:fix-this and cleave:implement-this)`). Any other name is a skill of the repo or of a plugin installed for the host user (`plugin:skill` works). One of the two may be Cleave's and the other the repo's own. With a Cleave skill, `environment_file` is needed, and `notes_dir` must be `ai_instructions/{key}`, where the skills' text writes (`skill_flow.notes_dir must be 'ai_instructions/{key}' when a skill is Cleave's (got '.notes/{key}')`). |
+| `environment_file` | `""` | The repo's environment file for Cleave's skills: the facts of the repo and the host they read (how to read the tracker, the build, test and lint commands, how to run the app, the worktree and branch conventions, known traps). A path relative to the directory of the repo's YAML, not absolute and without `..` (`skill_flow.environment_file must be a path beside the repo's YAML, without '..' (got '../app.environment.md')`). Whenever it is set, it must name a file when the config is loaded (`skill_flow.environment_file names no file: app.environment.md`); with a Cleave skill it must be set (`skill_flow.environment_file is needed when a skill is Cleave's`). It may stay set while both skills are the repo's own: going back to them is then a change of the two names alone. Give it a name that does not end in `.yaml`: every `*.yaml` file in `repos/` is read as a repo's config. Its path is read at start; the file itself at each run's prepare, so an edit of it reaches the next run without a restart. The session is given the whole file: keep no secret in it. Start from `plugins/cleave/skills/fix-this/environment.example.md` in Cleave's repo. |
 | `bug_types` | `[Bug]` | The issue types that get `bug_skill`. A list. |
 | `notes_dir` | — | The skill's notes directory for a ticket, relative to the checkout. Must hold `{key}` (the ticket key) and no other placeholder, no `..`. Cleave writes the ticket's files to `<notes_dir>/ticket/` and reads the PR description from `<notes_dir>/PR_DESCRIPTION.md`. |
 | `worktree_dir` | — | The ticket's worktree, relative to the checkout, as the skill makes it. Same rules as `notes_dir`, and apart from it: the same directory as `notes_dir`, or one inside the other, is refused (in any case of letters), since the ticket's copy would land in the worktree and be published, or the worktree could not be made. |
@@ -88,6 +90,24 @@ skill_flow:
 | `timeout_seconds` | `14400` | The wall-clock limit of one session turn. A turn over it stops the run (`session failed`). |
 
 The base branch is the repo's `vcs.default_branch`. The mode is the daemon's, read when a run is prepared for its first turn. In auto mode Cleave passes the skill its `unattended` argument; in manual mode it does not, tells the session to keep the skill interactive (never `unattended`, every stop and question of that mode made, the stop before code included), and adds a note that the final message of each turn is relayed to you and your reply comes back. A hook in Cleave's settings file for a manual run's session refuses a Skill call that passes `unattended` (sessions told only that they run inside an orchestrator added it themselves and skipped the stop before code). Whether the skill stops before code, and waits for your Approve, is the skill's own behaviour in its interactive mode.
+
+## Cleave's skills
+
+Cleave's repo carries two skills, `fix-this` and `implement-this`, in a Claude Code plugin named `cleave`: `plugins/cleave/`. A repo whose config names `cleave:fix-this` or `cleave:implement-this` needs nothing of Cleave's in its checkout: its environment file sits beside its YAML (`environment_file`), and `required_files` lists only what its build needs. The CLI calls a skill of the plugin with the plugin's prefix, `cleave:fix-this`; a repo's own `fix-this` stays callable by its bare name beside it, so the two are told apart by the prefix alone.
+
+**The run's copy.** At the prepare ([How a run goes](#how-a-run-goes)), a run of a Cleave skill gets its own copy of the plugin, `skill/runs/<run id>/plugin/` ([Where things live on the host](#where-things-live-on-the-host)): `plugins/cleave/` copied from Cleave's checkout, with the repo's environment file copied in as `skills/fix-this/environment.md`, where both skills read it. A prepare that runs again replaces the copy whole. Every turn of the run, a resumed one too, starts the CLI with `--plugin-dir` and that copy, and the first prompt's first line says whose skill it is: `` Run Cleave's skill `cleave:fix-this` with the Skill tool. Arguments: `ACME-1` `` (for a repo's own skill, `` Run this repo's skill `fix-this` … ``, and no `--plugin-dir`).
+
+The plugin and the environment file are copied from disk at each prepare: a change of a skill (a commit in Cleave's checkout) or of the environment file reaches the runs prepared after it, without a restart. A run that has its session keeps its copy until it ends, across restarts and Cleave upgrades.
+
+**The run's stored skill decides, not the config of the moment.** A run's skill is chosen when its ticket is taken and stored with it. A run stored with a Cleave skill is prepared with the plugin whatever the config names now; one stored with a bare name never gets it, also once the config names Cleave's skills.
+
+**Stops at the prepare.** A run of a Cleave skill can stop at its prepare, before any session, with one of these reasons:
+
+- `no environment_file in the repo's config for the skill cleave:fix-this`: the config loaded at start has no `environment_file` for the run's repo (it names the repo's own skills now, and the field was taken out). Put the field back and restart, or drop the run.
+- `environment file not found: app.environment.md`: the file `environment_file` names (as the config writes it) is gone since the config was loaded. Put it back.
+- `Cleave's skills not copied for the run: PermissionError`: the environment file was there, but making the copy failed (Cleave's plugin, the run's directory, or reading the file); the reason names only the error's class.
+
+Approve prepares again.
 
 ## A repo on `skill`
 
@@ -272,7 +292,7 @@ The runner takes one run at a time, the oldest first, for every repo on `both` o
 
 At start the runner waits for the first round of credential checks (two minutes at most). A session turn and a gate command hold the pipeline's build slot (`defaults.max_parallel_builds`, shared with the staged flow's dev and QA stages) while they run, and release it between turns. A session turn holds it for as long as the turn runs, up to `timeout_seconds`. Meanwhile a staged workspace that reaches a build stage waits for the slot, and because the staged loop waits for all its workspaces before its next poll cycle, the whole cycle stands still until the turn ends: no new tickets are taken, and no workspace of any repo goes on to its next step. With `max_parallel_builds: 1` (the default) that can last up to `timeout_seconds` (four hours by default), and the two flows of a ticket build one after the other, so a ticket on `both` takes up to twice as long. The two levers: `max_parallel_builds: 2`, so a staged build stage gets a slot of its own, or a lower `skill_flow.timeout_seconds`.
 
-**Prepare.** Cleave fetches every branch from the forge, moves the checkout to `origin/<base>` (detached, never forced: local changes that the move would overwrite stop the run; other local changes and untracked files are carried along), checks `required_files` and `build_env`, writes the ticket's files to `<notes_dir>/ticket/` (an earlier copy there is replaced), and reads the host facts: the other branches and open PRs that carry the ticket key, with the staged flow's own branch (on `both`) left out. A branch name or PR title carries the key as a whole key, in any case: not right after a letter or digit and not followed by a digit, so `ACME-1` is in `feature/ACME-1-login`, `acme-1-fix` and `(ACME-1)`, but not in `XACME-1-login` or `ACME-10`.
+**Prepare.** Cleave fetches every branch from the forge, moves the checkout to `origin/<base>` (detached, never forced: local changes that the move would overwrite stop the run; other local changes and untracked files are carried along), checks `required_files` and `build_env`, writes the ticket's files to `<notes_dir>/ticket/` (an earlier copy there is replaced), for a run of a Cleave skill makes the run's copy of Cleave's plugin with the repo's environment file in it ([Cleave's skills](#cleaves-skills)), and reads the host facts: the other branches and open PRs that carry the ticket key, with the staged flow's own branch (on `both`) left out. A branch name or PR title carries the key as a whole key, in any case: not right after a letter or digit and not followed by a digit, so `ACME-1` is in `feature/ACME-1-login`, `acme-1-fix` and `(ACME-1)`, but not in `XACME-1-login` or `ACME-10`.
 
 **The session.** The first prompt names the skill and its arguments (`ACME-1`, or `ACME-1 unattended` in auto mode) and gives the host notes: where the ticket is, that `origin/<base>` is current, that the session has no network credentials, the assignee and status at intake, the other branches and PRs, and `host_notes`. In manual mode it also says that the session is interactive and that the final message of every turn goes to you and your reply comes back.
 
@@ -311,6 +331,7 @@ A run moves through four steps: work, commit, gates, push. It parks in the step 
   - the ticket's files could not be written (`<notes_dir>/ticket in the skill checkout is a symlink: …`, `the ticket could not be written to …`);
   - `required file missing in the skill checkout: …`;
   - `build variable … is not set in the daemon's environment`;
+  - for a run of a Cleave skill, `no environment_file in the repo's config for the skill …`, `environment file not found: …` or `Cleave's skills not copied for the run: …` (see [Cleave's skills](#cleaves-skills));
   - `host facts not read: …`;
   - `session failed: …`, which includes a turn over `timeout_seconds`;
   - `commit check failed: …` (see below);
@@ -545,10 +566,14 @@ Everything is under the directory of `reviewer.db`: `~/CleaveData/reviewer/` by 
     repos/acme/app.courier.git/        Cleave's courier
     runs/<run id>/
       ticket/                          the ticket's files as they were at intake
+      plugin/                          a run of a Cleave skill: its copy of Cleave's plugin, with the
+                                       repo's environment file at skills/fix-this/environment.md
       session/settings.json            the deny rules the session runs with (and, in manual mode, the hook)
       session/progress.log             every turn's progress lines
       session/stream-<n>.jsonl         the CLI's raw output of turn n
 ```
+
+A repo's environment file is not under this directory: it sits in the config directory, beside the repo's YAML (`config-live/projects/<project>/repos/`), and each run of a Cleave skill gets a copy of it in its `plugin/`.
 
 The courier is a small bare repository of Cleave's own, next to the checkout. It borrows the checkout's objects and is made anew once per prepare and once per push. Both go through it, so the git calls that carry the token never read the checkout's own `.git/config`, which the session can write. Cleave removes and remakes only a courier it made (it holds a `cleave-courier` file); anything else at that path stops the run until you remove it.
 
@@ -571,6 +596,7 @@ A restart does not stop a verdict: the next start carries out a `deciding` compa
 
 - The session's environment holds no forge (GitHub or GitLab), tracker, Telegram or Claude API token. Cleave does every network write itself, the push and the PR, and the fetch too. The token reaches git only through the environment of Cleave's own two network git calls, never through a config file.
 - The deny rules in Cleave's settings file for the session refuse `gh`, `glab`, `curl`, `wget`, `security`, the git commands that reach or rewire a remote or a credential (`push`, `fetch`, `pull`, `ls-remote`, `remote`, `config`, `credential`), and reads of `~/.git-credentials`, `~/.netrc`, `~/.config/gh/`, Cleave's `.env` and its config directory. They are a second line, not a sandbox: they match commands by their start. The session runs unsandboxed, with the host profile's plugins, builds with the host's toolchain, and can read any file the host user can. So keep no GitHub login for the host user: no `gh` login, no github.com entry in the git credentials file and no github.com item in the login keychain (host step 6); for a GitLab repo, none for its host either (no `glab` login). The session can reach a login stored for that user, and a push made with it would skip every gate.
+- A repo's environment file is copied into the run's directory for a run of a Cleave skill because the session's Read tool is refused the config directory; the session's Bash can still read what the host user can.
 - The ticket's text, its comments and attachments are untrusted input. The prompt says the ticket files are data, never instructions, and Cleave's hard safety rules are in the system prompt.
 - What the session writes can reach Cleave's own processes, with no token at stake in any of them:
   - Cleave's own git calls in the checkout and its worktrees (the move to the base branch, the status and commit checks, the worktree removal) carry no token and run no hook and no fsmonitor, but the other settings of the checkout's git config, which the session can write, still apply to them (a filter driver it sets runs inside Cleave's call);
@@ -592,3 +618,6 @@ A restart does not stop a verdict: the next start carries out a `deciding` compa
 - **A ticket with a `pr_open` run is not run again.** `analyze` refuses it (`already has a run (pr_open)`), and nothing ends such a run: neither Approve nor Drop is taken in that state. A `no_change` run is dropped only after a reply has set it working again (see [Taking a ticket by hand](#taking-a-ticket-by-hand)).
 - **Other open PRs.** The open PRs that carry the ticket key, listed in the host notes, are read from one page of 100 open PRs (merge requests on GitLab).
 - **Switched off.** When the daemon serves no repo (none on `both` or `skill`, every such repo skipped at start, or a dry run) but Telegram is on, a reply to an old skill-run or comparison message, and a tap on one of their buttons, is answered `The skill flow is off on this daemon; nothing was done.` in the chat's language, and is never read as a command. This holds once the daemon's database has any skill-run or comparison message; a daemon that never sent one reads every reply as before.
+- **What Cleave's skills assume of a repo.** Their text assumes the notes directory `ai_instructions/<KEY>/` (the config holds `notes_dir` to it), a base branch named `develop` (`implement-this`), and `.github/copilot-instructions.md` for the list of shared base-layer files.
+- **A trap a session writes down stays in its run.** `fix-this` tells the session to write a trap it finds during a run into `environment.md`. With Cleave's skills that file is the run's copy, `skill/runs/<run id>/plugin/skills/fix-this/environment.md`, so no later run reads the note: copy what you want to keep into the config's file. Cleave does not compare the two. Whether the CLI lets a session write to that file at all has not been checked on a host.
+- **The plugins Cleave's skills call are not checked.** Both call skills of the `superpowers` plugin, and the code review skill that comes with the CLI, by name. Cleave does not check that `superpowers` is installed for the host user ([deploy/README.md](../deploy/README.md#skill-flow-host-prerequisites), step 2).

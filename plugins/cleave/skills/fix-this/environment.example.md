@@ -3,7 +3,8 @@
 The example of a repo's environment file. Copy it beside the repo's YAML in the Cleave config, name the copy
 in `skill_flow.environment_file`, replace every value below with the repo's and the host's own (`acme/app`,
 `tracker.example.com`, `com.acme.app`, `<path on the host>`), and drop this paragraph. Cleave places the copy
-as `environment.md` beside this skill for each run.
+as `environment.md` beside this skill for each run, and the session is given the file whole: it must hold
+no secret.
 
 This checkout is Cleave's skill checkout. Every session here is started by Cleave, an orchestrator, and
 Cleave's host notes in the first prompt outrank anything below that disagrees with them.
@@ -51,14 +52,15 @@ The second command must fail with "no upstream configured".
 ## Build, test, linter
 
 Tasks are in `CLAUDE.md` → Build & Development Commands. In a worktree every Gradle task needs
-`-x installGitHook`. This host has 16 GB shared with a CI runner that builds the same repo: always
-pass `--no-daemon`, and never build two things at once. Gradle dependencies come from the host's
-shared `~/.gradle` cache.
+`-x installGitHook`. This example host has 16 GB shared with a CI runner that builds the same repo:
+always pass `--no-daemon`, and never build two things at once (drop or replace this sentence for a
+host without such a neighbour). Gradle dependencies come from the host's shared `~/.gradle` cache.
 
 - One test class:
   `./gradlew :app:testDebugUnitTest --tests "com.acme.app.ClassName" -x installGitHook --no-daemon --init-script <path on the host>/app.test-heap.init.gradle`
-- All unit tests: the same without `--tests`. The init script gives the test JVM a 2 GB heap; without
-  it the suite fails with OutOfMemoryError on any branch.
+- All unit tests: the same without `--tests`. The `--init-script` is this example host's own: it gives
+  the test JVM a 2 GB heap, without which the suite fails with OutOfMemoryError on any branch (drop
+  the argument, or put the repo's own script in its place, for a repo that has no such script).
 - Build: `./gradlew :app:assembleDebug -x installGitHook --no-daemon`
 - Linter (what the repo's pre-push hook and CI run):
   `./gradlew detekt -x installGitHook --no-daemon`, then

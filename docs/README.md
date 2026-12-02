@@ -193,4 +193,4 @@ Secrets via `${ENV_VAR}` references resolved at load time.
 - [Implementation Plan](implementation-plan-v2.md) — phased stories with acceptance criteria
 - [Decisions](decisions/2026-04-08-architecture-decisions.md) — RFC vs Cleave resolution log
 - [Feature Tracker](features/index.md) — feature status table
-- [Skill flow](skill-flow.md) — one `claude` session per ticket runs the repo's own skill. With `ticket_flow: both` it works beside the staged flow and opens a draft PR `… [skill]` for a comparison; with `ticket_flow: skill` it works the repo's tickets alone and opens an ordinary PR, with the tracker writes (operator reference; host steps in [deploy/README.md](../deploy/README.md#skill-flow-host-prerequisites))
+- [Skill flow](skill-flow.md) — one `claude` session per ticket runs a skill, one of Cleave's own or the repo's. With `ticket_flow: both` it works beside the staged flow and opens a draft PR `… [skill]` for a comparison; with `ticket_flow: skill` it works the repo's tickets alone and opens an ordinary PR, with the tracker writes (operator reference; host steps in [deploy/README.md](../deploy/README.md#skill-flow-host-prerequisites))

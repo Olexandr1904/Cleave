@@ -160,7 +160,7 @@ A restart fails a running job with `interrupted (daemon restarted)` (a review or
 
 ## Skill flow: host prerequisites
 
-The [skill flow](../docs/skill-flow.md) runs a repo's own skill in one `claude` session per ticket, in a long-lived checkout of the repo. Do these steps once per repo, in a Terminal on the host's desktop (Screen Sharing is fine), before you set `ticket_flow: both` or `ticket_flow: skill` on the repo and restart. They are the same for both values and, for `skill`, on GitHub and GitLab; steps 1, 6 and 7 say what differs. None of them prints a token or asks you to type one.
+The [skill flow](../docs/skill-flow.md) runs a skill, one of [Cleave's own](../docs/skill-flow.md#cleaves-skills) or the repo's, in one `claude` session per ticket, in a long-lived checkout of the repo. Do these steps once per repo, in a Terminal on the host's desktop (Screen Sharing is fine), before you set `ticket_flow: both` or `ticket_flow: skill` on the repo and restart. They are the same for both values and, for `skill`, on GitHub and GitLab; steps 1, 6 and 7 say what differs. None of them prints a token or asks you to type one.
 
 The checkout's path is `<the directory of reviewer.db>/skill/repos/<project_id>/<repo_id>`; with the default database that is:
 ```bash
@@ -202,19 +202,26 @@ Then place the files `skill_flow.required_files` names (a local build properties
 ```bash
 ls -l "$C/local.properties"
 ```
+A repo that uses Cleave's skills needs no environment file in the checkout: it sits beside the repo's YAML (`skill_flow.environment_file`), and `required_files` lists only what the build needs.
 Leave `submodule.recurse` unset in the checkout: Cleave fetches no submodules, and with `submodule.recurse=true` in the checkout's own config the move to the base branch can fail. A good result for this prints nothing (or `false`):
 ```bash
 git -C "$C" config --local --get submodule.recurse
 ```
 Last, trust the directory, as for the review clones: `cd "$C" && claude`, accept the workspace-trust prompt and type `/exit`.
 
-**2. The skills' plugins are installed in the host's `claude` profile, and a skill can be called by name in `-p` mode.** Install the plugins that carry the repo's skills for the host user (`claude`, then `/plugin`), then ask a `-p` session in the checkout which skills it can call:
+**2. The skills' plugins are installed in the host's `claude` profile, and a skill can be called by name in `-p` mode.** Install the plugins that carry the repo's skills for the host user (`claude`, then `/plugin`). A repo that uses Cleave's skills needs the `superpowers` plugin installed for the host user: both skills call its skills by name, and Cleave does not check that it is there (the code review skill they call comes with the CLI). Cleave's own plugin is not installed: each run loads its own copy with `--plugin-dir`. Then ask a `-p` session in the checkout which skills it can call:
 ```bash
 cd "$C"
 claude -p --strict-mcp-config --allowedTools Skill \
   "Without running any skill, list the names of the skills you can call with the Skill tool, one per line."
 ```
-A good result lists the names `skill_flow.bug_skill` and `skill_flow.task_skill` hold, written the same way (with the plugin's prefix, `plugin:skill`, when the config names them so). This list is a stand-in for calling a skill, not a call: calling one would start its work on a ticket. The first run is the first real call.
+For Cleave's skills, give the same command Cleave's plugin, as a run gives the CLI its copy (`~/Cleave` is Cleave's checkout):
+```bash
+cd "$C"
+claude -p --strict-mcp-config --allowedTools Skill --plugin-dir ~/Cleave/plugins/cleave \
+  "Without running any skill, list the names of the skills you can call with the Skill tool, one per line."
+```
+A good result lists the names `skill_flow.bug_skill` and `skill_flow.task_skill` hold, written the same way (with the plugin's prefix, `plugin:skill`, when the config names them so). For Cleave's skills, the second form's good result lists `cleave:fix-this` and `cleave:implement-this`, and the `superpowers:` skills they call (`superpowers:test-driven-development` among them). This list is a stand-in for calling a skill, not a call: calling one would start its work on a ticket. The first run is the first real call.
 
 **3. The `build_env` variables are visible to the daemon under launchd.** The daemon gets only the plist's variables and `.env`, which `run.sh` exports whole; `run.sh` also sets `ANDROID_HOME` and `ANDROID_SDK_ROOT` when it finds the SDK. With the daemon running under launchd, print just those variables from its environment (put the names `build_env` lists in place of the three after `HOME`):
 ```bash

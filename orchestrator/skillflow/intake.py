@@ -157,12 +157,12 @@ class SkillIntake:
                 # not be written.
                 if not (files / "ticket.md").exists():
                     return Taken(None, "ticket not fetched")
+                await write_parent_file(files, ticket, tracker)
                 # The staged flow opened its PR, and the age cleanup may have removed its workspace since: no directory
                 # says so then. Before anything is written to the tracker.
                 if not explicit and _has_pr_comment(files / "comments.md"):
                     self._skip(scope, ticket.id, "the ticket has Cleave's PR comment")
                     return Taken(None, "skipped: the ticket has Cleave's PR comment")
-                await write_parent_file(files, ticket, tracker)
                 resolution = resolve_ticket_model(ticket.labels)
                 if resolution.warning:
                     try:

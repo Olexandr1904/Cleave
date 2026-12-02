@@ -209,7 +209,7 @@ def standalone_rig(tmp_path):
     conn = connect(tmp_path / "reviewer.db")
     r = SimpleNamespace(repo_cfg=repo_cfg, conn=conn, store=SkillStore(conn), comparisons=ComparisonStore(conn),
                         runs_dir=tmp_path / "runs", tracker=FakeTracker(), woken=0, served=True, active=False,
-                        asked=[])
+                        asked=[], repos={"acme": ["app"]})
 
     def wake():
         r.woken += 1
@@ -225,18 +225,19 @@ def standalone_rig(tmp_path):
     r.intake = SkillIntake(r.store, r.runs_dir, lambda cfg: cfg.telegram.default_chat_id, wake, now=lambda: T0,
                            serves=lambda scope: r.served, comparisons=r.comparisons,
                            default_model=lambda: "claude-haiku-5-5", staged_dir=staged_dir,
-                           staged_active=staged_active)
+                           staged_active=staged_active, project_repos=lambda project_id: r.repos.get(project_id, []))
 
-    async def take(*, explicit, **ticket_fields):
+    async def take(*, explicit, repo_id="app", **ticket_fields):
+        """A take of ACME-1, routed to `repo_id` of project acme."""
         ticket = TicketData(id="ACME-1", url="https://acme.example/browse/ACME-1", summary="Login crashes",
                             description="", assignee="Ann", status="To Do", **ticket_fields)
         r.tracker.tickets[ticket.id] = ticket
-        return await r.intake.take(ticket, "acme", "app", repo_cfg, r.tracker, explicit=explicit)
+        return await r.intake.take(ticket, "acme", repo_id, repo_cfg, r.tracker, explicit=explicit)
 
-    def add_run(state):
-        run = r.store.add_run("acme/app", "ACME-1", NOW, skill="fix-this")
+    def add_run(state, scope="acme/app", now=NOW):
+        run = r.store.add_run(scope, "ACME-1", now, skill="fix-this")
         run.state = state
-        r.store.save(run, NOW)
+        r.store.save(run, now)
 
     r.take = take
     r.add_run = add_run
@@ -363,8 +364,14 @@ async def test_an_explicit_take_is_refused_while_the_staged_workspace_works(stan
     rig.active = True
     assert await rig.take(explicit=True) == Taken(None, "already active")
     assert rig.asked == ["ACME-1"] and rig.tracker.calls == [] and runs_of(rig) == []
-    await rig.take(explicit=False)
-    assert rig.asked == ["ACME-1"]                                      # the scan's take never asks
+
+async def test_a_scan_take_is_refused_while_the_staged_workspace_works(standalone_rig):
+    """Whichever repo the workspace is under: it is the ticket's. No skip: the scan offers the ticket again."""
+    rig = standalone_rig
+    rig.active = True
+    assert await rig.take(explicit=False) == Taken(None, "already active")
+    assert rig.asked == ["ACME-1"] and rig.tracker.calls == [] and runs_of(rig) == []
+    assert rig.conn.execute("SELECT COUNT(*) FROM skill_skips").fetchone() == (0,)
 
 async def test_two_takes_at_once_make_one_run(standalone_rig):
     rig = standalone_rig
@@ -393,3 +400,58 @@ async def test_a_take_that_fails_half_way_leaves_no_queued_run_and_no_move(stand
     assert [(run.state, run.reason) for run in runs_of(rig)] == (
         [] if failing == "store" else [("failed", "ticket copy not stored: OSError")])
     assert not any(rig.runs_dir.iterdir()) and rig.tracker.transitions == [] and rig.woken == 0
+
+
+# --- one ticket is worked once inside a project: android (label mobile) and backend (label api); ACME-1 carries both
+# labels, so one take may route it to android and another to backend ---
+
+def skips(rig):
+    return rig.conn.execute("SELECT scope, ticket_id, reason FROM skill_skips").fetchall()
+
+async def test_a_staged_workspace_under_another_repo_gets_a_skip_and_no_run(standalone_rig):
+    """Scenario A: the staged flow worked ACME-1 under android; the scan routes it to backend, now on skill."""
+    rig = standalone_rig
+    rig.repos["acme"] = ["android", "backend"]
+    rig.staged_dir("acme", "android", "ACME-1").mkdir(parents=True)
+    assert await rig.take(explicit=False, repo_id="backend") == Taken(None, "skipped: worked by the staged flow")
+    assert skips(rig) == [("acme/backend", "ACME-1", "worked by the staged flow")]
+    assert rig.tracker.calls == [] and rig.woken == 0
+
+async def test_a_skip_under_another_repo_holds(standalone_rig):
+    rig = standalone_rig
+    rig.repos["acme"] = ["android", "backend"]
+    rig.store.add_skip("acme/android", "ACME-1", "worked by the staged flow", NOW)
+    assert await rig.take(explicit=False, repo_id="backend") == Taken(None, "skipped: worked by the staged flow")
+    assert skips(rig) == [("acme/android", "ACME-1", "worked by the staged flow")] and rig.tracker.calls == []
+
+@pytest.mark.parametrize("state", ["queued", "failed"])
+async def test_the_scan_leaves_a_ticket_with_a_run_under_another_repo(standalone_rig, state):
+    rig = standalone_rig
+    rig.repos["acme"] = ["android", "backend"]
+    rig.add_run(state, scope="acme/android")
+    assert await rig.take(explicit=False, repo_id="backend") == Taken(None, f"already has a run ({state})")
+    assert rig.store.runs_for_ticket("acme/backend", "ACME-1") == [] and rig.tracker.calls == []
+
+@pytest.mark.parametrize("state, taken", [("failed", True), ("waiting", False)])
+async def test_an_explicit_take_looks_at_the_runs_under_every_repo(standalone_rig, state, taken):
+    rig = standalone_rig
+    rig.repos["acme"] = ["android", "backend"]
+    rig.add_run(state, scope="acme/android")
+    result = await rig.take(explicit=True, repo_id="backend")
+    assert (result.run is not None, result.reason) == (taken, "" if taken else f"already has a run ({state})")
+
+async def test_the_reason_names_the_newest_run_of_any_repo(standalone_rig):
+    rig = standalone_rig
+    rig.repos["acme"] = ["android", "backend"]
+    rig.add_run("pr_open", scope="acme/backend", now="2026-11-16T09:00:00+00:00")
+    rig.add_run("dropped", scope="acme/android", now="2026-11-16T09:30:00+00:00")
+    assert (await rig.take(explicit=False, repo_id="backend")).reason == "already has a run (dropped)"
+
+async def test_another_projects_run_skip_or_workspace_of_the_same_key_does_not_refuse(standalone_rig):
+    rig = standalone_rig
+    rig.repos.update({"acme": ["android", "backend"], "beta": ["android"]})
+    rig.add_run("queued", scope="beta/android")
+    rig.store.add_skip("beta/android", "ACME-1", "worked by the staged flow", NOW)
+    rig.staged_dir("beta", "android", "ACME-1").mkdir(parents=True)
+    taken = await rig.take(explicit=False, repo_id="backend")
+    assert (taken.reason, taken.run.scope) == ("", "acme/backend")

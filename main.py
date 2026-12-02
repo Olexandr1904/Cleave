@@ -275,11 +275,16 @@ def _skill_repos(
     return repos
 
 
-def _skill_worked(store: SkillStore) -> Callable[[str, str, str], bool]:
-    """(project, repo, ticket) -> whether a standalone run of the ticket exists in the scope, in any
-    state: the staged poll leaves such a ticket alone on a repo moved back from skill."""
+def _skill_worked(
+    store: SkillStore, projects: dict[str, LoadedProject],
+) -> Callable[[str, str, str], bool]:
+    """(project, repo, ticket) -> whether a standalone run of the ticket exists in any repo of the
+    project, in any state: the staged poll leaves such a ticket alone on a repo moved back from
+    skill, also when the run was made for another repo the ticket's labels name."""
     return lambda project_id, repo_id, ticket_id: any(
-        run.standalone for run in store.runs_for_ticket(scope_of(project_id, repo_id), ticket_id)
+        run.standalone
+        for other in projects[project_id].repos
+        for run in store.runs_for_ticket(scope_of(project_id, other), ticket_id)
     )
 
 
@@ -294,7 +299,7 @@ def _staged_dir(base_dir: str) -> Callable[[str, str, str], Path]:
 
 def _staged_active(active_workspaces: Callable[[], list]) -> Callable[[str], bool]:
     """(ticket) -> whether the staged flow still works the ticket: an active workspace of it that is
-    neither DONE nor ARCHIVED. An explicit take waits for it."""
+    neither DONE nor ARCHIVED. A take, explicit or the scan's, waits for it."""
     return lambda ticket_id: any(
         ws.state.ticket_id == ticket_id
         and ws.state.current_state not in (Stage.DONE, Stage.ARCHIVED)
@@ -1063,7 +1068,7 @@ def main(argv: list[str] | None = None) -> int:
     # moved back from skill, the staged poll leaves alone the tickets a standalone run worked.
     skill_conn = connect(reviewer_db_path(global_config.reviewer))
     skill_store = SkillStore(skill_conn)
-    orchestrator.set_skill_worked(_skill_worked(skill_store))
+    orchestrator.set_skill_worked(_skill_worked(skill_store, projects))
 
     def _scope_language(scope: str) -> str:
         """The Telegram language of a scope ("<project>/<repo>"): its project's."""
@@ -1103,12 +1108,14 @@ def main(argv: list[str] | None = None) -> int:
         # reload, would get runs no runner takes.
         served = frozenset(repo.scope for repo in skill_repos)
         # A ticket the staged flow worked, or still works, is not taken: its directory is where the
-        # staged poll looks, and an explicit take waits for its workspace.
+        # staged poll looks, and a take waits for its workspace. Under any repo of its project: a
+        # ticket with two repo labels may have been worked under the other one.
         skill_intake = SkillIntake(
             skill_store, skill_runs, lambda repo_cfg: _skill_chat_id(repo_cfg, global_chat_id),
             wake=skill_runner.wake, serves=served.__contains__, comparisons=comparisons,
             default_model=_read_model, staged_dir=_staged_dir(global_config.workspaces.base_dir),
             staged_active=_staged_active(orchestrator.get_active_workspaces),
+            project_repos=lambda project_id: projects[project_id].repos,
         )
         orchestrator.set_skill_intake(skill_intake)
         skill_replies = SkillReplies(

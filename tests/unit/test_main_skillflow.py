@@ -420,7 +420,9 @@ def test_main_wires_the_skill_flow(tmp_path, monkeypatch, capsys):
     assert orch._skill_intake is intake
     _, runs_dir, chat_id_for = intake.args
     assert runs_dir == kwargs["runs_dir"]
-    assert set(intake.kwargs) == {"wake", "serves", "comparisons", "default_model", "staged_dir", "staged_active"}
+    assert set(intake.kwargs) == {"wake", "serves", "comparisons", "default_model", "staged_dir", "staged_active",
+                                  "project_repos"}
+    assert list(intake.kwargs["project_repos"]("acme")) == ["app"]
     assert intake.kwargs["wake"] == runner.wake
     assert intake.kwargs["serves"]("acme/app") and not intake.kwargs["serves"]("acme/web")   # only the runner's repos
     assert chat_id_for(orch._projects["acme"].repos["app"]) == "7"   # the repo's chat
@@ -700,6 +702,20 @@ def test_the_scan_leaves_a_ticket_the_staged_flow_worked(tmp_path, monkeypatch):
     assert (new.run.ticket_id, new.run.standalone, new.run.model) == ("ACME-2", True, "claude-haiku-5-5")
 
 
+def test_the_scan_leaves_a_ticket_the_staged_flow_worked_under_another_repo(tmp_path, monkeypatch):
+    """ACME-1 carries the labels of web and app; the staged flow worked it under web, the scan routes it to app."""
+    _, built, _ = _run_main(tmp_path, monkeypatch, flow="skill", real_intake=True, tokenless_web=True,
+                            web_flow="staged")
+    intake, repo_cfg = built["intake"], built["orchestrator"]._projects["acme"].repos["app"]
+    (tmp_path / "ws" / "acme" / "web" / "tickets" / "ACME-1").mkdir(parents=True)
+    tracker = FakeTracker()
+    tracker.tickets["ACME-1"] = _ticket("ACME-1", "app", "web")
+
+    taken = asyncio.run(intake.take(tracker.tickets["ACME-1"], "acme", "app", repo_cfg, tracker, explicit=False))
+    assert (taken.run, taken.reason) == (None, "skipped: worked by the staged flow")
+    assert built["runner"].args[1].has_skip("acme/app", "ACME-1") and tracker.calls == []
+
+
 @pytest.mark.parametrize("state, reason", [(Stage.DEV, "already active"), (Stage.DONE, ""), (Stage.ARCHIVED, "")])
 def test_an_explicit_take_waits_for_a_staged_workspace_still_working(tmp_path, monkeypatch, state, reason):
     _, built, _ = _run_main(tmp_path, monkeypatch, flow="skill", real_intake=True)
@@ -717,18 +733,23 @@ def test_an_explicit_take_waits_for_a_staged_workspace_still_working(tmp_path, m
 @pytest.mark.parametrize("telegram", [True, False])
 def test_the_staged_poll_is_told_which_tickets_the_skill_flow_worked(tmp_path, monkeypatch, telegram):
     """app was moved back from skill to staged, so no repo is served (and without Telegram there is no skill flow at
-    all): the staged poll still skips a ticket a standalone run in its scope worked, whatever the run's state."""
+    all): the staged poll still skips a ticket a standalone run in any repo of its project worked, whatever the run's
+    state. A run made beside a workspace does not count, nor does another project's."""
     _tickets_set(tmp_path, **{"*": "running"})
     store = SkillStore(connect(tmp_path / "rv" / "reviewer.db"))
-    for scope, key, standalone in (("acme/app", "ACME-1", True), ("acme/app", "ACME-2", False),
-                                   ("acme/web", "ACME-3", True)):
+    for scope, key, standalone, state in (("acme/app", "ACME-1", True, "failed"),
+                                          ("acme/app", "ACME-2", False, "failed"),
+                                          ("acme/web", "ACME-3", True, "failed"),     # routed to web back then
+                                          ("beta/app", "ACME-4", True, "failed"),
+                                          ("acme/app", "ACME-5", True, "queued")):
         run = store.add_run(scope, key, NOW, skill="fix-this", standalone=standalone)
-        run.state = "failed"
+        run.state = state
         store.save(run, NOW)
-    _, built, _ = _run_main(tmp_path, monkeypatch, flow="staged", telegram=telegram)
+    _, built, _ = _run_main(tmp_path, monkeypatch, flow="staged", telegram=telegram, tokenless_web=True,
+                            web_flow="staged")
     orch = built["orchestrator"]
     orch._trackers["acme"] = SimpleNamespace(poll_tickets=AsyncMock(return_value=[
-        _ticket(key, "app") for key in ("ACME-1", "ACME-2", "ACME-3")]))
+        _ticket(key, "app") for key in ("ACME-1", "ACME-2", "ACME-3", "ACME-4", "ACME-5")]))
     created = []
 
     async def create_workspace(pt, project_id, repo_cfg):
@@ -740,4 +761,4 @@ def test_the_staged_poll_is_told_which_tickets_the_skill_flow_worked(tmp_path, m
 
     asyncio.run(orch._poll_and_create_workspaces())
 
-    assert created == ["ACME-2", "ACME-3"]
+    assert created == ["ACME-2", "ACME-4"]

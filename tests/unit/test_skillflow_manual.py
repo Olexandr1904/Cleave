@@ -13,6 +13,7 @@ from orchestrator.skillflow.intake import Taken
 from orchestrator.skillflow.manual import ManualTake
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.switches import scope_of
+from orchestrator.ticket_prioritizer import route_tickets
 
 NOW = "2026-12-01T10:00:00+00:00"
 
@@ -156,3 +157,21 @@ async def test_a_take_that_raises_holds_back_only_its_ticket(rig, caplog):
     assert answer == {"valid": ["ACME-2"], "invalid": ["ACME-1: internal error (OSError)"]}
     [record] = [r for r in caplog.records if r.name == "orchestrator.skillflow.manual"]
     assert "OSError at " in record.getMessage() and "private path" not in caplog.text
+
+@pytest.mark.parametrize("android, backend, entrance", [("staged", "skill", "backend"), ("skill", "staged", None)])
+async def test_a_ticket_with_two_repo_labels_goes_where_the_scan_sends_it(rig, android, backend, entrance):
+    """android (label mobile) comes first in the config, backend (label api) second; ACME-5 carries api before mobile.
+    The scan routes it by the first of its labels that names a repo (route_tickets): to backend, as "analyze" does."""
+    project = LoadedProject(config=ProjectConfig(project=ProjectInfo(id="acme")), repos={
+        "android": RepoConfig(repo=RepoInfo(id="android"), tracker_label="mobile", ticket_flow=android),
+        "backend": RepoConfig(repo=RepoInfo(id="backend"), tracker_label="api", ticket_flow=backend)})
+    rig.projects = {"acme": project}
+    acme_5 = TicketData(id="ACME-5", url="https://acme.example/browse/ACME-5", summary="ACME-5", description="",
+                        labels=["ai-pipeline", "api", "mobile"])
+    rig.tracker.tickets["ACME-5"] = acme_5
+    assert [pt.repo_id for pt in route_tickets([acme_5], project)] == ["backend"]
+    await rig.take(["ACME-5"])
+    if entrance is None:                                        # backend is on staged: the staged path's ticket
+        assert rig.intake.calls == [] and rig.staged_calls == [["ACME-5"]]
+    else:
+        assert [repo_id for _, _, repo_id, *_ in rig.intake.calls] == [entrance] and rig.staged_calls == []

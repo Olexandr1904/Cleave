@@ -334,11 +334,13 @@ def _ticket_scan(
 
 def _analyze_callback(
     staged: Callable, intake, switches, *, projects: dict[str, LoadedProject], trackers: Mapping,
+    skill_repos: list[SkillRepo],
 ) -> Callable:
-    """The command handler's "analyze KEY": with the skill flow on (an intake), a ticket routed to a
-    repo on skill goes to its entrance and every other one to `staged`, the staged path's; without
-    it, `staged` alone. The pauses refuse a take as they refuse a staged one."""
-    if intake is None:
+    """The command handler's "analyze KEY": with a served repo on skill (the label scan's gate), a
+    ticket routed to a repo on skill goes to the intake's entrance and every other one to `staged`,
+    the staged path's; without one, `staged` alone, which looks each ticket up itself. The pauses
+    refuse a take as they refuse a staged one."""
+    if not any(repo.cfg.ticket_flow == "skill" for repo in skill_repos):
         return staged
     from orchestrator.skillflow.manual import ManualTake
 
@@ -1191,7 +1193,7 @@ def main(argv: list[str] | None = None) -> int:
                 get_trackers=lambda: dict(orchestrator._trackers),
                 analyze_callback=_analyze_callback(
                     orchestrator.analyze_ticket_ids, skill_intake, switches, projects=projects,
-                    trackers=trackers,
+                    trackers=trackers, skill_repos=skill_repos,
                 ),
                 recent_completions_fn=orchestrator.get_recent_completions,
                 # An empty allowlist locks the bot: no chat is admitted (docs/telegram.md, Allowlist).

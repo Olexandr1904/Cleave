@@ -89,10 +89,12 @@ def skill_settings_json(secret_paths: list[Path], *, interactive: bool) -> dict:
 async def run_turn(
     llm, *, checkout_dir: Path, session_dir: Path, prompt: str, session_id: str, resume: bool, model: str,
     cfg: SkillFlowConfig, secret_paths: list[Path], env: dict[str, str], turn: int, interactive: bool,
+    plugin_dir: Path | None = None,
 ) -> TurnOutcome:
     """Run one turn of the skill session and classify how it ended; never raises for a failed run. A failed
     --resume fails the turn: a cold start would drop the session's work so far. --strict-mcp-config without
-    --mcp-config: no MCP server configured on the host loads."""
+    --mcp-config: no MCP server configured on the host loads. `plugin_dir`: the run's own copy of Cleave's plugin,
+    loaded on every turn, a resumed one too, for a run of a Cleave skill."""
     session_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     settings = session_dir / "settings.json"
     settings.write_text(json.dumps(skill_settings_json(secret_paths, interactive=interactive), indent=2) + "\n",
@@ -111,7 +113,8 @@ async def run_turn(
             resume=resume,
             resume_fallback=False,
             raw_allowed_tools=list(SKILL_TOOLS),
-            extra_args=["--settings", str(settings), "--strict-mcp-config"],
+            extra_args=["--settings", str(settings), "--strict-mcp-config",
+                        *([] if plugin_dir is None else ["--plugin-dir", str(plugin_dir)])],
             progress_log_path=session_dir / "progress.log",
             raw_stream_path=session_dir / f"stream-{turn}.jsonl",
         )

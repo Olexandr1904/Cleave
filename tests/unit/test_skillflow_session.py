@@ -32,11 +32,12 @@ class FakeLLM:
         return item
 
 
-async def turn(llm, tmp_path, resume):
+async def turn(llm, tmp_path, resume, plugin_dir=None):
     return await run_turn(
         llm, checkout_dir=tmp_path / "checkout", session_dir=tmp_path / "session", prompt="the prompt",
         session_id="sid", resume=resume, model="claude-opus-5-5", cfg=SkillFlowConfig(effort="xhigh"),
         secret_paths=[], env={"HOME": "/h"}, turn=1, interactive=False,
+        **({} if plugin_dir is None else {"plugin_dir": plugin_dir}),
     )
 
 
@@ -133,6 +134,19 @@ async def test_resume_turn(tmp_path):
     llm = FakeLLM([Response("done")])
     await turn(llm, tmp_path, resume=True)
     assert llm.calls[0]["resume"] is True
+
+
+async def test_a_turn_loads_the_runs_plugin(tmp_path):
+    llm = FakeLLM([Response("ok")])
+    await turn(llm, tmp_path, resume=True, plugin_dir=tmp_path / "plugin")
+    args = llm.calls[-1]["extra_args"]
+    assert args[args.index("--plugin-dir") + 1] == str(tmp_path / "plugin") and "--strict-mcp-config" in args
+
+
+async def test_a_turn_without_a_plugin_passes_none(tmp_path):                # guard
+    llm = FakeLLM([Response("ok")])
+    await turn(llm, tmp_path, resume=False)
+    assert "--plugin-dir" not in llm.calls[-1]["extra_args"] and len(llm.calls[-1]["extra_args"]) == 3
 
 
 @pytest.mark.parametrize("error, kind", [

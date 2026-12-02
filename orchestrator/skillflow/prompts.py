@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from config.schemas import SkillFlowConfig
+from config.schemas import SkillFlowConfig, is_cleave_skill
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.gates import FAKE_TESTS
 from orchestrator.skillflow.models import SkillRun
@@ -41,7 +41,8 @@ class HostFacts:
 
 def first_prompt(run: SkillRun, cfg: SkillFlowConfig, facts: HostFacts) -> str:
     args = f"{run.ticket_id} unattended" if run.unattended else run.ticket_id
-    parts = [f"Run this repo's skill `{run.skill}` with the Skill tool. Arguments: `{args}`",
+    whose = "Cleave's" if is_cleave_skill(run.skill) else "this repo's"
+    parts = [f"Run {whose} skill `{run.skill}` with the Skill tool. Arguments: `{args}`",
              _host_notes(run, cfg, facts)]
     if not run.unattended:
         parts.append(f"{_INTERACTIVE}\n{_RELAY}\n{END_RULE}")

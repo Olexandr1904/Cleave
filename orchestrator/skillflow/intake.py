@@ -132,7 +132,7 @@ class SkillIntake:
                 if self._staged_dir is not None and any(self._staged_dir(project_id, other, ticket.id).exists()
                                                         for other in repo_ids):
                     # A row keeps the ticket out from now on: the directory may be cleaned up, the staged flow deleted.
-                    self._store.add_skip(scope, ticket.id, "worked by the staged flow", self._now().isoformat())
+                    self._skip(scope, ticket.id, "worked by the staged flow")
                     return Taken(None, "skipped: worked by the staged flow")
             with self._staging() as staging:
                 files = staging / "ticket"
@@ -164,6 +164,12 @@ class SkillIntake:
                 logger.warning("Failed to transition %s: %s", ticket.id, e)
             self._wake()
             return Taken(run)
+
+    def _skip(self, scope: str, ticket_id: str, reason: str) -> None:
+        """Record the scan's skip of a ticket that has none, and say so once: the log is where the operator reads
+        which tickets a scan left."""
+        self._store.add_skip(scope, ticket_id, reason, self._now().isoformat())
+        logger.info("Skill scan: %s skipped (%s): %s", ticket_id, scope, reason)
 
     @contextmanager
     def _staging(self) -> Iterator[Path]:

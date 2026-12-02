@@ -138,9 +138,6 @@ class SkillIntake:
                 runs = [run for run in runs if run.state not in ENDED_STATES]
             if runs:
                 return Taken(None, f"already has a run ({runs[-1].state})")
-            # No skip: once the workspace ends, the directory rule below records one.
-            if self._staged_active(ticket.id):
-                return Taken(None, "already active")
             if not explicit:
                 if any(self._store.has_skip(each, ticket.id) for each in scopes):
                     return Taken(None, "skipped: worked by the staged flow")
@@ -149,6 +146,10 @@ class SkillIntake:
                     # A row keeps the ticket out from now on: the directory may be cleaned up, the staged flow deleted.
                     self._skip(scope, ticket.id, "worked by the staged flow")
                     return Taken(None, "skipped: worked by the staged flow")
+            # After the scan's skip rules: a workspace still working may be deleted before it ends, so its directory
+            # gets the ticket a skip now. One whose directory is under no repo of the project gets none.
+            if self._staged_active(ticket.id):
+                return Taken(None, "already active")
             with self._staging() as staging:
                 files = staging / "ticket"
                 files.mkdir()

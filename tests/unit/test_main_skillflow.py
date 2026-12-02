@@ -748,6 +748,7 @@ def test_an_explicit_take_waits_for_a_staged_workspace_still_working(tmp_path, m
     orch, intake = built["orchestrator"], built["intake"]
     orch._active_workspaces.append(SimpleNamespace(state=SimpleNamespace(
         ticket_id="ACME-1", company_id="acme", repo_id="app", current_state=state)))
+    (tmp_path / "ws" / "acme" / "app" / "tickets" / "ACME-1").mkdir(parents=True)   # an explicit take ignores it
     tracker = FakeTracker()
     tracker.tickets["ACME-1"] = _ticket("ACME-1", "app")
 

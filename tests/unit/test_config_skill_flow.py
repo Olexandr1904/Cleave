@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 import pytest
 import yaml
 
@@ -20,11 +22,18 @@ def load_repo(tmp_path, overrides, global_yaml="os: mac\n", project_yaml="projec
     """The repo loaded through the whole hierarchy: a minimal repo YAML with `overrides` as its top-level keys."""
     (tmp_path / "global.yaml").write_text(global_yaml)
     pdir = tmp_path / "projects" / "p1"
-    (pdir / "repos").mkdir(parents=True)
+    (pdir / "repos").mkdir(parents=True, exist_ok=True)
     (pdir / "project.yaml").write_text(project_yaml)
     (pdir / "repos" / "r1.yaml").write_text(yaml.safe_dump({**REPO, **overrides}))
     _, projects = load_config(str(tmp_path))
     return projects["p1"].repos["r1"]
+
+def environment(tmp_path, name="r1.environment.md"):
+    """An environment file beside the repo's YAML; its name as `environment_file` writes it."""
+    repos = tmp_path / "projects" / "p1" / "repos"
+    repos.mkdir(parents=True, exist_ok=True)
+    (repos / name).write_text("# Environment\n")
+    return name
 
 
 def test_default_is_staged_and_unvalidated(tmp_path):
@@ -160,3 +169,62 @@ def test_build_env_refuses_a_variable_the_global_config_reads(tmp_path, monkeypa
         load_repo(tmp_path, {"ticket_flow": "both", "skill_flow": {**VALID, "build_env": ["TELEGRAM_BOT_TOKEN"]}},
                   global_yaml=global_yaml)
     assert e.value.field == "skill_flow.build_env"
+
+CLEAVE = {**VALID, "bug_skill": "cleave:fix-this", "task_skill": "cleave:implement-this",
+          "environment_file": "r1.environment.md"}
+
+def test_cleaves_skills_load_with_their_environment_file(tmp_path):
+    environment(tmp_path)
+    flow = load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": CLEAVE}).skill_flow
+    assert flow.environment_file == "r1.environment.md"
+    assert flow.environment_path == str(tmp_path / "projects" / "p1" / "repos" / "r1.environment.md")
+
+def test_one_cleave_skill_and_one_of_the_repos_load(tmp_path):
+    environment(tmp_path)
+    flow = load_repo(tmp_path, {"ticket_flow": "both", "skill_flow": {**CLEAVE, "task_skill": "implement-this"}}).skill_flow
+    assert (flow.bug_skill, flow.task_skill) == ("cleave:fix-this", "implement-this")
+
+def test_the_environment_file_may_stay_while_no_skill_is_cleaves(tmp_path):
+    environment(tmp_path)
+    flow = load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": {**VALID, "environment_file": "r1.environment.md"}}).skill_flow
+    assert flow.environment_path.endswith("r1.environment.md")
+
+def test_a_repos_own_skills_need_no_environment_file(tmp_path):                  # guard
+    flow = load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": VALID}).skill_flow
+    assert (flow.environment_file, flow.environment_path) == ("", "")
+
+def test_the_yaml_cannot_set_the_resolved_path(tmp_path):                        # guard: an unknown field, as today
+    with pytest.raises(ConfigError) as e:
+        load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": {**VALID, "environment_path": "/x"}})
+    assert e.value.field == "skill_flow"
+
+def test_an_environment_file_that_is_set_must_exist_whoever_the_skills_are(tmp_path):
+    with pytest.raises(ConfigError, match=re.escape("names no file: missing.md")) as e:
+        load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": {**VALID, "environment_file": "missing.md"}})
+    assert e.value.field == "skill_flow.environment_file"
+
+@pytest.mark.parametrize("name", ["Cleave:fix-this", "acme:fix-this"])
+def test_a_name_that_only_looks_like_cleaves_is_the_repos_own(tmp_path, name):   # guard
+    assert load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": {**VALID, "bug_skill": name}}).skill_flow.bug_skill == name
+
+@pytest.mark.parametrize("change, field, message", [
+    ({"bug_skill": "cleave:review"}, "skill_flow.bug_skill", "Cleave has no skill 'cleave:review'"),
+    ({"task_skill": "cleave:"}, "skill_flow.task_skill", "Cleave has no skill 'cleave:'"),
+    ({"environment_file": ""}, "skill_flow.environment_file", "is needed when a skill is Cleave's"),
+    ({"environment_file": "missing.md"}, "skill_flow.environment_file", "names no file: missing.md"),
+    ({"environment_file": "../r1.environment.md"}, "skill_flow.environment_file", "without '..'"),
+    ({"environment_file": "/etc/hosts"}, "skill_flow.environment_file", "without '..'"),
+    ({"environment_file": ["r1.environment.md"]}, "skill_flow.environment_file", "without '..'"),
+    ({"environment_file": "adir"}, "skill_flow.environment_file", "names no file: adir"),
+    ({"notes_dir": "notes/{key}"}, "skill_flow.notes_dir", "must be 'ai_instructions/{key}' when a skill is Cleave's"),
+])
+def test_a_cleave_skill_config_is_refused(tmp_path, change, field, message):
+    environment(tmp_path)
+    (tmp_path / "projects" / "p1" / "repos" / "adir").mkdir()
+    with pytest.raises(ConfigError, match=re.escape(message)) as e:
+        load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": {**CLEAVE, **change}})
+    assert e.value.field == field
+
+def test_a_staged_repo_is_not_checked(tmp_path):
+    repo = load_repo(tmp_path, {"skill_flow": {**CLEAVE, "environment_file": "missing.md"}})   # flow is staged
+    assert repo.skill_flow.environment_path == ""

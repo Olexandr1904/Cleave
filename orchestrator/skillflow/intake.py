@@ -28,8 +28,9 @@ from workspace.workspace import Stage
 logger = logging.getLogger(__name__)
 
 # A comment in comments.md as write_ticket_files writes it (orchestrator/ticket_sync.py): the marker of its id, then
-# "## <author> (<date>)", a blank line and its body; the group is the body's first line.
-_COMMENT = re.compile(r"^(?:<!-- comment:\S+ -->\n)?## .* \([^()\n]*\)\n\n(.*)", re.MULTILINE)
+# "## <author> (<date>)", a blank line and its body; the group is the body's first line. A comment without an id has
+# no marker and is not looked at.
+_COMMENT = re.compile(r"^<!-- comment:\S+ -->\n## .* \([^()\n]*\)\n\n(.*)", re.MULTILINE)
 
 
 def choose_skill(cfg: SkillFlowConfig, issue_type: str) -> str:

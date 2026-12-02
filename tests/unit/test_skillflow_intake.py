@@ -508,6 +508,8 @@ async def test_a_ticket_with_cleaves_pr_comment_is_skipped_by_the_scan(standalon
     f"The bot wrote PR opened: {PR_7} but nothing came of it",
     f"Two things.\n\nPR opened: {PR_7} was closed by hand.",
     f"## Notes\n\nPR opened: {PR_7}",
+    f"## Release notes (draft)\n\nPR opened: {PR_7}",
+    f"Two things.\n\n## Release notes (draft)\n\nPR opened: {PR_7}",
 ])
 async def test_a_human_comment_that_quotes_it_is_not_cleaves(standalone_rig, body):
     rig = standalone_rig

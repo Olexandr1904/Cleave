@@ -219,18 +219,21 @@ def _skill_repos(
     masks only its own token. A repo without a forge token, a chat (_skill_chat_id) or an id of its
     own is skipped with a warning, and a line (_skill_off). A dry run gets none, and nor does a
     daemon without Telegram: a run nobody could be told about is never made; a line says the skill
-    flow is off when a repo asked for it.
+    flow is off when a repo asked for it, and that no flow works the tickets of a repo on skill.
     """
     wanted = [(project_id, repo_id, repo_cfg) for project_id, project in projects.items()
               for repo_id, repo_cfg in project.repos.items()
               if repo_cfg.ticket_flow in ("both", "skill")]
     if not wanted:
         return []
+    # The staged poll leaves a repo on skill alone: with the skill flow off, no flow works its tickets.
+    unworked = ("; tickets of repos on skill are not worked"
+                if any(repo_cfg.ticket_flow == "skill" for _, _, repo_cfg in wanted) else "")
     if dry_run:
-        print("  Skill flow: off (dry-run)")
+        print(f"  Skill flow: off (dry-run){unworked}")
         return []
     if not telegram:
-        print("  Skill flow: off (no Telegram)")
+        print(f"  Skill flow: off (no Telegram){unworked}")
         return []
 
     from config.skill_forge import clone_target

@@ -320,13 +320,19 @@ class SkillRunner(PublishSteps):
         if (plugin := plugin_dir(self._runs_dir, run)) is not None:
             if not flow.environment_path:
                 raise Stop(f"no environment_file in the repo's config for the skill {run.skill}")
-            if not Path(flow.environment_path).is_file():
+            try:
+                found = Path(flow.environment_path).is_file()
+            except OSError as e:
+                # is_file raises, rather than answering False, when a directory on the path cannot be searched.
+                raise Stop(f"environment file not read: {flow.environment_file} ({type(e).__name__})") from None
+            if not found:
                 raise Stop(f"environment file not found: {flow.environment_file}")
             try:
                 assemble(Path(flow.environment_path), plugin, source=self._plugin_source)
             except OSError as e:
-                # The repo's file was there: the plugin's own files or the run's directory failed, and a reason
-                # naming the file would send the operator to the wrong one. The class only: its text holds paths.
+                # The repo's file is there, but the copy failed: the plugin's own files, the run's directory, or the
+                # file itself when it cannot be read. Which one is not told apart, so the reason names no file; the
+                # class only, as its text holds paths.
                 raise Stop(f"Cleave's skills not copied for the run: {type(e).__name__}") from None
         # Cleave's own staged branch and its PR are not someone else's work on the ticket.
         staged = run.facts.get("staged_branch", "")

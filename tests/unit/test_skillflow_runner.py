@@ -817,6 +817,22 @@ async def test_a_cleave_skill_run_without_its_environment_file_stops_before_any_
     assert not (rig.runs_dir / run.id / "plugin").exists()
 
 
+async def test_an_environment_file_that_cannot_be_checked_stops_the_run(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, cleave=True)
+    is_file = Path.is_file
+
+    def refused(path):
+        # As under a directory that cannot be searched; a file standing for a directory only reads as missing on macOS.
+        if path == rig.environment:
+            raise PermissionError(13, "Permission denied", str(path))
+        return is_file(path)
+
+    monkeypatch.setattr(Path, "is_file", refused)
+    run = await rig.go()
+    assert (run.state, run.reason) == ("stopped", "environment file not read: app.environment.md (PermissionError)")
+    assert run.session_id == "" and rig.llm.calls == [] and not (rig.runs_dir / run.id / "plugin").exists()
+
+
 async def test_approve_after_the_file_is_back_prepares_again(tmp_path):
     rig = Rig(tmp_path, cleave=True, texts=[RESULT])
     rig.environment.unlink()

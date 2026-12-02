@@ -36,6 +36,7 @@ from orchestrator.skillflow.chat import SkillChat
 from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.intake import SkillIntake
 from orchestrator.skillflow.keeper import ComparisonKeeper
+from orchestrator.skillflow.manual import ManualTake
 from orchestrator.skillflow.replies import SkillOff, SkillReplies
 from orchestrator.skillflow.sides import Workspaces
 from orchestrator.skillflow.store import SkillStore
@@ -662,6 +663,20 @@ def test_analyze_reaches_the_entrance_for_a_skill_repo(tmp_path, monkeypatch, st
 def test_analyze_is_the_staged_paths_without_the_skill_flow(tmp_path, monkeypatch, flow, dry_run):
     _, built, _ = _run_main(tmp_path, monkeypatch, flow=flow, dry_run=dry_run)
     assert built["handler"]._analyze_callback == built["orchestrator"].analyze_ticket_ids
+
+
+@pytest.mark.parametrize("kwargs, manual", [
+    ({"flow": "both"}, False),                                               # the skill flow on, no repo on skill
+    ({"flow": "both", "tokenless_web": True, "web_flow": "skill"}, False),   # a repo on skill it cannot serve
+    ({"flow": "skill"}, True),
+])
+def test_analyze_goes_through_the_skill_flow_only_with_a_served_repo_on_skill(tmp_path, monkeypatch, kwargs, manual):
+    """Elsewhere every key is the staged path's, which looks it up itself: a second lookup would only double the tracker
+    calls."""
+    _, built, _ = _run_main(tmp_path, monkeypatch, **kwargs)
+    callback = built["handler"]._analyze_callback
+    assert "intake" in built and isinstance(callback, ManualTake) == manual
+    assert manual or callback == built["orchestrator"].analyze_ticket_ids
 
 
 def test_analyze_asks_the_tracker_of_a_project_added_by_hot_reload(tmp_path, monkeypatch):

@@ -91,12 +91,13 @@ def no_change_message(run: SkillRun, text: str, notes: Path, missing_worktree: P
                                                  " comes once the staged side is at rest."))
 
 
-def pr_message(run: SkillRun, gates: list[GateResult], *, tracker: list[str] | None = None,
+def pr_message(run: SkillRun, gates: list[GateResult], *, tracker: list[str] | None = None, cut: bool = False,
                reviewed: bool = False) -> str:
     """The run is final. A compared run's next thing to act on is the comparison message, once both sides are at
-    rest; `tracker` and `reviewed` are a standalone run's only. `tracker`: None with no tracker, [] when both writes
-    were made, else one line per write that was not, which is never tried again and so the operator's to make.
-    `reviewed`: reviewer mode is on for the repo."""
+    rest; `tracker`, `cut` and `reviewed` are a standalone run's only. `tracker`: None with no tracker, [] when both
+    writes were made, else one line per write that was not, which is never tried again and so the operator's to make.
+    `cut`: a restart cut the writes (`tracker` says so), so any of them may have landed. `reviewed`: reviewer mode is
+    on for the repo."""
     results = ", ".join(f"{g.name} {'ok' if g.passed else f'exit {g.exit_code}'}" for g in gates)
     gates_line = tr("Gates: {results}", results=results or tr("none configured"))
     if run.standalone:
@@ -109,7 +110,10 @@ def pr_message(run: SkillRun, gates: list[GateResult], *, tracker: list[str] | N
                       else tr('Tracker: the "PR opened" comment and the move to review are made.')]
         after = (tr("Next: reviewer mode takes the PR from here; its turns come to the reviewer chat.") if reviewed
                  else tr("Cleave answers no review comments on this PR."))
-        last = tr("Make the failed tracker writes by hand: Cleave does not try them again.") if tracker else ""
+        if cut:     # making them all again would duplicate the ones that landed
+            last = tr("Check the ticket and make only the write that is missing: Cleave does not try them again.")
+        else:
+            last = tr("Make the failed tracker writes by hand: Cleave does not try them again.") if tracker else ""
         lines = [first, run.status_line, gates_line, *writes, after, last]
         return "\n".join(line for line in lines if line)
     lines = [tr("{header} — draft PR opened, nothing to do now: {url}", header=header(run), url=run.pr_url),

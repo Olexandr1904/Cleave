@@ -42,6 +42,8 @@ TEXTS: dict[str, str] = {
     "{header} — PR opened, tracker writes left to you: {url}":
         "{header} — PR відкрито, записи в трекер — за вами: {url}",
     "the writes were cut by a restart; check the ticket": "записи перервав перезапуск; перевірте тікет",
+    "Check the ticket and make only the write that is missing: Cleave does not try them again.":
+        "Перевірте тікет і зробіть лише той запис, якого бракує: Cleave їх не повторює.",
     "Gates: {results}": "Перевірки: {results}",
     "none configured": "не налаштовано",
     "Next: the comparison message, once the staged side is at rest; its buttons pick the PR that goes to review.":

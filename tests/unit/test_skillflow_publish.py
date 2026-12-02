@@ -863,6 +863,27 @@ async def test_tracker_writes_tried_before_a_restart_are_not_made_again(tmp_path
     text = rig.notifier.sent[-1].text
     assert "PR opened, tracker writes left to you: " + PR_URL in text
     assert "Tracker: the writes were cut by a restart; check the ticket" in text
+    assert text.endswith("\nCheck the ticket and make only the write that is missing: Cleave does not try them again.")
+    assert "Make the failed tracker writes by hand" not in text
+
+async def test_a_project_with_no_tracker_says_so_after_a_cut_too(tmp_path):
+    rig = ready(tmp_path, standalone=True)
+
+    async def cut(ticket_id, status):                     # the daemon stops while the tracker writes
+        raise asyncio.CancelledError()
+
+    rig.tracker.transition_ticket = cut
+    run = rig.runner.next_run()
+    with pytest.raises(asyncio.CancelledError):
+        await rig.runner.run_job(run)
+    rig.tracker = None                                    # the project's tracker is gone after the restart
+    await rig.runner.start()
+    rig.store.claim(run.id, ("interrupted",), NOW, "queued")                # Approve
+    run = await rig.go()
+    text = rig.notifier.sent[-1].text
+    assert (run.state, run.released) == ("pr_open", True)
+    assert "PR opened, nothing to do now: " + PR_URL in text and "Tracker: none configured." in text
+    assert "cut by a restart" not in text and "Check the ticket" not in text
 
 async def test_a_failed_tracker_write_does_not_stop_the_run(tmp_path):
     rig = ready(tmp_path, standalone=True)
@@ -871,6 +892,7 @@ async def test_a_failed_tracker_write_does_not_stop_the_run(tmp_path):
     assert (run.state, run.released, tracker_writes(rig)) == ("pr_open", True, ([], WRITES[1]))
     text = rig.notifier.sent[-1].text
     assert "PR opened, tracker writes left to you" in text and "Tracker: move to In Review failed: RuntimeError" in text
+    assert text.endswith("\nMake the failed tracker writes by hand: Cleave does not try them again.")
 
 async def test_a_project_with_no_tracker_publishes_all_the_same(tmp_path):
     rig = ready(tmp_path, standalone=True)

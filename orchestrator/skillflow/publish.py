@@ -141,22 +141,24 @@ class PublishSteps:
         if not run.standalone:
             await self._park(run, "pr_open", "", lambda r: pr_message(r, gates))
             return
-        tracker = await self._tracker_writes(repo, run)
+        tracker, cut = await self._tracker_writes(repo, run)
         # No comparison keeps the worktree: the sweep removes it.
         run.released = True
-        await self._park(run, "pr_open", "", lambda r: pr_message(r, gates, tracker=tracker, reviewed=repo.reviewed))
+        await self._park(run, "pr_open", "", lambda r: pr_message(r, gates, tracker=tracker, cut=cut,
+                                                                  reviewed=repo.reviewed))
 
-    async def _tracker_writes(self, repo: SkillRepo, run: SkillRun) -> list[str] | None:
-        """A standalone run's tracker writes for its PR, made once: pr_message's `tracker` lines. They are marked
-        tried, and saved, before they start: a push step that finds them tried (Approve after a restart cut the step
-        once they had started) makes none, since whether they landed is not known."""
+    async def _tracker_writes(self, repo: SkillRepo, run: SkillRun) -> tuple[list[str] | None, bool]:
+        """A standalone run's tracker writes for its PR, made once: pr_message's `tracker` lines and `cut`. They are
+        marked tried, and saved, before they start: a push step that finds them tried (Approve after a restart cut the
+        step once they had started) makes none, since whether they landed is not known. A project with no tracker
+        has none to make, whatever was tried."""
+        if (tracker := self._tracker_for(repo.project_id)) is None:
+            return None, False
         if run.tracker_tried:
-            return [tr("the writes were cut by a restart; check the ticket")]
+            return [tr("the writes were cut by a restart; check the ticket")], True
         run.tracker_tried = True
         self._save(run)
-        if (tracker := self._tracker_for(repo.project_id)) is None:
-            return None
-        return await tracker_writes_for_pr(tracker, repo.cfg, run.ticket_id, run.pr_url)
+        return await tracker_writes_for_pr(tracker, repo.cfg, run.ticket_id, run.pr_url), False
 
     async def _open_pr(self, repo: SkillRepo, run: SkillRun) -> tuple[int, str]:
         title = pr_title(run.ticket_id, run.summary, "" if run.standalone else SKILL_MARK)

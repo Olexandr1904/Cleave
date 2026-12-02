@@ -9,15 +9,19 @@ from config.schemas import GitConfig, VCSConfig
 
 def clone_target(vcs: VCSConfig, git: GitConfig) -> tuple[str, str]:
     """(https clone URL, git auth user) of the repo's forge; ValueError when none can be had. No message quotes
-    git.clone_url: it can hold a password."""
+    git.clone_url or vcs.gitlab.url: either can hold a password."""
     if vcs.provider == "github":
         return f"https://github.com/{vcs.github.owner}/{vcs.github.repo}.git", "x-access-token"
     if vcs.provider != "gitlab":
         raise ValueError(f"the skill flow has no clone URL for a {vcs.provider!r} repo")
-    url = vcs.gitlab.url.rstrip("/")
+    url = (vcs.gitlab.url or "https://gitlab.com").rstrip("/")   # as GitLabAdapter reads it
     forge = urlsplit(url)
     if forge.scheme != "https":
         raise ValueError("vcs.gitlab.url must be an https URL")
+    if forge.username is not None or forge.password is not None:
+        raise ValueError("vcs.gitlab.url must hold no user or password: the token is sent apart from it")
+    if vcs.gitlab.project_id in (None, ""):
+        raise ValueError("vcs.gitlab.project_id is empty: the skill flow needs the repo's project path or id")
     project = str(vcs.gitlab.project_id)   # a YAML number reads as an int
     if not project.isdigit():
         return f"{url}/{project.strip('/').removesuffix('.git')}.git", "oauth2"

@@ -89,6 +89,16 @@ def test_a_gitlab_repo_with_no_clone_target_stops_the_load(tmp_path):
         load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": VALID, "vcs": NO_CLONE_TARGET})
     assert e.value.field == "git.clone_url"
 
+def test_a_gitlab_url_left_empty_in_the_yaml_loads_as_gitlab_com(tmp_path):
+    vcs = {"provider": "gitlab", "gitlab": {"project_id": "acme/app", "url": None}}
+    assert load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": VALID, "vcs": vcs}).ticket_flow == "skill"
+
+def test_a_gitlab_url_with_a_password_stops_the_load_without_quoting_it(tmp_path):
+    vcs = {"provider": "gitlab", "gitlab": {"project_id": "acme/app", "url": "https://octo:secret@gitlab.com"}}
+    with pytest.raises(ConfigError, match="no user or password") as e:
+        load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": VALID, "vcs": vcs})
+    assert "secret" not in str(e.value)
+
 def test_a_repo_on_staged_needs_no_clone_target(tmp_path):
     assert load_repo(tmp_path, {"vcs": NO_CLONE_TARGET}).ticket_flow == "staged"
 

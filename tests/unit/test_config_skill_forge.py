@@ -35,8 +35,28 @@ def test_a_numeric_project_with_no_usable_clone_url_is_refused(clone_url, why):
     assert "secret" not in str(e.value)   # the message reaches the startup error
 
 def test_a_gitlab_that_is_not_https_is_refused():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="vcs.gitlab.url must be an https URL"):
         clone_target(gitlab(url="http://gitlab.com"), GitConfig())
+
+@pytest.mark.parametrize("url", ["https://octo:secret@gitlab.com", "https://octo@gitlab.com",
+                                 "https://:secret@gitlab.com"])
+@pytest.mark.parametrize("project", ["acme/app", "123"])
+def test_a_gitlab_url_with_a_user_or_password_is_refused(url, project):
+    git = GitConfig(clone_url="https://gitlab.com/acme/app.git")
+    with pytest.raises(ValueError, match="vcs.gitlab.url must hold no user or password") as e:
+        clone_target(gitlab(url=url, project_id=project), git)
+    assert "secret" not in str(e.value) and "octo" not in str(e.value)   # the message reaches the startup error
+
+@pytest.mark.parametrize("url", [None, ""])
+def test_a_gitlab_url_left_out_is_gitlab_com_as_for_the_adapter(url):
+    assert clone_target(gitlab(url=url), GitConfig()) == ("https://gitlab.com/acme/app.git", "oauth2")
+    git = GitConfig(clone_url="https://gitlab.com/acme/app.git")   # a numeric id: the host is gitlab.com's
+    assert clone_target(gitlab(url=url, project_id="123"), git) == (git.clone_url, "oauth2")
+
+@pytest.mark.parametrize("project", [None, ""])
+def test_a_gitlab_project_left_out_is_refused(project):
+    with pytest.raises(ValueError, match="vcs.gitlab.project_id is empty"):
+        clone_target(gitlab(project_id=project), GitConfig(clone_url="https://gitlab.com/acme/app.git"))
 
 def test_github_is_as_before():
     vcs = VCSConfig(provider="github", github=GitHubConfig(owner="acme", repo="app"))
@@ -45,5 +65,5 @@ def test_github_is_as_before():
     assert clone_target(vcs, git) == (github_clone_url("acme", "app"), "x-access-token")
 
 def test_another_forge_is_refused():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="no clone URL for a 'bitbucket' repo"):
         clone_target(VCSConfig(provider="bitbucket"), GitConfig())

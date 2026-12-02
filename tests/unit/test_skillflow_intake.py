@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import logging
 import shutil
 import sqlite3
 from types import SimpleNamespace
@@ -352,6 +353,15 @@ async def test_a_ticket_the_staged_flow_worked_gets_a_skip_and_no_run(standalone
     shutil.rmtree(rig.staged_dir("acme", "app", "ACME-1"))
     assert (await rig.take(explicit=False)) == Taken(None, "skipped: worked by the staged flow")  # the skip holds
     assert (await rig.take(explicit=True)).run is not None              # an explicit take ignores it
+
+async def test_a_skip_is_logged_when_it_is_recorded_only(standalone_rig, caplog):
+    rig = standalone_rig
+    rig.staged_dir("acme", "app", "ACME-1").mkdir(parents=True)
+    with caplog.at_level(logging.INFO, logger="orchestrator.skillflow.intake"):
+        await rig.take(explicit=False)
+        await rig.take(explicit=False)                                  # the skip exists: nothing more
+    assert [r.getMessage() for r in caplog.records if r.name == "orchestrator.skillflow.intake"] == [
+        "Skill scan: ACME-1 skipped (acme/app): worked by the staged flow"]
 
 async def test_a_host_without_the_staged_flow_looks_for_no_directory(standalone_rig):
     rig = standalone_rig

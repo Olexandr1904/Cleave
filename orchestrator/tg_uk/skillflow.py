@@ -62,6 +62,9 @@ TEXTS: dict[str, str] = {
         "Запуск завершено. Далі — повідомлення-порівняння, коли бік «staged» зупиниться.",
     'The run has ended. Send "analyze {ticket}" to run the ticket again.':
         'Запуск завершено. Надішліть "analyze {ticket}", щоб запустити тікет знову.',
+    'The run has ended; its PR stands: {url}. Send "analyze {ticket}" to run the ticket again: that opens another PR.':
+        'Запуск завершено; його PR лишається відкритим: {url}. Надішліть "analyze {ticket}", щоб запустити тікет'
+        " знову: це відкриє ще один PR.",
     "{header} — worktree left at {path} (nothing urgent): {why}":
         "{header} — worktree залишено в {path} (не терміново): {why}",
     "Cleave does not try again: remove it by hand once you no longer need its changes.":

@@ -10,7 +10,7 @@ from orchestrator.skillflow.messages import (
 )
 from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.status import read_turn_end
-from orchestrator.tg_i18n import fill, marked_texts, telegram_language
+from orchestrator.tg_i18n import fill, marked_texts, telegram_language, tr
 from orchestrator.tg_uk import TEXTS
 
 NOW = "2026-11-16T10:00:00+00:00"
@@ -239,6 +239,7 @@ GATES = [GateResult("test", "t", 0, True, ""), GateResult("lint", "l", 1, False,
 PROBLEMS = ["move to In Review failed: HTTPError", '"PR opened" comment failed: TimeoutError']
 FIRST = "ACME-1 · skill run (fix-this) —"
 PR = "https://github.com/acme/app/pull/5"
+CUT_WRITES = "the writes were cut by a restart; check the ticket"
 
 
 def test_a_compared_runs_messages_are_todays():
@@ -261,6 +262,7 @@ def test_a_compared_runs_messages_are_todays():
     assert pr_message(RUN, GATES) == today
     assert pr_message(RUN, GATES, tracker=PROBLEMS, reviewed=True) == today
     assert pr_message(RUN, GATES, tracker=None) == today
+    assert pr_message(RUN, GATES, tracker=[CUT_WRITES], cut=True) == today
 
 
 def test_a_standalone_result_note_says_the_pr_message_comes_next():
@@ -313,11 +315,22 @@ def test_a_standalone_pr_message(run, gates, tracker, reviewed, expected):
     assert pr_message(run, gates, tracker=tracker, reviewed=reviewed) == expected
 
 
+def test_a_standalone_pr_message_after_writes_a_restart_cut():
+    """The writes may have landed: the closing asks for the missing one only, not for the writes again."""
+    assert pr_message(STANDALONE, GATES, tracker=[CUT_WRITES], cut=True) == (
+        f"{FIRST} PR opened, tracker writes left to you: {PR}\nACME-1 | fixed | needs user: no\n"
+        "Gates: test ok, lint exit 1\n"
+        "Tracker: the writes were cut by a restart; check the ticket\n"
+        "Cleave answers no review comments on this PR.\n"
+        "Check the ticket and make only the write that is missing: Cleave does not try them again.")
+
+
 def test_in_ukrainian_a_standalone_runs_lines_are_translated(catalogue_uk):
     def built():
         return [result_note(STANDALONE, "t", NOTES), no_change_message(STANDALONE, "t", NOTES),
                 failed_line(STANDALONE), pr_message(STANDALONE, GATES, tracker=PROBLEMS),
-                pr_message(STANDALONE, GATES, tracker=[], reviewed=True), pr_message(STANDALONE, GATES)]
+                pr_message(STANDALONE, GATES, tracker=[], reviewed=True), pr_message(STANDALONE, GATES),
+                pr_message(STANDALONE, GATES, tracker=[tr(CUT_WRITES)], cut=True)]
     english = built()
     with telegram_language("uk"):
         ukrainian = built()

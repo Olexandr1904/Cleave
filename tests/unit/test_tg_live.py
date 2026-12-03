@@ -320,13 +320,15 @@ async def test_an_adoption_puts_the_older_log_first(tmp_path):
     assert [e.label.text for e in row.log] == ["one", "two"]
     assert row.seq == max(e.id for e in row.log)
 
-async def test_the_old_message_stays_when_the_new_one_cannot_show_the_log(tmp_path):
+async def test_the_old_message_goes_even_when_the_new_one_cannot_show_the_log(tmp_path):
     live, tg, _ = live_rig(tmp_path)
     await live.adopt("7", SUBJECT, [100], ["card"], None, owner="job:j1")
     await live.note("7", SUBJECT, "Approved")
     tg.fail_edit = {200}
     assert await live.adopt("7", SUBJECT, [200], ["next"], None, owner="job:j2")
-    assert tg.deleted == [] and live.row("7", SUBJECT).message_ids == [200]
+    assert tg.deleted == [100]
+    row = live.row("7", SUBJECT)                     # the log shows with the next edit that works
+    assert row.message_ids == [200] and [e.label.text for e in row.log] == ["Approved"]
 
 async def test_row_is_none_when_the_store_fails(tmp_path, caplog):
     live, tg, _ = live_rig(tmp_path)

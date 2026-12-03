@@ -4,7 +4,8 @@ A reply the grammar knows word for word is checked and runs at once. Any other r
 to the LLM fallback: its command is checked like the grammar's, echoed with Yes / No buttons, and runs only after
 Yes, within CONFIRM_TTL; an address or a findings message takes exact replies only, and so does "fix". Every command
 is checked and run by ReviewerActions, the layer the dashboard calls too, against the job as the store has it at that
-moment. Every answer is a reply to the anchored message, anchored as it is.
+moment. Every answer is a reply to the anchored message, anchored as it is, unless the job's message
+is the live one: a post or a push is then a line of its log, and so is an answer that fits one.
 """
 from __future__ import annotations
 
@@ -17,7 +18,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from integrations.base.notifier import Button
-from orchestrator.reviewer.actions import _GONE, _MAX_PARTS, _PR_ACTIONS, LONG_ACTIONS, ReviewerActions
+from orchestrator.reviewer.actions import (
+    _GONE,
+    _MAX_PARTS,
+    _PR_ACTIONS,
+    LONG_ACTIONS,
+    ReviewerActions,
+    Told,
+)
 from orchestrator.reviewer.actions import CONFIRM_TTL  # noqa: F401 (re-exported: the answer window of an echo)
 from orchestrator.reviewer.chat import ReviewerChat, nothing_to_press
 from orchestrator.reviewer.grammar import ReplyCommand, describe, parse_reply
@@ -30,6 +38,7 @@ from orchestrator.reviewer.service import RepoContext, ReviewerService, _where, 
 from orchestrator.reviewer.small_jobs import SmallJobRunner
 from orchestrator.reviewer.store import ReviewerStore
 from orchestrator.tg_i18n import ENGLISH, N_, UKRAINIAN, current_language, telegram_language, tr
+from orchestrator.tg_live import Press, linked
 
 logger = logging.getLogger(__name__)
 
@@ -61,9 +70,11 @@ OUTCOME = {
     "unverified": N_("not verified"),
     "nothing": N_("nothing to do"),
     "queued": N_("queued"),
+    "refused": N_("refused"),
 }
 # The outcomes whose announcement links what landed, and the states of the Post it links (the same two words).
 _LINKED = ("posted", "partial")
+_NOTE_MAX = 200  # characters of an answer a job's live message takes as a line of its log
 
 
 @dataclass(frozen=True)
@@ -228,8 +239,8 @@ class ReviewerReplies:
             return
         for post in posts:
             with telegram_language(self._anchor_language("", post.scope)):
-                await self._answer(_To(None, post.job_id),
-                                   interrupted_line(post.scope, post.number, post.kind, post.numbers))
+                line = interrupted_line(post.scope, post.number, post.kind, post.numbers)
+                await self._answer(_To(None, post.job_id), line, card=False)
 
     async def wait_idle(self) -> None:
         """Until every tracked task has ended, those they started included."""
@@ -281,9 +292,17 @@ class ReviewerReplies:
 
     async def _claimed(self, conf: Confirmation | None, claimed: ReplyCommand | str, to: _To) -> None:
         """A Yes or No, claimed by the layer (ReviewerActions.claim): its answer, or the checked command it returned,
-        run against the confirmation's job. The answers are anchored to that job."""
+        run against the confirmation's job. The answers are anchored to that job. When the job's
+        message is the live one, the echo is deleted and the answers go to that message."""
         if conf is not None:
             to = _To(to.reply_to, conf.job_id)
+            job = self._store.job(conf.job_id)
+            if self._chat is not None and job is not None and await self._chat.is_live(job):
+                try:
+                    await self._chat.notifier.delete_message(conf.chat_id, to.reply_to)
+                except Exception as e:
+                    logger.warning("Reviewer echo not deleted: %s", type(e).__name__)
+                to = _To(self._store.run(job.id).message_ids[-1], job.id)
         if isinstance(claimed, str):
             await self._answer(to, claimed)
         else:
@@ -301,39 +320,81 @@ class ReviewerReplies:
         await self._start(job, checked, to)
 
     async def _start(self, job: Job, cmd: ReplyCommand, to: _To) -> None:
-        """Run a checked command. A post or a push answers its progress line first; it and a text (whose translation
-        may take a model turn) run in a tracked task."""
-        say = functools.partial(self._answer, to)
+        """Run a checked command. A post or a push is a press on the job's message when that is the
+        live one (its log entry takes the results), else it answers its progress line first; it and
+        a text (whose translation may take a model turn) run in a tracked task."""
+        press = None
+        if cmd.action in _POSTING and self._chat is not None:
+            press = await self._chat.press(job, describe(cmd, job.head_sha))
         if cmd.action in LONG_ACTIONS:
-            if cmd.action != "text":
+            if cmd.action != "text" and press is None:
                 await self._answer(to, self.actions.progress_line(job, cmd))
-            self._track(to, self._run_and_refresh(job, cmd, say))
+            started = self._track(to, self._run_and_refresh(job, cmd, to, press))
+            if not started and press is not None:  # shutting down: the command never runs
+                await press.end()
         else:
-            await self._run_and_refresh(job, cmd, say)
+            await self._run_and_refresh(job, cmd, to)
 
-    async def _run_and_refresh(self, job: Job, cmd: ReplyCommand, say: Callable[[str], Awaitable[None]]) -> None:
-        """`actions.run`, then, after a post or a push that was not refused, the fix message's buttons."""
-        result = await self.actions.run(job, cmd, say=say)
+    async def _run_and_refresh(self, job: Job, cmd: ReplyCommand, to: _To,
+                               press: Press | None = None) -> None:
+        """`actions.run`, its texts answered (with a press, through _told), then, after a post or a
+        push that was not refused, the fix message's buttons. The press ends once the command has
+        run, whatever it did or raised."""
+        try:
+            if press is None:
+                result = await self.actions.run(job, cmd, say=functools.partial(self._answer, to))
+            else:
+                told = functools.partial(self._told, to, press)
+                result = await self.actions.run(job, cmd, told=told)
+        finally:
+            if press is not None:
+                await press.end()
         if cmd.action in _POSTING and result.state != "refused":
             await self.refresh_buttons(job.id)
+
+    async def _told(self, to: _To, press: Press, item: Told) -> None:
+        """A text of a command run as a press. An outcome goes into the press's entry: its brief,
+        else its text when that is one line; one to read in full is a reply, and the entry gets the
+        outcome's word. An outcome the message does not show is a reply too. A progress line adds
+        nothing (the entry's ⏳ says it); any other answer is answered as _answer answers it."""
+        if item.kind == "progress":
+            return
+        if item.kind != "outcome":
+            await self._answer(to, item.text)
+            return
+        text = await self._chat.localize(item.text)
+        brief = item.outcome.brief
+        piece = brief if brief is not None else text if _one_line(text) else None
+        if piece is None:
+            await press.add(tr(OUTCOME[item.outcome.state]))
+        elif await press.add(piece):
+            return
+        await self._answer(to, text, card=False)
 
     async def announce_dashboard(self, job_id: str, cmd: ReplyCommand, state: str) -> None:
         """Tell the chat what a command run from the dashboard did ("🖥 Dashboard: push — done"), in the job's
         language, as a reply to its message (the last part); nothing when the job has no message. A post or push that
-        landed, fully or partly, adds the first link of the job's newest Post that did: the one it made. Then the
-        fix message's buttons, as the job's state has them now."""
+        landed, fully or partly, adds the first link of the job's newest Post that did: the one it
+        made. While the job's message is the live one, the line is a note in it instead, the
+        outcome's word linking that. Then the fix message's buttons, as the job's state has them
+        now."""
         job = self._store.job(job_id)
         run = self._store.run(job_id)
         if run is not None and run.message_ids:
             with telegram_language(self._anchor_language(job_id, job.scope)):
+                outcome = tr(OUTCOME[state])
                 text = tr("🖥 Dashboard: {command} — {outcome}", command=describe(cmd, job.head_sha),
-                          outcome=tr(OUTCOME[state]))
+                          outcome=outcome)
+                url = ""
                 if state in _LINKED:
                     post = next((p for p in self._store.posts(job.scope, job.number)
                                  if p.job_id == job_id and p.state in _LINKED), None)
                     if post is not None and post.urls:
-                        text += " " + post.urls[0]
-                await self._answer(_To(run.message_ids[-1], job_id), text)
+                        url = post.urls[0]
+                note = linked(text, [(outcome, url)]) if url else text
+                if self._chat is None or not await self._chat.note(job, note):
+                    reply = f"{text} {url}" if url else text
+                    await self._answer(_To(run.message_ids[-1], job_id), reply, card=False)
         await self.refresh_buttons(job_id)
 
     async def refresh_buttons(self, job_id: str) -> None:
@@ -383,14 +444,16 @@ class ReviewerReplies:
         ctx = self._contexts.get(scope)
         return self._language_of(ctx.project_id if ctx is not None else "")
 
-    def _track(self, to: _To, work: Coroutine[Any, Any, Any]) -> None:
+    def _track(self, to: _To, work: Coroutine[Any, Any, Any]) -> bool:
+        """Run `work` in a tracked task; whether it was started."""
         if self._closed:  # shutting down: nothing would wait for the task or cancel it
             work.close()
             logger.warning("Reviewer reply not acted on: shutting down")
-            return
+            return False
         task = asyncio.create_task(self._guarded(to, work))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return True
 
     async def _guarded(self, to: _To, work: Awaitable[Any]) -> None:
         try:
@@ -402,15 +465,21 @@ class ReviewerReplies:
         logger.warning("Reviewer reply stopped: %s", _where(e))
         await self._answer(to, tr("Internal error ({name}); nothing was done.", name=type(e).__name__))
 
-    async def _answer(self, to: _To, text: str, buttons: list[Button] | None = None) -> None:
+    async def _answer(self, to: _To, text: str, buttons: list[Button] | None = None, *,
+                      card: bool = True) -> None:
         """`text` as a reply to the anchored message, its model-written text translated, in parts that fit Telegram,
         each anchored as that one is (the buttons on the last); a failed send is logged with the exception class only,
-        and the rest is not sent."""
+        and the rest is not sent. With `card`, an answer about a job that is one line without
+        buttons is a note in the job's own live message instead, when the message shows it."""
         if self._chat is None:
             logger.warning("Reviewer answer not sent: no reviewer chat")
             return
+        text = await self._chat.localize(text)
+        if (card and not buttons and to.job_id and _one_line(text)
+                and await self._noted(to.job_id, text)):
+            return
         anchor = {"job_id": to.job_id} if to.job_id else {"scope": to.scope, "number": to.number}
-        parts = message_parts(await self._chat.localize(text), limit=MESSAGE_LIMIT, max_parts=_MAX_PARTS)
+        parts = message_parts(text, limit=MESSAGE_LIMIT, max_parts=_MAX_PARTS)
         for i, part in enumerate(parts, 1):
             last = {"buttons": buttons} if buttons and i == len(parts) else {}
             try:
@@ -418,6 +487,21 @@ class ReviewerReplies:
             except Exception as e:
                 logger.warning("Reviewer answer not sent: %s", type(e).__name__)
                 return
+
+    async def _noted(self, job_id: str, text: str) -> bool:
+        """Whether the job's own live message took `text` as a note. False when the job cannot be
+        read (logged): the answer is then sent."""
+        try:
+            job = self._store.job(job_id)
+        except Exception as e:
+            logger.warning("Reviewer answer not noted: %s", _where(e))
+            return False
+        return job is not None and await self._chat.note(job, text)
+
+
+def _one_line(text: str) -> bool:
+    """Whether a text fits a line of a live message's log."""
+    return "\n" not in text and len(text) <= _NOTE_MAX
 
 
 def _too_old_line(sent_at: datetime, age: timedelta) -> str:

@@ -80,18 +80,20 @@ def parse_review(text: str) -> Review | None:
 
 def split_answer(text: str) -> tuple[dict[int, Answer], str]:
     """The author's answer turn in two at its separator: the answers by finding number, and the session's
-    message. No separator, or nothing after it: no answers, and `text` whole is the message."""
+    message. No separator, no answer line above it, or nothing after it: no answers, and `text` whole is the
+    message."""
     lines = text.splitlines(keepends=True)
     for i, line in enumerate(lines):
         if _RULE.fullmatch(line.strip()):
             message = "".join(lines[i + 1:])
-            if not message.strip():
-                break
             answers = {}
             for above in lines[:i]:
                 answer = _ANSWER.fullmatch(_WRAPPING.sub("", above))
                 if answer:
                     answers[int(answer[1])] = Answer(answer[2].lower(), answer[3])
+            # A rule with no answer line above it belongs to the message: a cut there would drop its top.
+            if not answers or not message.strip():
+                break
             return answers, message
     return {}, text
 

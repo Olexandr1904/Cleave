@@ -5,20 +5,29 @@ and notes, rendered as a footer under the last part. Rows live in reviewer.db's 
 """
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
+import logging
 import sqlite3
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, time, timedelta, timezone
+from typing import Any
 
 from integrations.base.notifier import Button
+from orchestrator.tg_i18n import tr
+
+logger = logging.getLogger(__name__)
 
 LIMIT = 4096  # Telegram's limit of a message, in UTF-16 units
 LOG_ENTRIES = 5
+KEEP = timedelta(days=30)  # a row untouched this long is removed at start
 
 _COLUMNS = ("chat_id", "subject", "touched_at")
 _SELECT = f"SELECT {', '.join(_COLUMNS)}, data FROM live_messages"
+_UNREADABLE = (ValueError, TypeError, KeyError)  # what _load raises on data it cannot read
 
 
 def units(text: str) -> int:
@@ -114,10 +123,19 @@ class LiveStore:
             )
 
     def settle(self) -> None:
-        """Mark no entry pending: after a restart no press still runs. touched_at stays."""
+        """Mark no entry pending: after a restart no press still runs. touched_at stays. A row
+        that cannot be read is removed."""
         with self._lock:
             for found in self._conn.execute(_SELECT).fetchall():
-                row = _load(found)
+                try:
+                    row = _load(found)
+                except _UNREADABLE as e:
+                    logger.warning("Live message %s not read, removed: %s", found[1],
+                                   type(e).__name__)
+                    self._conn.execute(
+                        "DELETE FROM live_messages WHERE chat_id = ? AND subject = ?", found[:2]
+                    )
+                    continue
                 if any(entry.pending for entry in row.log):
                     for entry in row.log:
                         entry.pending = False
@@ -224,3 +242,272 @@ def _cut(line: Linked, limit: int) -> Linked:
     return Linked(
         line.text[:end] + "…", tuple(link for link in line.links if link[0] + link[1] <= end)
     )
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _local_time() -> time:
+    return datetime.now().time()
+
+
+class LiveMessages:
+    """Adopts a message that is out as the live message of its subject, then changes it in place.
+
+    One lock serialises the operations. Each saves the row before it calls Telegram, never raises
+    (a failure is logged with the exception's class only: a Telegram error's text can hold the bot
+    token) and says whether it acted, so a caller told no sends today's message instead."""
+
+    def __init__(self, notifier: Any, store: LiveStore, now: Callable[[], datetime] = _utcnow,
+                 local_time: Callable[[], time] = _local_time):
+        self._notifier = notifier  # the Telegram adapter: send, edit and delete a message
+        self._store = store
+        self._now = now
+        self._local_time = local_time  # the time a log entry shows
+        self._lock = asyncio.Lock()
+        self._unreadable: set[tuple[str, str]] = set()  # rows already logged as not read
+
+    def row(self, chat_id: str, subject: str) -> LiveRow | None:
+        """The subject's row; None when it has none or its row cannot be read."""
+        try:
+            return self._store.get(chat_id, subject)
+        except _UNREADABLE as e:
+            if (chat_id, subject) not in self._unreadable:
+                self._unreadable.add((chat_id, subject))
+                logger.warning("Live message %s not read: %s", subject, type(e).__name__)
+            return None
+
+    async def adopt(self, chat_id: str, subject: str, message_ids: list[int], parts: list[str],
+                    buttons: list[Button] | None, *, owner: str, short: str = "",
+                    replaces: Sequence[str] = ()) -> bool:
+        """The message `message_ids` (`parts` its texts as sent, `buttons` its keyboard) becomes the
+        subject's live message. It takes the state and the log of the subject's row, else of the
+        first row of `replaces` it can take over, and their messages are retired. A row with buttons
+        of another family is never taken over: the subject's own refuses the adoption (False,
+        nothing changes), one of `replaces` is left alone."""
+        try:
+            async with self._lock:
+                family = owner.partition(":")[0]
+                own = self.row(chat_id, subject)
+                if own is not None and not _can_take(own, family):
+                    return False
+                found = (self.row(chat_id, s) for s in replaces if s != subject)
+                others = [r for r in found if r is not None and _can_take(r, family)]
+                row = LiveRow(chat_id, subject, list(message_ids), list(parts), owner,
+                              buttons=list(buttons or []), short=short, touched_at=self._stamp())
+                source = own or (others[0] if others else None)
+                if source is not None:
+                    row.state, row.log, row.seq = source.state, source.log, source.seq
+                self._store.save(row)
+                for other in others:
+                    self._store.delete(chat_id, other.subject)
+                for old in (own, *others):
+                    if old is not None:
+                        await self._retire(chat_id, [i for i in old.message_ids
+                                                     if i not in message_ids])
+                if render(row)[0] != row.parts[-1]:
+                    await self._show(row)
+                return True
+        except Exception as e:
+            _failed("adopt", subject, e)
+            return False
+
+    async def begin(self, chat_id: str, subject: str, label: str) -> Press | None:
+        """A press's entry `— 13:50 <label> → ⏳` in the subject's live message, returned as the
+        handle its results go through. None without a live message, or when the message could not
+        show the entry (it is taken back out)."""
+        try:
+            async with self._lock:
+                row = self.row(chat_id, subject)
+                if row is None:
+                    return None
+                log = list(row.log)
+                entry = self._append(row, label, pending=True)
+                self._store.save(row)
+                if await self._show(row):
+                    return Press(self, chat_id, subject, entry.id)
+                if self.row(chat_id, subject) is not None:  # the message is not gone
+                    row.log = log
+                    self._store.save(row)
+                return None
+        except Exception as e:
+            _failed("begin", subject, e)
+            return None
+
+    async def note(self, chat_id: str, subject: str, text: Linked | str, *,
+                   family: str = "") -> bool:
+        """A one-line entry `— 13:50 <text>` in the subject's live message; with `family`, only in
+        a row of that family. Whether the message shows it now: when not, the entry stays in the
+        row for the next edit."""
+        try:
+            async with self._lock:
+                row = self.row(chat_id, subject)
+                if row is None or (family and row.family != family):
+                    return False
+                self._append(row, text)
+                self._store.save(row)
+                return await self._show(row)
+        except Exception as e:
+            _failed("note", subject, e)
+            return False
+
+    async def set_buttons(self, chat_id: str, subject: str, owner: str,
+                          buttons: list[Button] | None) -> bool:
+        """The keyboard of the owner's live message, stored and shown together. Nothing on another
+        owner's row, or on a closed one: its buttons never come back."""
+        try:
+            async with self._lock:
+                row = self.row(chat_id, subject)
+                if row is None or row.owner != owner or row.closed:
+                    return False
+                row.buttons = list(buttons or [])
+                self._store.save(row)
+                return await self._show(row)
+        except Exception as e:
+            _failed("set_buttons", subject, e)
+            return False
+
+    async def collapse(self, chat_id: str, subject: str, owner: str) -> bool:
+        """The owner's live message shrinks to its short text: every part but the last is deleted
+        and the last is edited. Nothing when it has no short text or shows it already."""
+        try:
+            async with self._lock:
+                row = self.row(chat_id, subject)
+                if row is None or row.owner != owner or not row.short or row.parts == [row.short]:
+                    return False
+                dropped = row.message_ids[:-1]
+                row.parts, row.message_ids = [row.short], row.message_ids[-1:]
+                self._store.save(row)
+                for message_id in dropped:
+                    try:
+                        await self._notifier.delete_message(chat_id, message_id)
+                    except Exception as e:
+                        logger.warning("Live message %s: a part not deleted: %s", subject,
+                                       type(e).__name__)
+                return await self._show(row)
+        except Exception as e:
+            _failed("collapse", subject, e)
+            return False
+
+    def settle(self) -> None:
+        """At start: no press still runs (its ⏳ goes with the message's next edit), and the rows
+        untouched for KEEP are removed. Never raises."""
+        try:
+            self._store.settle()
+            self._store.prune((self._now() - KEEP).isoformat())
+        except Exception as e:
+            logger.warning("Live messages not settled: %s", type(e).__name__)
+
+    async def _add(self, chat_id: str, subject: str, entry_id: int, piece: Linked | str) -> bool:
+        try:
+            async with self._lock:
+                row, entry = self._entry(chat_id, subject, entry_id)
+                if entry is None:
+                    return False
+                entry.pieces.append(_as_linked(piece))
+                row.touched_at = self._stamp()
+                self._store.save(row)
+                return await self._show(row)
+        except Exception as e:
+            _failed("add", subject, e)
+            return False
+
+    async def _end(self, chat_id: str, subject: str, entry_id: int) -> None:
+        try:
+            async with self._lock:
+                row, entry = self._entry(chat_id, subject, entry_id)
+                if entry is None or not entry.pending:
+                    return
+                entry.pending = False
+                self._store.save(row)
+                await self._show(row)
+        except Exception as e:
+            _failed("end", subject, e)
+
+    def _entry(self, chat_id: str, subject: str,
+               entry_id: int) -> tuple[LiveRow | None, Entry | None]:
+        """The subject's current row and the entry of that id in its log, if it has it."""
+        row = self.row(chat_id, subject)
+        if row is None:
+            return None, None
+        return row, next((entry for entry in row.log if entry.id == entry_id), None)
+
+    def _append(self, row: LiveRow, label: Linked | str, *, pending: bool = False) -> Entry:
+        """A new entry at the end of the row's log. The log keeps LOG_ENTRIES: the oldest entries
+        that do not run any more are dropped, a pending one never is."""
+        row.seq += 1
+        entry = Entry(row.seq, self._local_time().strftime("%H:%M"), _as_linked(label), [], pending)
+        row.log.append(entry)
+        while len(row.log) > LOG_ENTRIES:
+            done = next((i for i, old in enumerate(row.log) if not old.pending), None)
+            if done is None:
+                break
+            del row.log[done]
+        row.touched_at = self._stamp()
+        return entry
+
+    async def _show(self, row: LiveRow) -> bool:
+        """Edit the last part to show the row; whether it worked. A message Telegram no longer
+        finds (the operator deleted it) loses its row."""
+        text, links = render(row)
+        try:
+            await self._notifier.edit_message(row.chat_id, row.message_ids[-1], text,
+                                              buttons=row.buttons, links=links)
+            return True
+        except Exception as e:
+            if "not found" in str(e).lower():
+                self._store.delete(row.chat_id, row.subject)
+            logger.warning("Live message %s not edited: %s", row.subject, type(e).__name__)
+            return False
+
+    async def _retire(self, chat_id: str, message_ids: list[int]) -> None:
+        """Delete the parts of a message a newer one replaces. Telegram deletes no message older
+        than 48 hours: such a part is edited to point below, without buttons."""
+        for message_id in message_ids:
+            try:
+                await self._notifier.delete_message(chat_id, message_id)
+            except Exception:
+                try:
+                    await self._notifier.edit_message(
+                        chat_id, message_id, tr("Moved: the newest message about this is below.")
+                    )
+                except Exception as e:
+                    logger.warning("Message %s neither deleted nor edited: %s", message_id,
+                                   type(e).__name__)
+
+    def _stamp(self) -> str:
+        return self._now().isoformat()
+
+
+class Press:
+    """A press's entry in a live message's log. It is found by its id in the subject's current row,
+    so it follows a newer message that took the log over."""
+
+    def __init__(self, live: LiveMessages, chat_id: str, subject: str, entry_id: int):
+        self._live = live
+        self._chat_id = chat_id
+        self._subject = subject
+        self._id = entry_id
+
+    async def add(self, piece: Linked | str) -> bool:
+        """A result of the press, after the entry's others; whether the message shows it now."""
+        return await self._live._add(self._chat_id, self._subject, self._id, piece)
+
+    async def end(self) -> None:
+        """The press has run: the entry's ⏳ goes. A second call does nothing."""
+        await self._live._end(self._chat_id, self._subject, self._id)
+
+
+def _can_take(row: LiveRow, family: str) -> bool:
+    """Whether an owner of `family` may take the row over: a message with buttons of another
+    family waits for the operator."""
+    return not row.buttons or row.family == family
+
+
+def _as_linked(text: Linked | str) -> Linked:
+    return text if isinstance(text, Linked) else Linked(text)
+
+
+def _failed(what: str, subject: str, e: Exception) -> None:
+    logger.warning("Live message %s: %s failed: %s", subject, what, type(e).__name__)

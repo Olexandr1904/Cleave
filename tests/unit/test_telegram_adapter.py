@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from telegram import Update
-from telegram.error import BadRequest
+from telegram.error import BadRequest, RetryAfter
 from telegram.ext import Application, ExtBot, Updater
 
 from integrations.base.notifier import Button
@@ -125,8 +125,7 @@ class TestSendMessageWithButtons:
 
             assert msg_id == 100
             call_kwargs = bot_instance.send_message.call_args
-            reply_to = call_kwargs.kwargs.get("reply_to_message_id") or call_kwargs[1].get("reply_to_message_id")
-            assert reply_to == 42
+            assert call_kwargs.kwargs["reply_parameters"].message_id == 42
 
     async def test_send_message_without_buttons_sends_no_markup(self):
         with patch("integrations.telegram.telegram_adapter.Bot") as MockBot:
@@ -336,7 +335,7 @@ class TestQuietHours:
 
         kwargs = bot.send_message.call_args.kwargs
         assert kwargs["disable_notification"] is True
-        assert kwargs["reply_to_message_id"] == 42 and kwargs["reply_markup"] is not None
+        assert kwargs["reply_parameters"].message_id == 42 and kwargs["reply_markup"] is not None
 
     async def test_send_outside_quiet_hours_notifies(self):
         bot = AsyncMock()
@@ -476,3 +475,92 @@ class TestSetButtons:
         bot.edit_message_reply_markup = AsyncMock(side_effect=BadRequest("Message to edit not found"))
         with pytest.raises(BadRequest):
             await _adapter(bot).set_buttons("1", 5, [Button("A", "a")])
+
+
+class TestEditMessage:
+    @pytest.fixture
+    def slept(self):
+        """The adapter's waits, recorded instead of slept."""
+        waits: list[float] = []
+
+        async def sleep(seconds):
+            waits.append(seconds)
+
+        with patch("integrations.telegram.telegram_adapter._sleep", sleep):
+            yield waits
+
+    async def test_an_edit_carries_buttons_and_links(self):
+        bot = AsyncMock()
+        await _adapter(bot).edit_message(
+            "7", 5, "pushed abc", buttons=[Button("Diff", "rv_diff:j1")],
+            links=[(7, 3, "https://example.test/c/abc")])
+        kwargs = bot.edit_message_text.call_args.kwargs
+        assert kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "rv_diff:j1"
+        [entity] = kwargs["entities"]
+        assert (entity.type, entity.offset, entity.length, entity.url) == (
+            "text_link", 7, 3, "https://example.test/c/abc")
+
+    async def test_an_edit_without_buttons_passes_no_keyboard(self):
+        bot = AsyncMock()
+        await _adapter(bot).edit_message("7", 5, "text")
+        kwargs = bot.edit_message_text.call_args.kwargs
+        assert kwargs["reply_markup"] is None and not kwargs.get("entities")
+
+    async def test_an_edit_telegram_finds_unchanged_is_not_an_error(self):
+        bot = AsyncMock()
+        bot.edit_message_text.side_effect = BadRequest("Message is not modified")
+        await _adapter(bot).edit_message("7", 5, "text")
+
+    async def test_another_edit_failure_is_raised(self):
+        bot = AsyncMock()
+        bot.edit_message_text.side_effect = BadRequest("Message to edit not found")
+        with pytest.raises(BadRequest):
+            await _adapter(bot).edit_message("7", 5, "text")
+
+    async def test_an_edit_telegram_asks_to_retry_is_tried_once_more(self, slept):
+        bot = AsyncMock()
+        adapter = _adapter(bot)
+        bot.edit_message_text.side_effect = [RetryAfter(2), None]
+        await adapter.edit_message("7", 5, "text")
+        assert bot.edit_message_text.call_count == 2 and slept == [2]
+        bot.edit_message_text.side_effect = [RetryAfter(60), RetryAfter(60)]
+        with pytest.raises(RetryAfter):
+            await adapter.edit_message("7", 5, "text")
+        assert slept[-1] == 5
+
+    async def test_an_edit_with_links_logs_their_count(self, caplog):
+        with caplog.at_level(logging.INFO, logger=_LOGGER):
+            await _adapter(AsyncMock()).edit_message(
+                "123", 7, "pushed abc", links=[(7, 3, "https://example.test/c/abc")])
+
+        assert _traffic(caplog) == [("out", "edit", {
+            "chat_id": "123", "message_id": 7, "links": 1, "text": "pushed abc",
+        })]
+
+
+class TestSendLinksAndReplyTarget:
+    async def test_a_send_carries_links(self):
+        bot = AsyncMock()
+        bot.send_message = AsyncMock(return_value=MagicMock(message_id=9))
+        await _adapter(bot).send_message(
+            "7", "pushed abc", links=[(7, 3, "https://example.test/c/abc")])
+        assert bot.send_message.call_args.kwargs["entities"][0].url == "https://example.test/c/abc"
+
+    async def test_a_reply_to_a_missing_message_is_sent_without_the_target(self):
+        bot = AsyncMock()
+        bot.send_message = AsyncMock(return_value=MagicMock(message_id=9))
+        await _adapter(bot).send_message("7", "text", reply_to_message_id=41)
+        params = bot.send_message.call_args.kwargs["reply_parameters"]
+        assert (params.message_id, params.allow_sending_without_reply) == (41, True)
+
+    async def test_a_send_with_links_logs_their_count(self, caplog):
+        bot = AsyncMock()
+        bot.send_message = AsyncMock(return_value=MagicMock(message_id=9))
+
+        with caplog.at_level(logging.INFO, logger=_LOGGER):
+            await _adapter(bot).send_message(
+                "123", "pushed abc", links=[(7, 3, "https://example.test/c/abc")])
+
+        assert _traffic(caplog) == [("out", "send", {
+            "chat_id": "123", "message_id": 9, "links": 1, "text": "pushed abc",
+        })]

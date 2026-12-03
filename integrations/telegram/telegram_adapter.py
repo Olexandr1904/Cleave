@@ -9,8 +9,15 @@ from collections.abc import Awaitable
 from datetime import datetime, time
 from typing import Any
 
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.error import BadRequest, TelegramError
+from telegram import (
+    Bot,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    MessageEntity,
+    ReplyParameters,
+    Update,
+)
+from telegram.error import BadRequest, RetryAfter, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, MessageHandler, TypeHandler, filters
 from telegram.request import HTTPXRequest
 
@@ -19,6 +26,9 @@ from integrations.telegram.quiet_hours import QuietHours
 from orchestrator.tg_translate import Translator, localize
 
 logger = logging.getLogger(__name__)
+
+# The wait before an edit Telegram asked to retry; a test replaces it.
+_sleep = asyncio.sleep
 
 
 def _local_time() -> time:
@@ -72,6 +82,7 @@ class TelegramAdapter(NotifierInterface):
         message: str,
         buttons: list[Button] | None = None,
         reply_to_message_id: int | None = None,
+        links: list[tuple[int, int, str]] | None = None,
     ) -> int:
         """Send a message and return the message ID.
 
@@ -81,6 +92,9 @@ class TelegramAdapter(NotifierInterface):
         Telegram's Markdown parser and returning 400 Bad Request. Model-written
         text the message marks is translated into the current Telegram language
         first (orchestrator/tg_i18n.py), and the marks removed. Inside quiet hours it goes out silent.
+        `links` become `text_link` entities: `(offset, length, url)` in UTF-16 units of the text
+        as passed, which then holds no marks (their removal would shift the links). A reply to a
+        message that no longer exists goes out without its target rather than being refused.
         """
         message = await localize(message, self._translator)
         kwargs: dict[str, Any] = {
@@ -89,32 +103,63 @@ class TelegramAdapter(NotifierInterface):
         }
         if buttons:
             kwargs["reply_markup"] = self._markup(buttons)
+        if links:
+            kwargs["entities"] = self._entities(links)
         if reply_to_message_id:
-            kwargs["reply_to_message_id"] = reply_to_message_id
+            kwargs["reply_parameters"] = ReplyParameters(
+                message_id=reply_to_message_id, allow_sending_without_reply=True)
         silent = self.quiet_hours.active(_local_time())
         if silent:
             kwargs["disable_notification"] = True
 
         msg = await self._call(
             "send", self._bot.send_message(**kwargs), chat_id=chat_id, reply_to=reply_to_message_id,
-            buttons={b.label: b.action for b in buttons} if buttons else None, silent=silent or None, text=message,
+            buttons={b.label: b.action for b in buttons} if buttons else None,
+            silent=silent or None, links=len(links) if links else None, text=message,
         )
         if self._events:
             self._events.emit("tg_message_sent", f"Sent message to chat {chat_id}: {message[:80]}", data={"chat_id": chat_id, "text_preview": message[:200]})
         return msg.message_id
 
-    async def edit_message(self, chat_id: str, message_id: int, text: str) -> None:
-        """Edit an existing message (its marked text translated as in send_message)."""
+    async def edit_message(
+        self,
+        chat_id: str,
+        message_id: int,
+        text: str,
+        buttons: list[Button] | None = None,
+        links: list[tuple[int, int, str]] | None = None,
+    ) -> None:
+        """Edit an existing message (its marked text translated as in send_message).
+
+        The keyboard of `buttons` replaces the message's (none: no keyboard, as Telegram drops
+        one an edit does not pass) and `links` are its entities as in send_message. A message
+        Telegram finds unchanged ("message is not modified") is not an error. An edit Telegram
+        asks to retry later is tried once more after the wait it names, at most 5 seconds: a
+        press can edit one message several times in a row.
+        """
         text = await localize(text, self._translator)
-        await self._call(
-            "edit",
-            self._bot.edit_message_text(
-                chat_id=chat_id,
-                message_id=message_id,
-                text=text,
-            ),
-            chat_id=chat_id, message_id=message_id, text=text,
-        )
+        kwargs: dict[str, Any] = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "text": text,
+            "reply_markup": self._markup(buttons),
+        }
+        if links:
+            kwargs["entities"] = self._entities(links)
+        fields: dict[str, Any] = {
+            "chat_id": chat_id, "message_id": message_id,
+            "links": len(links) if links else None, "text": text,
+        }
+        try:
+            try:
+                await self._call("edit", self._bot.edit_message_text(**kwargs), **fields)
+            except RetryAfter as e:
+                await _sleep(min(e.retry_after, 5))
+                await self._call("edit", self._bot.edit_message_text(**kwargs), **fields)
+        except BadRequest as e:
+            if "not modified" not in str(e).lower():
+                raise
+            logger.debug("Message %s not edited: already as it is", message_id)
 
     async def set_buttons(self, chat_id: str, message_id: int, buttons: list[Button] | None) -> None:
         """Replace the inline keyboard of a sent message; None or no buttons remove it. A keyboard Telegram finds
@@ -141,6 +186,14 @@ class TelegramAdapter(NotifierInterface):
         for b in buttons:
             rows.setdefault(b.row, []).append(InlineKeyboardButton(b.label, callback_data=b.action))
         return InlineKeyboardMarkup(list(rows.values()))
+
+    @staticmethod
+    def _entities(links: list[tuple[int, int, str]]) -> list[MessageEntity]:
+        """The `text_link` entities of `links`, each `(offset, length, url)` in UTF-16 units."""
+        return [
+            MessageEntity(MessageEntity.TEXT_LINK, offset, length, url=url)
+            for offset, length, url in links
+        ]
 
     async def send_typing(self, chat_id: str) -> None:
         """Send 'typing...' chat action (visible for ~5 seconds)."""

@@ -274,3 +274,61 @@ async def test_a_poll_line_replaces_the_last(tmp_path):
     await live.line("7", "acme/app!poll", "poll failed: a", sender(tg))
     await live.line("7", "acme/app!poll", "poll failed: b", sender(tg))
     assert tg.deleted == [1001]
+
+async def test_a_note_is_never_cut_by_the_presses_that_run(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    await live.adopt("7", SUBJECT, [100], ["card"], None, owner="job:j1")
+    for n in range(5):
+        await live.begin("7", SUBJECT, f"p{n}")
+    assert await live.note("7", SUBJECT, "Approved")
+    assert live.row("7", SUBJECT).log[-1].label.text == "Approved"
+
+async def test_an_adoption_merges_the_state_and_the_logs_it_takes_over(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    await live.turn("7", SUBJECT, "your turn — merge", "[acme/app] #12: your turn — merge · u",
+                    sender(tg))
+    await live.adopt("7", "acme/app#12/review", [100], ["review"], None, owner="job:r1")
+    await live.note("7", "acme/app#12/review", "APPROVE posted")
+    assert await live.adopt("7", "acme/app#12/recheck", [200], ["recheck"], None, owner="job:c1",
+                            replaces=[SUBJECT, "acme/app#12/review"])
+    assert sorted(tg.deleted) == [100, 1001]
+    assert tg.edits[-1][:2] == (200, "recheck\n\n→ your turn — merge\n— 12:22 APPROVE posted")
+
+async def test_an_adoption_keeps_the_own_presses_and_ends_the_carried_ones(tmp_path):
+    live, tg, clock = live_rig(tmp_path)
+    await live.adopt("7", SUBJECT, [100], ["card"], None, owner="job:j1")
+    mine = await live.begin("7", SUBJECT, "push")
+    clock.advance(minutes=1)
+    await live.adopt("7", "acme/app#12/review", [300], ["review"], None, owner="job:r1")
+    carried = await live.begin("7", "acme/app#12/review", "diff")
+    await live.adopt("7", SUBJECT, [200], ["next"], None, owner="job:j2",
+                     replaces=["acme/app#12/review"])
+    assert await mine.add("pushed abc")
+    assert tg.edits[-1][:2] == (200, "next\n\n— 12:22 push → pushed abc · ⏳\n— 12:22 diff")
+    assert not await carried.add("shown")
+
+async def test_an_adoption_puts_the_older_log_first(tmp_path):
+    live, tg, clock = live_rig(tmp_path)
+    await live.adopt("7", "acme/app#12/review", [100], ["review"], None, owner="job:r1")
+    await live.note("7", "acme/app#12/review", "one")
+    clock.advance(minutes=1)
+    await live.adopt("7", "acme/app#12/address", [101], ["address"], None, owner="job:a1")
+    await live.note("7", "acme/app#12/address", "two")
+    await live.adopt("7", "acme/app#12/findings", [200], ["findings"], None, owner="job:f1",
+                     replaces=["acme/app#12/address", "acme/app#12/review"])
+    row = live.row("7", "acme/app#12/findings")
+    assert [e.label.text for e in row.log] == ["one", "two"]
+    assert row.seq == max(e.id for e in row.log)
+
+async def test_the_old_message_stays_when_the_new_one_cannot_show_the_log(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    await live.adopt("7", SUBJECT, [100], ["card"], None, owner="job:j1")
+    await live.note("7", SUBJECT, "Approved")
+    tg.fail_edit = {200}
+    assert await live.adopt("7", SUBJECT, [200], ["next"], None, owner="job:j2")
+    assert tg.deleted == [] and live.row("7", SUBJECT).message_ids == [200]
+
+async def test_row_is_none_when_the_store_fails(tmp_path, caplog):
+    live, tg, _ = live_rig(tmp_path)
+    connect(tmp_path / "reviewer.db").execute("DROP TABLE live_messages")
+    assert live.row("7", SUBJECT) is None and "OperationalError" in caplog.text

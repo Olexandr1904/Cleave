@@ -132,9 +132,10 @@ text, may be empty), `buttons`, `owner`, `state` (one line, may be empty), `log`
 row before it calls Telegram, never raises (it logs the exception's class), and returns whether it acted:
 
 - **`adopt(chat_id, subject, message_ids, parts, buttons, *, owner, short="", replaces=())`** — a message that
-  is already out becomes the subject's live message. The previous row of the subject (else the first found among
-  `replaces`) gives its `state` and `log`; its message is retired. When the footer is not empty the last part is
-  edited to show it. A row with buttons and another family is never taken over: when it is the subject's own
+  is already out becomes the subject's live message. Every row it takes over (the subject's own, and those of
+  `replaces`) gives its log, the rows oldest-touched first, and the first of them that has a `state` gives it;
+  their messages are retired, after the new message shows the footer. When the footer is not empty the last part
+  is edited to show it. A row with buttons and another family is never taken over: when it is the subject's own
   row the adoption is refused (returns False, nothing changes, the new message stays an ordinary message); when
   it is one of `replaces` it is left alone.
 - **`begin(chat_id, subject, label)`** — a log entry `— 13:50 <label> → ⏳`, returned as a handle with

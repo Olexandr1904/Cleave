@@ -277,7 +277,7 @@ class LiveMessages:
         self._movers: dict[str, Callable[[str, str, list[int], list[int]], None]] = {}
 
     def row(self, chat_id: str, subject: str) -> LiveRow | None:
-        """The subject's row; None when it has none or its row cannot be read."""
+        """The subject's row; None when it has none, its row cannot be read or the store fails."""
         try:
             return self._store.get(chat_id, subject)
         except _UNREADABLE as e:
@@ -285,15 +285,19 @@ class LiveMessages:
                 self._unreadable.add((chat_id, subject))
                 logger.warning("Live message %s not read: %s", subject, type(e).__name__)
             return None
+        except Exception as e:
+            logger.warning("Live message %s not read: %s", subject, type(e).__name__)
+            return None
 
     async def adopt(self, chat_id: str, subject: str, message_ids: list[int], parts: list[str],
                     buttons: list[Button] | None, *, owner: str, short: str = "",
                     replaces: Sequence[str] = ()) -> bool:
         """The message `message_ids` (`parts` its texts as sent, `buttons` its keyboard) becomes the
-        subject's live message. It takes the state and the log of the subject's row, else of the
-        first row of `replaces` it can take over, and their messages are retired. A row with buttons
-        of another family is never taken over: the subject's own refuses the adoption (False,
-        nothing changes), one of `replaces` is left alone."""
+        subject's live message. It takes over the subject's row and the rows of `replaces`: their
+        logs merged, the first state among them, and their messages are retired once the new
+        message shows the footer (when it cannot, they stay: the log is still on them). A row with
+        buttons of another family is never taken over: the subject's own refuses the adoption
+        (False, nothing changes), one of `replaces` is left alone."""
         try:
             async with self._lock:
                 return await self._adopt(chat_id, subject, message_ids, parts, buttons,
@@ -312,21 +316,20 @@ class LiveMessages:
             return False
         found = (self.row(chat_id, s) for s in replaces if s != subject)
         others = [r for r in found if r is not None and _can_take(r, family)]
+        taken = [r for r in (own, *others) if r is not None]
         row = LiveRow(chat_id, subject, list(message_ids), list(parts), owner,
-                      buttons=list(buttons or []), short=short, touched_at=self._stamp())
-        source = own or (others[0] if others else None)
-        if source is not None:
-            row.state, row.log, row.seq = source.state, source.log, source.seq
+                      buttons=list(buttons or []), short=short, touched_at=self._stamp(),
+                      state=next((r.state for r in taken if r.state), ""))
+        row.log, row.seq = _merged(own, taken)
         if state is not None:
             row.state = state
         self._store.save(row)
         for other in others:
             self._store.delete(chat_id, other.subject)
-        for old in (own, *others):
-            if old is not None:
-                await self._retire(chat_id, [i for i in old.message_ids if i not in message_ids])
-        if render(row)[0] != row.parts[-1]:
-            await self._show(row)
+        if render(row)[0] != row.parts[-1] and not await self._show(row):
+            return True
+        for old in taken:
+            await self._retire(chat_id, [i for i in old.message_ids if i not in message_ids])
         return True
 
     async def begin(self, chat_id: str, subject: str, label: str) -> Press | None:
@@ -371,7 +374,9 @@ class LiveMessages:
     async def set_buttons(self, chat_id: str, subject: str, owner: str,
                           buttons: list[Button] | None) -> bool:
         """The keyboard of the owner's live message, stored and shown together. Nothing on another
-        owner's row, or on a closed one: its buttons never come back."""
+        owner's row, or on a closed one: its buttons never come back. After a failed edit the row
+        is ahead of the message until an edit works: the stored buttons are the intended
+        keyboard."""
         try:
             async with self._lock:
                 row = self.row(chat_id, subject)
@@ -386,7 +391,8 @@ class LiveMessages:
 
     async def collapse(self, chat_id: str, subject: str, owner: str) -> bool:
         """The owner's live message shrinks to its short text: every part but the last is deleted
-        and the last is edited. Nothing when it has no short text or shows it already."""
+        and the last is edited. Nothing when it has no short text or shows it already. After a
+        failed edit the row is ahead of the message until an edit works."""
         try:
             async with self._lock:
                 row = self.row(chat_id, subject)
@@ -526,16 +532,12 @@ class LiveMessages:
         return row, next((entry for entry in row.log if entry.id == entry_id), None)
 
     def _append(self, row: LiveRow, label: Linked | str, *, pending: bool = False) -> Entry:
-        """A new entry at the end of the row's log. The log keeps LOG_ENTRIES: the oldest entries
-        that do not run any more are dropped, a pending one never is."""
+        """A new entry at the end of the row's log, which is then cut as _trim cuts it; the new
+        entry itself is never cut."""
         row.seq += 1
         entry = Entry(row.seq, self._local_time().strftime("%H:%M"), _as_linked(label), [], pending)
         row.log.append(entry)
-        while len(row.log) > LOG_ENTRIES:
-            done = next((i for i, old in enumerate(row.log) if not old.pending), None)
-            if done is None:
-                break
-            del row.log[done]
+        _trim(row.log, last=entry)
         row.touched_at = self._stamp()
         return entry
 
@@ -643,6 +645,32 @@ def _can_take(row: LiveRow, family: str) -> bool:
     """Whether an owner of `family` may take the row over: a message with buttons of another
     family waits for the operator."""
     return not row.buttons or row.family == family
+
+
+def _merged(own: LiveRow | None, taken: list[LiveRow]) -> tuple[list[Entry], int]:
+    """The log of every row taken over, the rows oldest-touched first, and the highest id. The own
+    row's entries keep their ids (a running press finds its entry by id). Another subject's entries
+    get new ids above every id in use and lose their ⏳: no press finds them under this subject."""
+    seq = max((r.seq for r in taken), default=0)
+    log = []
+    for r in sorted(taken, key=lambda r: r.touched_at):
+        for entry in r.log:
+            if r is not own:
+                seq += 1
+                entry = dataclasses.replace(entry, id=seq, pending=False)
+            log.append(entry)
+    _trim(log)
+    return log, seq
+
+
+def _trim(log: list[Entry], *, last: Entry | None = None) -> None:
+    """Cut `log` to LOG_ENTRIES by dropping its oldest entries that do not run any more. A pending
+    entry is never dropped, nor `last` (an entry just added): the log holds more until one ends."""
+    while len(log) > LOG_ENTRIES:
+        done = next((i for i, e in enumerate(log) if not e.pending and e is not last), None)
+        if done is None:
+            break
+        del log[done]
 
 
 def _as_linked(text: Linked | str) -> Linked:

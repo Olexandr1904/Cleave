@@ -8,10 +8,17 @@ import pytest
 
 from config.schemas import ReviewerConfig
 from integrations.base.notifier import Button
+from orchestrator.reviewer.chat import ReviewerChat
 from orchestrator.reviewer.db import connect
 from orchestrator.reviewer.grammar import ReplyCommand
 from orchestrator.reviewer.lines import interrupted_line, not_understood_line, replies_posted_line
-from orchestrator.reviewer.messages import MESSAGE_LIMIT, message_parts
+from orchestrator.reviewer.messages import (
+    MESSAGE_LIMIT,
+    fix_buttons,
+    message_parts,
+    run_review_buttons,
+    short_message,
+)
 from orchestrator.reviewer.models import Job, JobRun, Post
 from orchestrator.reviewer.posting import Posting, PostOutcome
 from orchestrator.reviewer.replies import CONFIRM_TTL, ReviewerReplies
@@ -20,6 +27,7 @@ from orchestrator.reviewer.report_edit import item_text
 from orchestrator.reviewer.service import RepoContext
 from orchestrator.reviewer.store import ReviewerStore
 from orchestrator.tg_i18n import fill
+from tests.unit.live_rig import live_rig
 from tests.unit.test_reviewer_reply_llm import FULL
 from tests.unit.test_reviewer_report import HEAD, REPORT
 from tests.unit.test_reviewer_runner import board_row
@@ -55,6 +63,15 @@ class FakeChat:
 
     async def localize(self, text):
         return fill(text, {})
+
+    async def set_buttons(self, job, message_id, buttons):  # ReviewerChat without a live layer
+        await self.notifier.set_buttons(self.chat_id, message_id, buttons)
+
+    async def collapse(self, job):
+        pass
+
+    async def is_live(self, job):
+        return False
 
 
 class FakePosting:
@@ -1040,3 +1057,79 @@ async def test_announce_dashboard_without_a_message_still_refreshes(tmp_path):
     rig.store.save_run(run)
     await rig.replies.announce_dashboard(rig.job.id, ReplyCommand("push"), "posted")
     assert rig.chat.sent == [] and refreshed == [rig.job.id]
+
+
+# --- The job's message as the live message of its kind on the PR ---
+
+LIVE_URL = "https://github.com/acme/app/pull/1712"
+LIVE_HEAD = f"[acme/app] Threads on your PR #1712\nhead {HEAD[:9]} · 2 drafted replies"
+LIVE_TEXT = f"{LIVE_HEAD}\n\n1. fixed\n3. agreed\n{LIVE_URL}"
+
+
+async def go_live(rig):
+    """The rig's chat a real ReviewerChat over the live layer's fake notifier (live_rig), and the
+    job's message, LIVE_TEXT with the buttons its job has, sent through it and adopted with
+    chat.card as JobRunner._deliver does. rig.live is the layer, rig.tg its notifier."""
+    rig.live, rig.tg, _ = live_rig(rig.tmp)
+    rig.chat = ReviewerChat(rig.tg, CHAT, store=rig.store, now=lambda: rig.clock[0], live=rig.live)
+    rig.replies = rig.router(rig.posting, [rig.ctx])
+    job, run = rig.job, rig.store.run(rig.job.id)
+    if job.kind == "review":
+        buttons = run_review_buttons(job.id, run.report, run.own_pr)
+    else:
+        buttons = fix_buttons(job.kind, job.id, run.replies, run.fix)
+    run.message_ids = [await rig.chat.send(LIVE_TEXT, job_id=job.id, buttons=buttons)]
+    rig.store.save_run(run)
+    short = short_message(LIVE_TEXT, LIVE_URL)
+    await rig.chat.card(job, run.message_ids, [LIVE_TEXT], buttons, short)
+    return rig
+
+
+def live_row(rig):
+    return rig.live.row(CHAT, f"{SCOPE}#{N}/{rig.job.kind}")
+
+
+def landed(rig, kind, numbers=()):
+    """A Post of the rig's job that landed: its fix's push, or its replies `numbers`."""
+    replies = [{"n": n, "path": "", "line": None, "title": "", "where": "reply"} for n in numbers]
+    rig.store.save_post(Post(f"p-{kind}", rig.job.id, SCOPE, N, HEAD, kind, "posted",
+                             T1.isoformat(), numbers=list(numbers), landed=replies))
+
+
+async def test_a_pushed_fix_with_every_reply_posted_keeps_diff_and_collapses(tmp_path):
+    rig = await go_live(address_rig(tmp_path))
+    diff = Button("Diff", f"rv_diff:{rig.job.id}")
+    assert live_row(rig).buttons == [Button("Push + reply all", f"rv_pushpost:{rig.job.id}"), diff]
+    landed(rig, "push")
+    landed(rig, "replies", (1, 3))
+    await rig.replies.refresh_buttons(rig.job.id)
+    row = live_row(rig)
+    assert row.buttons == [diff] and row.parts == [row.short] == [f"{LIVE_HEAD}\n{LIVE_URL}"]
+    assert rig.tg.edits[-1][:2] == (row.message_ids[-1], row.short) and rig.tg.buttons_set == []
+
+
+async def test_a_push_that_leaves_replies_to_post_does_not_collapse(tmp_path):
+    rig = await go_live(address_rig(tmp_path))
+    landed(rig, "push")
+    await rig.replies.refresh_buttons(rig.job.id)
+    row = live_row(rig)
+    assert row.buttons == [Button("Reply all", f"rv_post:{rig.job.id}"),
+                           Button("Diff", f"rv_diff:{rig.job.id}")]
+    assert row.parts == [LIVE_TEXT] and rig.tg.edits[-1][2]["buttons"] == row.buttons
+
+
+async def test_a_posted_review_keeps_its_whole_text_without_buttons(tmp_path):
+    rig = await go_live(Rig(tmp_path))
+    rig.store.set_job_state(rig.job.id, "posted", "", T1.isoformat())
+    await rig.replies.refresh_buttons(rig.job.id)
+    row = live_row(rig)
+    assert row.buttons == [] and row.parts == [LIVE_TEXT] and rig.tg.edits[-1][2]["buttons"] is None
+
+
+async def test_a_superseded_job_collapses(tmp_path):
+    for rig in (await go_live(Rig(tmp_path / "review")),
+                await go_live(address_rig(tmp_path / "address"))):
+        rig.store.set_job_state(rig.job.id, "superseded", "new head", T1.isoformat())
+        await rig.replies.refresh_buttons(rig.job.id)
+        row = live_row(rig)
+        assert row.buttons == [] and row.parts == [row.short], rig.job.kind

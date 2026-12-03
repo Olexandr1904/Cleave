@@ -36,6 +36,7 @@ from orchestrator.reviewer.messages import (
     recheck_message,
     review_message,
     run_review_buttons,
+    short_message,
 )
 from orchestrator.reviewer.models import POSTABLE_STATES, BoardRow, Job, JobRun
 from orchestrator.reviewer.prepare import JobPaths, Prepared, PrepareError, job_paths, prepare
@@ -721,6 +722,7 @@ class JobRunner:
         """Whether the job's whole message is out. Sent part by part, each part a reply anchor to the job,
         starting at the first part not delivered yet: the parts come from the saved run alone, so they are the
         same on every attempt, and run.message_ids holds those already out. A failed part ends the attempt.
+        Once all parts are out, it is the live message of its kind on the PR (ReviewerChat.card).
 
         The message's Telegram language and its model-written texts' translations are the run's: until a part is
         out, each attempt takes the current language and translates what is not translated yet (a failed
@@ -740,7 +742,8 @@ class JobRunner:
                            if current is not None and current.state == "done" else [])
             if not run.message_ids and (missing := [t for t in marked_texts(text) if t not in run.translations]):
                 run.translations = {**run.translations, **await self._chat.translations(missing)}
-        parts = message_parts(fill(text, run.translations), limit=MESSAGE_LIMIT)
+        whole = fill(text, run.translations)
+        parts = message_parts(whole, limit=MESSAGE_LIMIT)
         for i, part in enumerate(parts[len(run.message_ids):], len(run.message_ids)):
             # The buttons go on the last part, where the operator ends reading.
             message_id = await self._send(part, job_id=job.id, buttons=buttons if i == len(parts) - 1 else None)
@@ -752,6 +755,7 @@ class JobRunner:
             self._store.save_run(run)  # a part out is never sent again, even after a restart
         run.message_sent = True
         self._store.save_run(run)
+        await self._chat.card(job, run.message_ids, parts, buttons, short_message(whole, run.url))
         return True
 
     def _language(self, scope: str) -> str:

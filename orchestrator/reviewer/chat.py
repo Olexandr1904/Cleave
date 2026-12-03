@@ -9,15 +9,30 @@ from datetime import datetime
 from typing import Any
 
 from integrations.base.notifier import Button
+from orchestrator.reviewer.models import Job
 from orchestrator.reviewer.service import utcnow
 from orchestrator.reviewer.store import ReviewerStore
 from orchestrator.tg_i18n import current_language
+from orchestrator.tg_live import Linked, LiveMessages, Press, pr_subject
 from orchestrator.tg_translate import Translator, localize
 
 logger = logging.getLogger(__name__)
 
 _ANCHOR_TRIES = 3
 _ANCHOR_WAIT = 0.2  # seconds between two tries of an anchor write
+# The kinds of job with a message of their own (JobRunner._deliver). Jobs of different kinds stand
+# on one PR at once, each message with buttons that still work: each kind's is a live message.
+JOB_KINDS = ("review", "recheck", "address", "findings")
+
+
+def job_subject(scope: str, number: int, kind: str) -> str:
+    """The live message subject of a job's message: its kind on its PR ("acme/app#12/address")."""
+    return pr_subject(scope, number) + "/" + kind
+
+
+def nothing_to_press(buttons: list[Button]) -> bool:
+    """Whether a job's message offers no button but Diff: nothing is left to press on it."""
+    return all(button.action.startswith("rv_diff") for button in buttons)
 
 
 @dataclass
@@ -28,6 +43,7 @@ class ReviewerChat:
     now: Callable[[], datetime] = utcnow
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     translator: Translator | None = None  # the model-written texts' (None: they stay as they are)
+    live: LiveMessages | None = None  # the live messages' layer (None: no message is live)
 
     async def translations(self, texts: list[str]) -> dict[str, str]:
         """The model-written `texts` in the current Telegram language, those that were translated; {} in English,
@@ -82,3 +98,89 @@ class ReviewerChat:
                     self.store.save_run(run)
             except Exception as e:
                 logger.warning("Reviewer note on message %d not written: %s", message_id, type(e).__name__)
+
+    async def card(self, job: Job, message_ids: list[int], parts: list[str],
+                   buttons: list[Button] | None, short: str) -> None:
+        """The job's message, every part out, becomes the live message of its kind on the PR. It
+        replaces the PR's own message (a turn line) and the message of every other kind with nothing
+        to press: one that waits for a press stays beside it. Once adopted, the run is marked live.
+        Never raises: the message is out."""
+        if self.live is None:
+            return
+        replaces = [pr_subject(job.scope, job.number)]
+        for kind in JOB_KINDS:
+            subject = job_subject(job.scope, job.number, kind)
+            row = self.live.row(self.chat_id, subject)
+            if kind != job.kind and row is not None and nothing_to_press(row.buttons):
+                replaces.append(subject)
+        if not await self.live.adopt(self.chat_id, _subject(job), message_ids, parts, buttons,
+                                     owner=_owner(job), short=short, replaces=replaces):
+            return
+        try:
+            run = self.store.run(job.id)
+            run.live = True
+            self.store.save_run(run)
+        except Exception as e:
+            logger.warning("Reviewer run of job %s not marked live: %s", job.id, type(e).__name__)
+
+    async def is_live(self, job: Job) -> bool:
+        """Whether the live message of the job's kind on its PR is the job's own."""
+        if self.live is None:
+            return False
+        row = self.live.row(self.chat_id, _subject(job))
+        return row is not None and row.owner == _owner(job)
+
+    async def press(self, job: Job, label: str) -> Press | None:
+        """A press's entry in the job's own live message (LiveMessages.begin). None when the job's
+        message is not the live one: the press is then answered as before, all of it."""
+        if not await self.is_live(job):
+            return None
+        return await self.live.begin(self.chat_id, _subject(job), label)
+
+    async def note(self, job: Job, text: Linked | str) -> bool:
+        """A one-line entry in the job's own live message; whether the message shows it. False when
+        the job's message is not the live one."""
+        if not await self.is_live(job):
+            return False
+        return await self.live.note(self.chat_id, _subject(job), text)
+
+    async def set_buttons(self, job: Job, message_id: int, buttons: list[Button] | None) -> None:
+        """The keyboard of the job's message (`message_id` its last part): through the live layer
+        while it is the live one; none once a newer message took its place (it was deleted, or
+        reads "Moved"); else on the message itself. A failed set on the message raises."""
+        if self.live is not None:
+            if await self.is_live(job):
+                await self.live.set_buttons(self.chat_id, _subject(job), _owner(job), buttons)
+                return
+            run = self.store.run(job.id)
+            if run is not None and run.live:
+                return
+        await self.notifier.set_buttons(self.chat_id, message_id, buttons)
+
+    async def collapse(self, job: Job) -> None:
+        """The job's own live message shrinks to its short text; another's stays as it is."""
+        if self.live is not None:
+            await self.live.collapse(self.chat_id, _subject(job), _owner(job))
+
+    def moved(self, chat_id: str, owner: str, old_ids: list[int], new_ids: list[int]) -> None:
+        """The job family's move handler (LiveMessages.on_move): the job's message was sent again
+        as `new_ids`. Each new part becomes a reply anchor to the job and the run keeps the new
+        ids, so a tap or a reply on them finds the job. Raises when the job or its run is gone, or
+        the store fails: the layer then undoes the move."""
+        job_id = owner.removeprefix("job:")
+        run = self.store.run(job_id)
+        if self.store.job(job_id) is None or run is None:
+            raise LookupError(f"job {job_id} is gone")
+        for message_id in new_ids:
+            self.store.add_anchor(chat_id, message_id, job_id, self.now().isoformat())
+        run.message_ids = list(new_ids)
+        self.store.save_run(run)
+
+
+def _subject(job: Job) -> str:
+    return job_subject(job.scope, job.number, job.kind)
+
+
+def _owner(job: Job) -> str:
+    """The owner of a job's live message."""
+    return f"job:{job.id}"

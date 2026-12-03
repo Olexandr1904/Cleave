@@ -1,6 +1,7 @@
 # tests/unit/test_reviewer_replies.py
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -11,7 +12,13 @@ from integrations.base.notifier import Button
 from orchestrator.reviewer.chat import ReviewerChat
 from orchestrator.reviewer.db import connect
 from orchestrator.reviewer.grammar import ReplyCommand
-from orchestrator.reviewer.lines import interrupted_line, not_understood_line, replies_posted_line
+from orchestrator.reviewer.lines import (
+    interrupted_line,
+    not_understood_line,
+    pushed_brief,
+    replies_posted_brief,
+    replies_posted_line,
+)
 from orchestrator.reviewer.messages import (
     MESSAGE_LIMIT,
     fix_buttons,
@@ -26,7 +33,8 @@ from orchestrator.reviewer.report import parse_report
 from orchestrator.reviewer.report_edit import item_text
 from orchestrator.reviewer.service import RepoContext
 from orchestrator.reviewer.store import ReviewerStore
-from orchestrator.tg_i18n import fill
+from orchestrator.tg_i18n import fill, model_text, telegram_language
+from orchestrator.tg_live import Linked, linked
 from tests.unit.live_rig import live_rig
 from tests.unit.test_reviewer_reply_llm import FULL
 from tests.unit.test_reviewer_report import HEAD, REPORT
@@ -71,6 +79,12 @@ class FakeChat:
         pass
 
     async def is_live(self, job):
+        return False
+
+    async def press(self, job, label):
+        return None
+
+    async def note(self, job, text):
         return False
 
 
@@ -1133,3 +1147,191 @@ async def test_a_superseded_job_collapses(tmp_path):
         await rig.replies.refresh_buttons(rig.job.id)
         row = live_row(rig)
         assert row.buttons == [] and row.parts == [row.short], rig.job.kind
+
+
+# --- A press on the job's live message: a line of its log ---
+
+CARD = 1001  # the job's message: the first message go_live's notifier sends
+PUSHED = "5e6f7a8b9" + "c" * 31  # the commit a push made
+PUSH_BRIEF = pushed_brief(PUSHED, COMMIT_URL)
+REPLIES_BRIEF = replies_posted_brief({1: "https://x.test/r1", 3: "https://x.test/r3"}, [1, 3])
+PUSH_THEN_REPLIES = {"push_fix": PostOutcome("posted", "Pushed …", PUSH_BRIEF),
+                     "post_replies": PostOutcome("posted", "Posted …", REPLIES_BRIEF)}
+PARTIAL = (f"Partly posted replies on #{N} — GitHub refused one.\n"
+           "1: replied https://x.test/r1\n3: not seen")
+
+
+def new_texts(rig):
+    """The texts sent after the job's message (go_live sends it first)."""
+    return [text for _, text, _ in rig.tg.sent[1:]]
+
+
+def fail_edits_after_begin(rig):
+    """Once a press has begun on the job's message, every edit of that message raises."""
+    begin = rig.chat.press
+
+    async def press(job, label):
+        handle = await begin(job, label)
+        rig.tg.fail_edit.update(live_row(rig).message_ids)
+        return handle
+
+    rig.chat.press = press
+
+
+async def test_a_tap_is_one_log_entry_and_no_message(tmp_path):
+    rig = await go_live(address_rig(tmp_path))
+    rig.posting.outcomes = PUSH_THEN_REPLIES
+    await rig.tap("rv_pushpost", rig.job.id, CARD)
+    assert new_texts(rig) == []
+    [entry] = live_row(rig).log
+    assert (entry.label.text, entry.pieces, entry.pending) == (
+        "push and post", [PUSH_BRIEF, REPLIES_BRIEF], False)
+    card, text, kw = rig.tg.edits[-1]
+    assert card == CARD
+    assert text.endswith(f"\n\n— 12:22 push and post → pushed {PUSHED[:9]} · replies 1 3 posted")
+    assert [url for *_, url in kw["links"]] == [COMMIT_URL, "https://x.test/r1",
+                                                 "https://x.test/r3"]
+
+
+async def test_an_outcome_to_read_is_a_reply_and_a_word(tmp_path):
+    rig = await go_live(address_rig(tmp_path))
+    rig.posting.outcomes = {"post_replies": PostOutcome("partial", PARTIAL)}
+    await rig.reply("post replies 1 3", CARD)
+    assert new_texts(rig) == [PARTIAL] and rig.tg.sent[-1][2]["reply_to_message_id"] == CARD
+    [entry] = live_row(rig).log
+    assert (entry.label.text, [p.text for p in entry.pieces], entry.pending) == (
+        "post replies 1 3", ["partly done"], False)
+
+
+async def test_a_short_refusal_is_the_entry(tmp_path):
+    rig = await go_live(address_rig(tmp_path))
+    refusal = f"Already pushed as {HEAD[:9]}. Nothing was done."
+    rig.posting.outcomes = {"push_fix": PostOutcome("refused", refusal)}
+    await rig.tap("rv_push", rig.job.id, CARD)
+    assert new_texts(rig) == []
+    [entry] = live_row(rig).log
+    assert (entry.label.text, entry.pieces, entry.pending) == ("push", [Linked(refusal)], False)
+
+
+async def test_an_outcome_the_message_cannot_show_is_a_reply(tmp_path):
+    rig = await go_live(address_rig(tmp_path))
+    rig.posting.outcomes = {"push_fix": PostOutcome("posted", "Pushed …", PUSH_BRIEF)}
+    fail_edits_after_begin(rig)
+    await rig.tap("rv_push", rig.job.id, CARD)
+    assert new_texts(rig) == ["Pushed …"] and rig.tg.sent[-1][2]["reply_to_message_id"] == CARD
+
+
+async def test_a_command_that_raises_ends_its_entry(tmp_path):
+    rig = await go_live(address_rig(tmp_path))
+    rig.posting.error = RuntimeError("ghp_not_real leaked")
+    await rig.tap("rv_push", rig.job.id, CARD)
+    press, error = live_row(rig).log
+    assert (press.label.text, press.pieces, press.pending) == ("push", [], False)
+    assert error.label.text == "Internal error (RuntimeError); nothing was done."
+    assert new_texts(rig) == []
+
+
+async def test_a_press_cut_by_shutdown_is_not_left_pending(tmp_path):
+    rig = await go_live(address_rig(tmp_path))
+    started = asyncio.Event()
+
+    async def push_fix(ctx, job, *, anyway=False, then_post=False):
+        started.set()
+        await asyncio.Event().wait()  # until cancelled
+
+    rig.posting.push_fix = push_fix
+    await rig.replies.handle_callback("rv_push", rig.job.id, CHAT, CARD)
+    await started.wait()
+    await rig.replies.aclose()
+    [entry] = live_row(rig).log
+    assert entry.pending is False and new_texts(rig) == []  # cancelled: no internal error
+
+    await rig.tap("rv_push", rig.job.id, CARD)  # after shutdown: the command never runs
+    assert [e.pending for e in live_row(rig).log] == [False, False] and new_texts(rig) == []
+
+
+async def test_a_one_line_answer_is_a_note_a_long_one_a_message(tmp_path):
+    rig = await go_live(Rig(tmp_path))
+    await rig.reply("post 99", CARD)
+    assert new_texts(rig) == []
+    assert live_row(rig).log[-1].label.text == "Unknown number: 99. Nothing was done."
+    await rig.reply("text 1", CARD)
+    [shown] = new_texts(rig)
+    assert "\n" in shown and len(live_row(rig).log) == 1
+
+
+async def test_a_press_on_a_message_that_is_not_live_is_answered_as_today(tmp_path):
+    rig = await go_live(address_rig(tmp_path))
+    other = rig.add_job("address", 300)  # the same PR and kind; its message was never adopted
+    rig.posting.outcome = PostOutcome("posted", "Pushed …", PUSH_BRIEF)
+    await rig.tap("rv_push", other.id, 300)
+    assert [(text, kw["reply_to_message_id"]) for _, text, kw in rig.tg.sent[1:]] == [
+        ("Checking before pushing.", 300), ("Pushed …", 300)]
+    assert live_row(rig).log == [] and rig.tg.edits == []
+
+
+async def test_an_answer_with_buttons_stays_a_message(tmp_path):
+    rig = await go_live(address_rig(tmp_path))
+    protect(rig)
+    await rig.tap("rv_pushx", rig.job.id, CARD)
+    assert new_texts(rig) == [PUSH_ANYWAY_ECHO]
+    echo_id(rig.tg.sent[-1][2])  # Yes / No on it
+    assert live_row(rig).log == []
+
+
+async def test_a_claimed_echo_is_deleted_and_answered_on_the_message(tmp_path):
+    rig = await go_live(address_rig(tmp_path))
+    protect(rig)
+    rig.posting.outcomes = PUSH_THEN_REPLIES
+    await rig.tap("rv_pushx", rig.job.id, CARD)
+    echo = 1002
+    await rig.tap("rv_ok", echo_id(rig.tg.sent[-1][2]), echo)
+    assert rig.tg.deleted == [echo] and new_texts(rig) == [PUSH_ANYWAY_ECHO]
+    [entry] = live_row(rig).log
+    assert (entry.label.text, entry.pieces, entry.pending) == (
+        "push and post anyway", [PUSH_BRIEF, REPLIES_BRIEF], False)
+
+    await rig.tap("rv_pushx", rig.job.id, CARD)
+    echo = 1003
+    await rig.tap("rv_no", echo_id(rig.tg.sent[-1][2]), echo)
+    assert rig.tg.deleted == [1002, echo] and new_texts(rig) == [PUSH_ANYWAY_ECHO] * 2
+    assert live_row(rig).log[-1].label.text == "Cancelled: nothing was done."
+
+
+async def test_interrupted_posts_are_messages(tmp_path):
+    rig = await go_live(Rig(tmp_path))
+    posting = Posting(rig.store, ledgers_dir=tmp_path / "ledgers", now=lambda: T1)
+    replies = rig.router(posting, [rig.ctx])
+    rig.store.save_post(Post("p-cut", rig.job.id, SCOPE, N, HEAD, "review", "posting",
+                             T0.isoformat(), T0.isoformat(), numbers=[1, 2], event="COMMENT"))
+    await replies.start()
+    assert new_texts(rig) == [interrupted_line(SCOPE, N)]
+    assert live_row(rig).log == [] and rig.tg.edits == []
+
+
+async def test_the_dashboard_announcement_is_a_note(tmp_path):
+    rig = await go_live(address_rig(tmp_path))
+    save_post(rig, "p-push", T1)
+    await rig.replies.announce_dashboard(rig.job.id, ReplyCommand("push"), "posted")
+    assert new_texts(rig) == []
+    label = live_row(rig).log[-1].label
+    assert label == linked("🖥 Dashboard: push — done", [("done", COMMIT_URL)])
+
+
+class UkTranslator:
+    """Translates each marked text as "uk:" before it."""
+
+    async def translations(self, texts, language):
+        return {text: f"{language}:{text}" for text in texts}
+
+
+async def test_the_log_holds_translated_text(tmp_path):
+    rig = await go_live(address_rig(tmp_path, language="uk"))
+    rig.chat.translator = UkTranslator()
+    with telegram_language("uk"):
+        refusal = "Не запушено: " + model_text("the branch moved")
+    rig.posting.outcomes = {"push_fix": PostOutcome("refused", refusal)}
+    await rig.tap("rv_push", rig.job.id, CARD)
+    [entry] = live_row(rig).log
+    assert [p.text for p in entry.pieces] == ["Не запушено: uk:the branch moved"]
+    assert new_texts(rig) == []

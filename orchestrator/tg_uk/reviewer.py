@@ -130,6 +130,7 @@ TEXTS: dict[str, str] = {
         "Опубліковано в #{number} на {head} — {event}, {reviews}: {urls}",
     "Summary only": "Лише Summary",
     "Posted replies on #{number}:": "Відповіді в #{number} опубліковано:",
+    "replies {numbers} posted": "відповіді {numbers} опубліковано",
     "Partly posted replies on #{number} — {why}.": "Відповіді в #{number} опубліковано частково — {why}.",
     "Check the PR on GitHub before posting again: {url}": "Перевірте PR на GitHub, перш ніж публікувати знову: {url}",
     'Reply "{retry}" to post the rest.': 'Відповідайте "{retry}", щоб опублікувати решту.',
@@ -164,6 +165,7 @@ TEXTS: dict[str, str] = {
         "Публікацію в #{number} виконано, але GitHub не вдалося прочитати для перевірки ({error}). Перевірте PR,"
         " перш ніж публікувати знову: {url}",
     "Approved #{number} at {head} without a body: {url}": "Схвалено #{number} на {head} без тексту: {url}",
+    "{event} posted": "{event} опубліковано",
     "GitHub could not be read for #{number} ({error}): nothing posted.":
         "Не вдалося прочитати GitHub для #{number} ({error}): нічого не опубліковано.",
     "Posting on #{number} ran, but stopped on an internal error ({name}): it may have landed. Check the PR before"
@@ -248,6 +250,7 @@ TEXTS: dict[str, str] = {
         " пушити знову: {url}",
     "Not pushed to #{number}: {why}.": "Не запушено в #{number}: {why}.",
     "Pushed {sha} to #{number}: {url}": "Запушено {sha} у #{number}: {url}",
+    "pushed {sha}": "запушено {sha}",
     'Reply "post replies {numbers}" to answer the fixed threads.':
         'Відповідайте "post replies {numbers}", щоб відповісти у виправлених тредах.',
 

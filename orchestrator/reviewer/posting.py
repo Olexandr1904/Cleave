@@ -54,11 +54,14 @@ from orchestrator.reviewer.lines import (
     partial_line,
     posted_line,
     pr_closed_line,
+    pushed_brief,
     pushed_line,
     recheck_body_problem_line,
     replies_partial_line,
+    replies_posted_brief,
     replies_posted_line,
     resolved_left_out_line,
+    review_posted_brief,
     summary_landed_line,
     unverified_line,
 )
@@ -83,6 +86,7 @@ from orchestrator.reviewer.report_edit import (
 from orchestrator.reviewer.service import RepoContext, _where, utcnow
 from orchestrator.reviewer.store import ReviewerStore
 from orchestrator.tg_i18n import N_, detail, tr
+from orchestrator.tg_live import Linked
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +110,7 @@ _T = TypeVar("_T")
 class PostOutcome:
     state: str  # posted, partial, refused, failed, unverified, nothing
     text: str
+    brief: Linked | None = None  # a clean post's few words with links; None when the text says more
 
 
 @dataclass(frozen=True)
@@ -440,7 +445,10 @@ class Posting:
                               comments=plan.comments, review_ids=[r.id for r in new], urls=urls)
             self._mark_posted(post, stamp)
             text = posted_line(number, head, cmd.event, urls, plan.inline, plan.moved, plan.in_body, plan.skipped)
-            return PostOutcome("posted", text + _held_anyway(result, unknown))
+            held = _held_anyway(result, unknown)
+            says_more = held or plan.moved or plan.in_body or plan.skipped or len(urls) > 1
+            brief = None if says_more else review_posted_brief(cmd.event, urls[0] if urls else "")
+            return PostOutcome("posted", text + held, brief)
         failed = result.timed_out or result.returncode != 0
         if failed:
             why = f"{why}; {_tool_failure(result)}"
@@ -501,7 +509,8 @@ class Posting:
         if why is None:
             stamp = self._end(post, "posted", review_ids=[new[0].id], urls=[new[0].url])
             self._mark_posted(post, stamp)
-            return PostOutcome("posted", approved_line(number, head, new[0].url))
+            return PostOutcome("posted", approved_line(number, head, new[0].url),
+                               review_posted_brief("APPROVE", new[0].url))
         if unknown is not None and not new:
             why = f"GitHub said {unknown}, and shows no new review"
             self._end(post, "failed", error=why)
@@ -680,7 +689,8 @@ class Posting:
                 results, unknown = None, str(e)
             outcome = await self._replies_verified(ctx, job, post, pr, me, cmd.numbers, entries, planned, before,
                                                    left_out, results, result, unknown)
-            return dataclasses.replace(outcome, text=outcome.text + note)
+            return dataclasses.replace(outcome, text=outcome.text + note,
+                                       brief=None if note else outcome.brief)
 
     async def _replies_dry_run(self, ctx: RepoContext, values: dict[str, str], number: int, entries: list[dict],
                                prepared: dict) -> tuple[dict[int, list[str]], list[dict]]:
@@ -774,7 +784,9 @@ class Posting:
             self._mark_posted(post, stamp)
             text = replies_posted_line(number, [_landed_text(n, by_n[n], planned[n], links) if n in planned
                                                 else tr("{n}: already posted", n=n) for n in numbers])
-            return PostOutcome("posted", text + _held_anyway(result, unknown))
+            held = _held_anyway(result, unknown)
+            brief = None if held else replies_posted_brief(links, numbers)
+            return PostOutcome("posted", text + held, brief)
         problems = [f"#{n}: " + ", ".join(_unseen_text(by_n[n], kind, after, known) for kind in kinds)
                     for n, kinds in missing.items()]
         problems += [f"the tool reports a {kind} for #{n} that was not planned" for n, kind in unexpected]
@@ -889,7 +901,8 @@ class Posting:
         # A findings job has no replies: no "post replies" hint follows its push.
         posted = self._store.posted_replies(job)
         fixed = [e["n"] for e in run.replies if e.get("fixed") is True and e["n"] not in posted]
-        return PostOutcome("posted", pushed_line(number, sha, url, [] if then_post else fixed))
+        return PostOutcome("posted", pushed_line(number, sha, url, [] if then_post else fixed),
+                           pushed_brief(sha, url))
 
     async def _head_is(self, ctx: RepoContext, number: int, sha: str) -> bool:
         """Whether GitHub shows `sha` as the PR's head, read up to verify_reads times, verify_wait apart (its PR

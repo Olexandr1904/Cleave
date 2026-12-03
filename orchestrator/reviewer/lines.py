@@ -8,6 +8,7 @@ from datetime import datetime
 from orchestrator.reviewer.board import TurnChange
 from orchestrator.reviewer.models import BoardRow
 from orchestrator.tg_i18n import ENGLISH, N_, count, current_language, detail, tr
+from orchestrator.tg_live import Linked, linked
 
 # The job kinds and turn actions a line names, for tr(): an action the readiness tool names otherwise stays as is.
 _NAMES = (N_("review"), N_("recheck"), N_("address"), N_("findings"), N_("edit"), N_("draft"))
@@ -125,6 +126,11 @@ def pushed_line(number: int, sha: str, url: str, fixed: Sequence[int]) -> str:
     return text
 
 
+def pushed_brief(sha: str, url: str) -> Linked:
+    """A push in a few words, for the log of the PR's message: the hash links the commit."""
+    return linked(tr("pushed {sha}", sha=sha[:9]), [(sha[:9], url)])
+
+
 def nothing_left_line(number: int, head: str) -> str:
     return tr("Nothing left to post on #{number} at {head}: what you named is already posted.", number=number,
               head=head[:9])
@@ -148,6 +154,15 @@ def posted_line(number: int, head: str, event: str, urls: Sequence[str], inline:
 def replies_posted_line(number: int, results: Sequence[str]) -> str:
     """`results`: one line per named reply, in order."""
     return tr("Posted replies on #{number}:", number=number) + "\n" + "\n".join(results)
+
+
+def replies_posted_brief(urls: dict[int, str], numbers: Sequence[int]) -> Linked:
+    """A post of replies in a few words, for the log of the PR's message: each number in `urls`
+    links its reply. Every number is searched in turn, so one without a URL is passed over, and
+    none is linked inside another."""
+    found = linked(tr("replies {numbers} posted", numbers=_spaced(numbers)),
+                   [(str(n), urls.get(n, "")) for n in numbers])
+    return Linked(found.text, tuple(link for link in found.links if link[2]))
 
 
 def replies_partial_line(number: int, why: str, results: Sequence[str], by_hand: Sequence[str], retry: str,
@@ -248,6 +263,12 @@ def unverified_line(number: int, error: str, url: str) -> str:
 
 def approved_line(number: int, head: str, url: str) -> str:
     return tr("Approved #{number} at {head} without a body: {url}", number=number, head=head[:9], url=url)
+
+
+def review_posted_brief(event: str, url: str) -> Linked:
+    """A review post in a few words, for the log of the PR's message: the event links the review,
+    when there is a URL."""
+    return linked(tr("{event} posted", event=event), [(event, url)] if url else [])
 
 
 def github_unreadable_line(number: int, error: str) -> str:

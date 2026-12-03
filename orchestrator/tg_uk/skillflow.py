@@ -81,11 +81,14 @@ TEXTS: dict[str, str] = {
     "Plan review: no findings.": "Рев'ю плану: зауважень немає.",
     "Plan review: not made — {reason}. This plan was not checked by a reader.":
         "Рев'ю плану: не відбулося — {reason}. Цей план не перевіряв читач.",
+    "Plan review: not made — {reason} (the answer: {path}). This plan was not checked by a reader.":
+        "Рев'ю плану: не відбулося — {reason} (відповідь: {path}). Цей план не перевіряв читач.",
     "Plan review: this plan was already reviewed.": "Рев'ю плану: цей план уже перевірено.",
     "Plan review: none — this message is not the skill's stop before code.":
         "Рев'ю плану: не було — це не зупинка skill перед кодом.",
     "the reader's session failed": "сесія читача завершилася помилкою",
     "the reader's answer could not be read": "відповідь читача не вдалося прочитати",
+    "the reader's answer could not be saved": "відповідь читача не вдалося зберегти",
     "Approve publishes the change as it is; a reply goes to the session; Drop ends the run.":
         "«Схвалити» публікує зміну як є; відповідь іде в сесію; «Скасувати» завершує запуск.",
     "Approve or a reply continues the plan review (a reply is not passed to the session); Drop ends the run.":

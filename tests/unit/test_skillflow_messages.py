@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.messages import (
-    READER_FAILED, WROTE_CODE, cleave_stop_message, deferred_line, failed_line, header, interrupted_message,
+    READER_FAILED, READER_NOT_KEPT, READER_UNREADABLE, WROTE_CODE, cleave_stop_message, deferred_line, failed_line, header, interrupted_message,
     no_change_message, parked_buttons, pr_message, relay, result_note, review_already, review_findings, review_none,
     review_not_made, review_passed, stop_message, waiting_message, worktree_left_line, wrote_code_message,
 )
@@ -386,6 +386,20 @@ def test_the_one_line_forms():
                                               "This plan was not checked by a reader.")
     assert review_already() == "Plan review: this plan was already reviewed."
     assert review_none() == "Plan review: none — this message is not the skill's stop before code."
+
+def test_a_review_not_made_names_the_file_that_keeps_the_readers_answer(catalogue_uk):
+    report = Path("/n/PLAN_REVIEW.md")
+    assert review_not_made(READER_UNREADABLE, report) == (
+        "Plan review: not made — the reader's answer could not be read (the answer: /n/PLAN_REVIEW.md). This plan was"
+        " not checked by a reader.")
+    with telegram_language("uk"):
+        assert review_not_made(READER_UNREADABLE, report) == (
+            "Рев'ю плану: не відбулося — відповідь читача не вдалося прочитати (відповідь: /n/PLAN_REVIEW.md). Цей"
+            " план не перевіряв читач.")
+        assert review_not_made(READER_NOT_KEPT) == ("Рев'ю плану: не відбулося — відповідь читача не вдалося"
+                                                    " зберегти. Цей план не перевіряв читач.")
+    assert review_not_made(READER_NOT_KEPT) == ("Plan review: not made — the reader's answer could not be saved. This"
+                                                " plan was not checked by a reader.")
 
 def test_the_block_sits_between_the_first_line_and_the_skills_text(run):
     message = waiting_message(run, 'Problem\nWaiting for "ok"', Path("/n"), review_passed())

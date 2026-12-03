@@ -28,6 +28,7 @@ ANSWER_LIMIT = 300      # characters of the author's answer line in a message
 WROTE_CODE = "the session wrote code before the plan was approved"     # a stop reason: plain English
 READER_FAILED = N_("the reader's session failed")
 READER_UNREADABLE = N_("the reader's answer could not be read")
+READER_NOT_KEPT = N_("the reader's answer could not be saved")
 # The leading "stopped" as the status reader finds it, with the markup and the colon around it.
 _STOPPED = re.compile(r"^[\W_]*stopped(?![^\W_])[\s`*_~\])]*:?[\s`*_~]*", re.IGNORECASE)
 
@@ -74,8 +75,12 @@ def review_passed() -> str:
     return tr("Plan review: no findings.")
 
 
-def review_not_made(reason: str) -> str:
-    """`reason`: READER_FAILED or READER_UNREADABLE."""
+def review_not_made(reason: str, report: Path | None = None) -> str:
+    """`reason`: READER_FAILED, READER_UNREADABLE or READER_NOT_KEPT. `report`: the file that keeps the reader's
+    answer that could not be read."""
+    if report is not None:
+        return tr("Plan review: not made — {reason} (the answer: {path}). This plan was not checked by a reader.",
+                  reason=tr(reason), path=report)
     return tr("Plan review: not made — {reason}. This plan was not checked by a reader.", reason=tr(reason))
 
 

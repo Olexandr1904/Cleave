@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import logging
+from pathlib import Path
 
 import pytest
 
@@ -191,16 +193,72 @@ async def test_an_answer_that_cannot_be_read_twice_says_so(tmp_path):
     rig.plan("PLAN.md", "the fix")
     run = await rig.go()
     assert len(readers(rig)) == 2 and run.state == "waiting"
-    assert "Plan review: not made — the reader's answer could not be read." in rig.notifier.sent[-1].text
-    assert not (rig.notes / "PLAN_REVIEW.md").exists()
+    report = rig.notes / "PLAN_REVIEW.md"
+    assert (f"Plan review: not made — the reader's answer could not be read (the answer: {report}). This plan was"
+            " not checked by a reader." in rig.notifier.sent[-1].text)
+    assert report.read_text() == "Looks good."             # the second answer, kept where the operator looks
 
 
-async def test_a_review_file_that_cannot_be_written_counts_as_a_failed_reader(tmp_path):
+async def test_an_unreadable_answer_that_cannot_be_kept_is_not_named(tmp_path, caplog):
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, "I think it is fine.", "Looks good."])
+    (rig.notes / "PLAN_REVIEW.md").mkdir(parents=True)
+    with caplog.at_level(logging.WARNING, logger="orchestrator.skillflow.review"):
+        run = await rig.go()
+    assert run.state == "waiting"
+    assert ("Plan review: not made — the reader's answer could not be read. This plan was not checked by a reader."
+            in rig.notifier.sent[-1].text)
+    assert "PLAN_REVIEW.md" in caplog.records[-1].getMessage()
+
+
+async def test_a_review_file_that_cannot_be_written_counts_as_a_failed_reader(tmp_path, caplog):
     rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, PASS, PASS])
     (rig.notes / "PLAN_REVIEW.md").mkdir(parents=True)
-    run = await rig.go()
+    with caplog.at_level(logging.WARNING, logger="orchestrator.skillflow.review"):
+        run = await rig.go()
     assert len(readers(rig)) == 2 and (run.state, run.phase) == ("waiting", "work")
-    assert "Plan review: not made — the reader's session failed." in rig.notifier.sent[-1].text
+    assert "Plan review: not made — the reader's answer could not be saved." in rig.notifier.sent[-1].text
+    assert len(caplog.records) == 2 and all(f"reader {n}'s answer not written to PLAN_REVIEW.md" in r.getMessage()
+                                            for n, r in enumerate(caplog.records, 1))
+
+
+async def test_a_failed_reader_leaves_its_error_in_the_log(tmp_path, caplog):
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, RuntimeError("boom"), PASS])
+    rig.plan("PLAN.md", "the fix")
+    with caplog.at_level(logging.WARNING, logger="orchestrator.skillflow.review"):
+        run = await rig.go()
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING
+    assert all(part in record.getMessage() for part in (run.id, run.scope, "ACME-1", "reader 1", "boom"))
+
+
+async def test_an_unreadable_answer_leaves_its_start_in_the_log(tmp_path, caplog):
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, "I think\nit is fine." + "x" * 400, PASS])
+    rig.plan("PLAN.md", "the fix")
+    with caplog.at_level(logging.WARNING, logger="orchestrator.skillflow.review"):
+        await rig.go()
+    [record] = caplog.records
+    message = record.getMessage()
+    assert "reader 1" in message and "I think it is fine." in message and "\n" not in message
+    assert "x" * 281 in message and "x" * 282 not in message           # the first 300 characters of it
+
+
+async def test_an_environment_file_that_cannot_be_checked_leaves_the_reader_without_it(tmp_path, monkeypatch, caplog):
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, PASS])
+    rig.plan("PLAN.md", "the fix")
+    is_file = Path.is_file
+
+    def denied(path):
+        if path.name == "environment.md" and rig.runs_dir in path.parents:
+            raise PermissionError(13, "Permission denied")
+        return is_file(path)
+
+    monkeypatch.setattr(Path, "is_file", denied)
+    with caplog.at_level(logging.WARNING, logger="orchestrator.skillflow.review"):
+        run = await rig.go()
+    [reader] = readers(rig)
+    assert reader["add_dirs"] == [] and "environment facts" not in reader["prompt"]
+    assert (run.state, run.phase) == ("waiting", "work") and "Plan review: no findings." in rig.notifier.sent[-1].text
+    assert "PermissionError" in caplog.text
 
 
 async def test_a_usage_limit_during_the_reader_defers_the_run_in_its_review_step(tmp_path):

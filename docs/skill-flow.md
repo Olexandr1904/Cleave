@@ -71,12 +71,13 @@ skill_flow:
   gate_rounds: 2
   effort: xhigh
   timeout_seconds: 14400
+  plan_review: true
 ```
 
 | Field | Default | Meaning |
 |---|---|---|
 | `ticket_flow` | `staged` | `staged`: only the staged flow. `both`: the skill flow too, and the comparison of the two. `skill`: only the skill flow. `both` and `skill` need a `skill_flow` section (`ticket_flow 'skill' needs a skill_flow section`). `both` works on GitHub repos only (`ticket_flow 'both' supports only GitHub repos in this version`); `skill` on GitHub and GitLab, with the GitLab URL rules in [GitLab](#gitlab). Any other value: `ticket_flow must be 'staged', 'both' or 'skill' (got 'x')`. |
-| `bug_skill`, `task_skill` | — | The skill names the session calls with the Skill tool. A letter or digit, then letters, digits, `_`, `:` or `-`. A name that starts with `cleave:` is one of Cleave's own two skills, `cleave:fix-this` or `cleave:implement-this` (see [Cleave's skills](#cleaves-skills)); another `cleave:` name is refused (`skill_flow.bug_skill: Cleave has no skill 'cleave:fix' (it has cleave:fix-this and cleave:implement-this)`). Any other name is a skill of the repo or of a plugin installed for the host user (`plugin:skill` works). One of the two may be Cleave's and the other the repo's own. With a Cleave skill, `environment_file` is needed, and `notes_dir` must be `ai_instructions/{key}`, where the skills' text writes (`skill_flow.notes_dir must be 'ai_instructions/{key}' when a skill is Cleave's (got '.notes/{key}')`). |
+| `bug_skill`, `task_skill` | — | The skill names the session calls with the Skill tool. A letter or digit, then letters, digits, `_`, `:` or `-`. A name that starts with `cleave:` is one of Cleave's own two skills, `cleave:fix-this` or `cleave:implement-this` (see [Cleave's skills](#cleaves-skills)); another `cleave:` name, `cleave:review-plan` among them, is refused (`skill_flow.bug_skill: Cleave has no skill 'cleave:fix' (it has cleave:fix-this and cleave:implement-this)`). Any other name is a skill of the repo or of a plugin installed for the host user (`plugin:skill` works). One of the two may be Cleave's and the other the repo's own. With a Cleave skill, `environment_file` is needed, and `notes_dir` must be `ai_instructions/{key}`, where the skills' text writes (`skill_flow.notes_dir must be 'ai_instructions/{key}' when a skill is Cleave's (got '.notes/{key}')`). |
 | `environment_file` | `""` | The repo's environment file for Cleave's skills: the facts of the repo and the host they read (how to read the tracker, the build, test and lint commands, how to run the app, the worktree and branch conventions, known traps). A path relative to the directory of the repo's YAML, not absolute and without `..` (`skill_flow.environment_file must be a path beside the repo's YAML, without '..' (got '../app.environment.md')`). Whenever it is set, it must name a file when the config is loaded (`skill_flow.environment_file names no file: app.environment.md`); with a Cleave skill it must be set (`skill_flow.environment_file is needed when a skill is Cleave's`). It may stay set while both skills are the repo's own: going back to them is then a change of the two names alone. Give it a name that does not end in `.yaml`: every `*.yaml` file in `repos/` is read as a repo's config. Its path is read at start; the file itself at each run's prepare, so an edit of it reaches the next run without a restart. The session is given the whole file: keep no secret in it. Start from `plugins/cleave/skills/fix-this/environment.example.md` in Cleave's repo. |
 | `bug_types` | `[Bug]` | The issue types that get `bug_skill`. A list. |
 | `notes_dir` | — | The skill's notes directory for a ticket, relative to the checkout. Must hold `{key}` (the ticket key) and no other placeholder, no `..`. Cleave writes the ticket's files to `<notes_dir>/ticket/` and reads the PR description from `<notes_dir>/PR_DESCRIPTION.md`. |
@@ -88,14 +89,15 @@ skill_flow:
 | `gate_rounds` | `2` | How many times a failing gate goes back to the session for a fix. `0`: none. |
 | `effort` | `""` | Passed to `claude --effort`. Empty: the CLI's default. |
 | `timeout_seconds` | `14400` | The wall-clock limit of one session turn. A turn over it stops the run (`session failed`). |
+| `plan_review` | `true` | Whether a reader checks the plan of a manual run of a Cleave skill before you get its stop before code (see [Plan review](#plan-review)). `true` or `false`; anything else is refused (`skill_flow.plan_review must be true or false (got 1)`). `false` turns the review off for the repo: no reader, no review block in the messages, and the first prompt without the sentence on the stop's closing line. Read at each turn's end, from the config loaded at start: a change takes effect at the next restart, and a review already under way is finished. |
 
 The base branch is the repo's `vcs.default_branch`. The mode is the daemon's, read when a run is prepared for its first turn. In auto mode Cleave passes the skill its `unattended` argument; in manual mode it does not, tells the session to keep the skill interactive (never `unattended`, every stop and question of that mode made, the stop before code included), and adds a note that the final message of each turn is relayed to you and your reply comes back. A hook in Cleave's settings file for a manual run's session refuses a Skill call that passes `unattended` (sessions told only that they run inside an orchestrator added it themselves and skipped the stop before code). Whether the skill stops before code, and waits for your Approve, is the skill's own behaviour in its interactive mode.
 
 ## Cleave's skills
 
-Cleave's repo carries two skills, `fix-this` and `implement-this`, in a Claude Code plugin named `cleave`: `plugins/cleave/`. A repo whose config names `cleave:fix-this` or `cleave:implement-this` needs nothing of Cleave's in its checkout: the environment file of Cleave's skills sits beside its YAML (`environment_file`). When both skills are Cleave's, the checkout needs no environment file, and `required_files` lists only what its build needs; when one is the repo's own, that skill still reads its own environment file in the checkout (the repo's `fix-this/environment.md`, for its own `fix-this` or `implement-this`), and `required_files` should keep naming it. The CLI calls a skill of the plugin with the plugin's prefix, `cleave:fix-this`; a repo's own `fix-this` stays callable by its bare name beside it, so the two are told apart by the prefix alone.
+Cleave's repo carries two skills a repo can name, `fix-this` and `implement-this`, in a Claude Code plugin named `cleave`: `plugins/cleave/`. The plugin's third skill, `review-plan`, is the plan reader's ([Plan review](#plan-review)): no repo names it. A repo whose config names `cleave:fix-this` or `cleave:implement-this` needs nothing of Cleave's in its checkout: the environment file of Cleave's skills sits beside its YAML (`environment_file`). When both skills are Cleave's, the checkout needs no environment file, and `required_files` lists only what its build needs; when one is the repo's own, that skill still reads its own environment file in the checkout (the repo's `fix-this/environment.md`, for its own `fix-this` or `implement-this`), and `required_files` should keep naming it. The CLI calls a skill of the plugin with the plugin's prefix, `cleave:fix-this`; a repo's own `fix-this` stays callable by its bare name beside it, so the two are told apart by the prefix alone.
 
-**The run's copy.** At the prepare ([How a run goes](#how-a-run-goes)), a run of a Cleave skill gets its own copy of the plugin, `skill/runs/<run id>/plugin/` ([Where things live on the host](#where-things-live-on-the-host)): `plugins/cleave/` copied from Cleave's checkout, with the repo's environment file copied in as `skills/fix-this/environment.md`, where both skills read it. A prepare that runs again replaces the copy whole. Every turn of the run, a resumed one too, starts the CLI with `--plugin-dir` and that copy, and the first prompt's first line says whose skill it is: `` Run Cleave's skill `cleave:fix-this` with the Skill tool. Arguments: `ACME-1` `` (for a repo's own skill, `` Run this repo's skill `fix-this` … ``, and no `--plugin-dir`).
+**The run's copy.** At the prepare ([How a run goes](#how-a-run-goes)), a run of a Cleave skill gets its own copy of the plugin, `skill/runs/<run id>/plugin/` ([Where things live on the host](#where-things-live-on-the-host)): `plugins/cleave/` copied from Cleave's checkout, with the repo's environment file copied in as `skills/fix-this/environment.md`, where both skills read it, and without `skills/review-plan/`: the run's session cannot call the reader's skill. A prepare that runs again replaces the copy whole. Every turn of the run, a resumed one too, starts the CLI with `--plugin-dir` and that copy, and the first prompt's first line says whose skill it is: `` Run Cleave's skill `cleave:fix-this` with the Skill tool. Arguments: `ACME-1` `` (for a repo's own skill, `` Run this repo's skill `fix-this` … ``, and no `--plugin-dir`).
 
 The plugin and the environment file are copied from disk at each prepare: a change of a skill (a commit in Cleave's checkout) or of the environment file reaches the runs prepared after it, without a restart. A run that has its session keeps its copy until it ends, across restarts and Cleave upgrades.
 
@@ -109,6 +111,114 @@ The plugin and the environment file are copied from disk at each prepare: a chan
 - `Cleave's skills not copied for the run: PermissionError`: the environment file was there, but making the copy failed (Cleave's plugin, the run's directory, or reading the file); the reason names only the error's class.
 
 Approve prepares again.
+
+## Plan review
+
+In manual mode a run of a Cleave skill stops before code: the session sends its plan and waits for your Approve. Before that message reaches you, Cleave has the plan read by **the reader**: a separate `claude` session that did not write the plan and can only read. The reader checks the plan against the ticket and the code. Its findings go once to the session that wrote the plan, **the author**, which fixes the plan or rejects each finding with its reason. Then you get the stop with every finding in the reader's words and the author's answer beside it. With no findings, the message says so in one line.
+
+### When a plan is reviewed
+
+The end of a turn starts a review when all of these hold:
+
+- the run's skill is Cleave's (`cleave:fix-this` or `cleave:implement-this`), and the run was prepared in manual mode;
+- `skill_flow.plan_review` is on for the repo (the default);
+- the session's final message has no status line, so it would park the run as `waiting` ([How a run goes](#how-a-run-goes));
+- the message is the skill's stop before code: its last line that is not blank holds the skills' closing line `Waiting for "ok"`, in any case, with any markup or kind of quotes around the `ok`;
+- the plan files differ from the ones last reviewed in this run.
+
+The plan files are `INVESTIGATION.md` and `PLAN.md` for `cleave:fix-this`, and `PLAN_CHECK.md` and `PLAN.md` for `cleave:implement-this`, in the notes directory. Cleave keeps one hash over those of them that exist, in the run. A stop whose plan files are all missing is reviewed too: the reader reports what is missing.
+
+Cleave knows the stop before code by its closing line alone, never by the files on disk: `implement-this` writes `PLAN_CHECK.md` before the questions it asks while it still plans, and an earlier run's `PLAN.md` may still lie in the notes directory. So the first prompt of a manual run of a Cleave skill also says `` The skill's message of its stop before code ends with its line `Waiting for "ok"`: write that line last, in English, exactly so. `` With `plan_review: false` the first prompt does not have that sentence.
+
+A plan counts as reviewed once its review is made: after findings, the plan as the author left it in its answer; after no findings, the plan as it was at the stop. When the session stops again before code with plan files that have not changed since, the stop is not reviewed again, and its message carries `Plan review: this plan was already reviewed.` (you asked a question, say, and the session answered and sent its stop again). A plan your reply made the author change is a new plan: its next stop is reviewed. A review that was not made (below) marks no plan as reviewed: the same plan is read again at its next stop.
+
+### The reader
+
+The reader runs Cleave's skill `cleave:review-plan` (`plugins/cleave/skills/review-plan/SKILL.md`, which holds its method) with the ticket key and the skill whose plan it reads. It is a new session each time, never resumed. Its prompt gives it the ticket directory, the notes directory and the plan files found there, the base branch, the run's copy of the repo's environment file when the run has one, and the author's final message, the one you are about to be asked to approve. It gets nothing else of the author's: no session, no transcript, no `REPORT.md`. It reads the code itself, at the base branch. For `implement-this` it also finds the plan that the author's message names on its `Plan` line.
+
+It reports only a defect that would make the change wrong or the plan impossible to carry out, each with its evidence in the code: a file, symbol or "currently" claim the code does not bear out, a broken hop in a bug's causal chain, a regression test that would not be red today, a consumer the plan does not name and would break, a message to you that says something other than the plan. Style, naming, length and a better design are not findings, and "no findings" is the expected answer for most plans. It reports at most five findings, the most serious first; of a longer answer Cleave keeps the first five.
+
+- **Where its skill comes from.** The reader loads Cleave's plugin as it is in Cleave's checkout (`plugins/cleave/`), not the run's copy, so a change of `review-plan` (a commit there) reaches the next reader without a restart. A run's copy never holds `review-plan` ([Cleave's skills](#cleaves-skills)), so the author's session cannot run the reader's method on its own plan. A run prepared before Cleave had the reader is reviewed all the same.
+- **Where and how long.** It runs in the skill checkout, on the run's model and the repo's `skill_flow.effort`, for at most 30 minutes and 200 turns. A reader that runs out of time fails.
+- **No build slot.** It builds nothing, so it does not hold the build slot ([How a run goes](#how-a-run-goes)): no staged build stage waits for it. The runner still works one run at a time, so the next queued run waits for the reader as it waits for a session turn.
+- **Its cost.** Its cost, turns and tokens are added to the run's. The skill side's tokens in [the comparison message](#the-comparison-message) include them, and `reader_cost_usd` in the run's data holds the readers' share of its `cost_usd`.
+- **Its files.** Its settings file, progress lines and raw output are in `reader/` in the run's directory ([Where things live on the host](#where-things-live-on-the-host)). What it may do is in [Security](#security).
+
+### The review step
+
+The review is a step of the run, `review`, between the turn that ended in the stop and your message for it. The run stays `running` through it. Until that message is on its way to you, the author's session gets nothing but the reader's findings: not your `ok`, not your reply, and not Cleave's "Continue where you stopped."
+
+1. **The stop is held.** Cleave keeps the author's final message in the run and moves the run to its `review` step.
+2. **The reader reads the plan.** Its answer starts with `Status: PASS` or `Status: FINDINGS`, and each finding follows as a numbered block: a one-line title, where it is in the plan, the evidence and what would go wrong. Cleave writes the answer to `PLAN_REVIEW.md` in the notes directory.
+   - With no findings, you get the stop as the author sent it, with `Plan review: no findings.`
+   - A reader that fails, or whose answer Cleave cannot read, is run once more. When the second fails too, you get the stop as the author sent it, with `Plan review: not made — <reason>. This plan was not checked by a reader.` A broken reader never holds the run.
+   - A usage limit or a failing `claude` login defers the run, as a turn's does ([What parks a run](#what-parks-a-run)); when the run is due, the reader starts again.
+3. **The author answers, once.** With findings, Cleave resumes the author's session with one message. It says that the message is Cleave's, not yours, that it answers and approves nothing, and that the session writes no code and makes no branch and no worktree. For each finding the session first tries to refute it from the code, then changes the plan in the notes directory or rejects the finding with its reason. It ends the turn with one line per finding (`1: fixed — …` or `1: rejected — …`), a line `---`, and its stop message again, for the plan as it now is. This is an ordinary turn of the session, in the build slot: its usage counts, a limit defers the run, and a failed turn stops it.
+4. **You get the message.** Cleave splits the answer at the `---` line: the lines above it are the answers, and what follows is the session's message, read as any turn's end. The plan as the author left it is not read again: it counts as reviewed.
+
+The session's message decides which message you get:
+
+- a question, which is the stop before code again in the usual case: the message for a question, with the review block;
+- the skill's own stop (`stopped`), or a result with no change in the worktree (a finding undid the cause, say): that stop's or result's message, with the review block;
+- a result with a change in the worktree: the session wrote code before you approved its plan. Cleave publishes nothing. The run stops in its commit step, and the message shows `— stopped, waiting for you: the session wrote code before the plan was approved`, the review block, the session's report and "Approve publishes the change as it is; a reply goes to the session; Drop ends the run."
+
+An answer without the `---` line, or with no answer line above it, is the session's message whole: no finding has an answer, and each shows `→ no answer from the session`.
+
+### What you see
+
+The first line and the closing line of the message are as they would be without the review. The review block comes between the first line and the skill's text:
+
+```
+ACME-1 · skill run (cleave:fix-this) — waiting for your answer: reply or tap below
+
+Plan review: 2 findings (full text: <notes>/PLAN_REVIEW.md)
+1. <the reader's title> → fixed: <the author's line>
+2. <the reader's title> → rejected: <the author's line>
+
+<the skill's stop message, for the plan as it now is>
+
+Notes: <path>
+Reply to answer, or tap Approve to say ok; Drop ends the run.
+```
+
+Each title is the reader's own, taken from its answer as Cleave keeps it in the run: the author cannot drop, soften or reword a finding. A title is cut at 200 characters and an author's line at 300, each with a closing `…`. Both are a model's text and are translated as the skill's text is (**Language** in [Messages](#messages)); Cleave's own words follow `telegram.language`. `PLAN_REVIEW.md` holds the reader's whole answer, or its first five findings when it gave more. The author's session works in the same directory and can change that file; the titles in the message stay the reader's.
+
+The block's forms:
+
+| Block | When |
+|---|---|
+| `Plan review: 2 findings (full text: <path>)`, then one line per finding | The reader found something. Each line ends with the author's answer: `→ fixed: <its words>` or `→ rejected: <its words>` (`→ fixed` or `→ rejected` when it gave no words), or `→ no answer from the session` when the answer has no line for that finding. |
+| `Plan review: no findings.` | The reader found nothing. |
+| `Plan review: not made — the reader's session failed. This plan was not checked by a reader.` | The second reader failed too, or its answer could not be written to the notes directory. |
+| `Plan review: not made — the reader's answer could not be read. This plan was not checked by a reader.` | The second reader's answer did not start with its status line, or its findings were not numbered 1, 2, 3… |
+| `Plan review: this plan was already reviewed.` | A stop before code whose plan files have not changed since their review. |
+| `Plan review: none — this message is not the skill's stop before code.` | Any other question of the run, until its first stop before code has gone out; later questions carry no line. |
+
+The last form is what shows a missed stop: a message that reads like a plan and carries that line was not recognised as the stop before code, and its plan was not reviewed. To have it reviewed, reply asking the session to send its stop again, ending with `Waiting for "ok"`.
+
+### Approve, a reply and Drop
+
+On a message with a review block, Approve, a reply and Drop work as on the same message without one ([Replies and buttons](#replies-and-buttons)): Approve says `ok` to the message as you see it, for the plan as the author left it; a reply goes to the session; Drop ends the run.
+
+On the message `the session wrote code before the plan was approved`:
+
+- Approve publishes the change as it is: the run continues from its commit step, where Cleave asks the session to commit, then runs its checks, gates, push and PR ([What Cleave checks before it publishes](#what-cleave-checks-before-it-publishes)). The answer is `ACME-1 · Continuing from the commit step.`
+- A reply goes to the session and takes the run back to its work step.
+- Drop ends the run.
+
+Each of the three is your decision, made with the findings, the answers and the session's report in front of you.
+
+**Inside the review step**, before you have the stop's message, two things park the run with its step kept and the author's message held:
+
+- a restart: the run is `interrupted`, with `— interrupted by a restart at the review step; waiting for you`;
+- Cleave's own stop: the run is `stopped`, with a reason such as `session failed: …` for a failed answer turn, `deferred 3 times (usage limit or claude login)`, or `worktree state not read: …` when the answer's result could not be checked. The message closes with "Approve or a reply continues the plan review (a reply is not passed to the session); Drop ends the run."
+
+On either, Approve and a reply both continue the review where it stopped: a reader that had not answered starts again; an answer turn that had not ended is sent again, with the line that says the previous turn was cut short in front; an answer already received is read again, with no session call. Neither reaches the session as your `ok`, and the text of a reply is not kept: send it again on the stop's message. The answers:
+
+- Approve, or a reply that is one OK word: `ACME-1 · The plan review continues; the stop before code comes next.`
+- any other reply: `ACME-1 · The plan review continues; your reply was not passed to the session. Reply to the stop before code when it comes.`
+
+Drop ends the run as on any message.
 
 ## A repo on `skill`
 
@@ -310,7 +420,7 @@ At start the runner waits for the first round of credential checks (two minutes 
 | State | Meaning |
 |---|---|
 | `queued` | Waiting for the runner: new, approved or replied to. |
-| `running` | The prepare, a session turn (the commit turn included) or the commit check is going on; or the push and the PR, when Approve continues a run at its push step. |
+| `running` | The prepare, a session turn (the commit turn included) or the commit check is going on; or a plan review (its reader, and the author's answer); or the push and the PR, when Approve continues a run at its push step. |
 | `gates` | Cleave's gates and their fix turns are running, and then the push and the opening of the PR straight after them. |
 | `waiting` | The session asked you something. Parked. |
 | `stopped` | The skill stopped, or Cleave stopped the run (below). Parked. |
@@ -321,7 +431,7 @@ At start the runner waits for the first round of credential checks (two minutes 
 | `failed` | An error in Cleave itself. Final. |
 | `dropped` | You dropped it, or a comparison verdict other than skill ended it (`comparison verdict: staged`). Final. |
 
-A run moves through four steps: work, commit, gates, push. It parks in the step it stopped at, and Approve continues it from there.
+A run moves through four steps: work, commit, gates, push. A manual run of a Cleave skill also has a review step, from the turn that ends in its stop before code until you get that stop's message ([Plan review](#plan-review)). It parks in the step it stopped at, and Approve continues it from there.
 
 ### What parks a run
 
@@ -350,6 +460,7 @@ After a turn that did not end normally (a limit, a failed login, a crash, a rest
 - a cut first turn with a reply since: the same, resuming the session;
 - a cut first turn with nothing since: only Cleave's "Continue where you stopped.", resuming the session;
 - a cut commit turn: the commit request is sent again, with the cut-short line in front;
+- a cut answer turn of a plan review: the reader's findings are sent again, with the cut-short line in front;
 - a cut gate-fix turn: the commit check and the gates run again first, and when a gate still fails the fix request goes out, with the cut-short line in front.
 
 "Continue where you stopped." goes on to say that the message is Cleave's, not yours: it answers and approves nothing, and a stop or question of the skill's for you still comes. A bare "Continue" was once taken as consent and went past the stop before code.
@@ -371,7 +482,9 @@ The first line says what happened and whether you need to do anything now: `wait
 | The session asks | `— waiting for your answer: reply or tap below`, its text, `Notes: <path>`, "Reply to answer, or tap Approve to say ok; Drop ends the run." | Approve, Drop |
 | The skill stops | `— stopped, waiting for you: <condition>`, its text, the notes path, "Reply to answer, or tap Approve to say ok; Drop ends the run." | Approve, Drop |
 | Cleave stops the run | `— stopped, waiting for you: <reason>`, the details (a failing gate's output, say), "Approve tries this step again; a reply goes to the session; Drop ends the run." | Approve, Drop |
-| After a restart | `— interrupted by a restart at the <step> step; waiting for you`, "Approve continues it; Drop ends it." | Approve, Drop |
+| Cleave stops the run in its review step | `— stopped, waiting for you: <reason>`, "Approve or a reply continues the plan review (a reply is not passed to the session); Drop ends the run." See [Plan review](#plan-review) | Approve, Drop |
+| The session wrote code in its answer to a plan review | `— stopped, waiting for you: the session wrote code before the plan was approved`, the review block, its text, the notes path, "Approve publishes the change as it is; a reply goes to the session; Drop ends the run." | Approve, Drop |
+| After a restart | `— interrupted by a restart at the <step> step; waiting for you`, where the step is `work`, `review`, `commit`, `gates` or `push`; "Approve continues it; Drop ends it." | Approve, Drop |
 | A result with `needs user: yes` and a change, on `both` | `— <outcome>: Cleave publishes it now (commit, gates, draft PR); nothing to do now`, its text, the notes path, "What the skill needs from a person is in its report (above, and REPORT.md in the notes). Next: the draft PR message, then the comparison message with the verdict buttons." The run does not wait: the skill's `needs user: yes` is work for a person that its report lists, such as a check on a device after the PR | none |
 | The same, on `skill` | `— <outcome>: Cleave publishes it now (commit, gates, PR); nothing to do now`, its text, the notes path, "What the skill needs from a person is in its report (above, and REPORT.md in the notes). Next: the PR message." | none |
 | No change, on `both` | `— <outcome> (no change): nothing to publish, nothing to do now`, then `No worktree at <path>.` when nothing is at `worktree_dir`, its text, the notes path, "A reply resumes the session; otherwise the comparison message comes once the staged side is at rest." | none |
@@ -382,6 +495,8 @@ The first line says what happened and whether you need to do anything now: `wait
 | Failed, on `both` | `— failed: <reason>; nothing to do now`, "The run has ended. Next: the comparison message, once the staged side is at rest." | none |
 | Failed, on `skill` | `— failed: <reason>; nothing to do now`, `The run has ended. Send "analyze ACME-1" to run the ticket again.`; when its PR was opened before it failed, `The run has ended; its PR stands: <url>. Send "analyze ACME-1" to run the ticket again: that opens another PR.` | none |
 | A worktree Cleave could not remove | `— worktree left at <path> (nothing urgent): <why>`, "Cleave does not try again: remove it by hand once you no longer need its changes." | none |
+
+On a manual run of a Cleave skill, a question, the skill's stop and a result with no change can carry a plan review block between the first line and the skill's text (see [Plan review](#plan-review)).
 
 A run parks whether or not Telegram answers. A message that cannot go out is sent again once Telegram is back, in order. A message in several parts goes on from the part that failed: the parts already out are not sent again, and Approve and Drop count on all of its parts.
 
@@ -411,6 +526,8 @@ What each state takes:
 | `queued`, `deferred` | no | no | yes |
 | `running`, `gates` | no | no | no |
 | `pr_open`, `failed`, `dropped` | no | no | no |
+
+A run `stopped` or `interrupted` in its review step takes Approve and a text reply differently: both continue the plan review, and the reply is not passed to the session (see [Plan review](#plan-review)).
 
 Every reply and tap gets one answer, as a reply: what was done (`ACME-1 · Approved — the session goes on.`, `ACME-1 · Got it — the session continues with your reply.`, `ACME-1 · Continuing from the gates step.`, `ACME-1 · Dropped. Nothing was pushed.`), or why nothing was (the run is working or finished, that is not its newest message, its newest has not gone out yet, the reply is too old). So a second tap on Approve is answered that the run is working, and nothing is done twice.
 
@@ -562,7 +679,8 @@ Everything is under the directory of `reviewer.db`: `~/CleaveData/reviewer/` by 
                                        label scan skips (skill_skips)
   skill/
     repos/acme/app/                    the skill checkout, made by hand
-      ai_instructions/ACME-1/          notes_dir: ticket/, the skill's notes, REPORT.md, PR_DESCRIPTION.md
+      ai_instructions/ACME-1/          notes_dir: ticket/, the skill's notes, PLAN_REVIEW.md, REPORT.md,
+                                       PR_DESCRIPTION.md
       .claude/worktrees/ACME-1/        worktree_dir: the ticket's worktree, made by the skill
     repos/acme/app.courier.git/        Cleave's courier
     runs/<run id>/
@@ -572,6 +690,9 @@ Everything is under the directory of `reviewer.db`: `~/CleaveData/reviewer/` by 
       session/settings.json            the deny rules the session runs with (and, in manual mode, the hook)
       session/progress.log             every turn's progress lines
       session/stream-<n>.jsonl         the CLI's raw output of turn n
+      reader/settings.json             the plan reader's sandbox and deny rules
+      reader/progress.log              every reader's progress lines
+      reader/stream-<n>.jsonl          the CLI's raw output of the run's reader n
 ```
 
 A repo's environment file is not under this directory: it sits in the config directory, beside the repo's YAML (`config-live/projects/<project>/repos/`), and each run of a Cleave skill gets a copy of it in its `plugin/`.
@@ -603,8 +724,9 @@ A restart does not stop a verdict: the next start carries out a `deciding` compa
   - Cleave's own git calls in the checkout and its worktrees (the move to the base branch, the status and commit checks, the worktree removal) carry no token and run no hook and no fsmonitor, but the other settings of the checkout's git config, which the session can write, still apply to them (a filter driver it sets runs inside Cleave's call);
   - the gate commands run the session's code;
   - a later session in the same checkout loads whatever the checkout's own Claude Code settings (`.claude/settings.json`) hold, hooks included;
-  - with no sandbox, the session can write to its run's own copy of the plugin (`plugin/`), which its later turns load, and to `plugins/cleave/` in Cleave's checkout, which each run of a Cleave skill prepared later copies: the same reach it already had over the checkout's `.claude/` and the host user's `~/.claude/`, not a new one.
+  - with no sandbox, the session can write to its run's own copy of the plugin (`plugin/`), which its later turns load, and to `plugins/cleave/` in Cleave's checkout, which each run of a Cleave skill prepared later copies and each plan reader loads: the same reach it already had over the checkout's `.claude/` and the host user's `~/.claude/`, not a new one.
 - The PR description and the commits are the session's, published under the account of the repo's token.
+- The plan reader ([Plan review](#plan-review)) can only read. It has no Write, Edit, NotebookEdit or Agent tool and no web tool, and its Bash runs only git's read-only subcommands (`show`, `diff`, `log`, `merge-base`, `ls-tree`, `ls-files`, `rev-parse`, `cat-file`, `status`), under reviewer mode's deny rules. Unlike the session, it runs in the CLI's Bash sandbox, with no command let out of it: no write anywhere, no network, and no read outside its working directories (the skill checkout, and the directory of the run's copy of the environment file). Cleave's `.env` and config directory are refused to its Read tool and to the sandbox, as they are to the session, and so is `~/.git-credentials`; its environment holds no forge, tracker, Telegram or Claude API token, and no MCP server loads.
 
 ## Known limits
 
@@ -623,3 +745,7 @@ A restart does not stop a verdict: the next start carries out a `deciding` compa
 - **What Cleave's skills assume of a repo.** Their text assumes the notes directory `ai_instructions/<KEY>/` (the config holds `notes_dir` to it), a base branch named `develop` (`implement-this`), and `.github/copilot-instructions.md` for the list of shared base-layer files.
 - **A trap a session writes down stays in its run.** `fix-this` tells the session to write a trap it finds during a run into `environment.md`. With Cleave's skills that file is the run's copy, `skill/runs/<run id>/plugin/skills/fix-this/environment.md`, so no later run reads the note: copy what you want to keep into the config's file. Cleave does not compare the two. Whether the CLI lets a session write to that file at all has not been checked on a host.
 - **The plugins Cleave's skills call are not checked.** Both call skills of the `superpowers` plugin, and the code review skill that comes with the CLI, by name. Cleave does not check that `superpowers` is installed for the host user ([deploy/README.md](../deploy/README.md#skill-flow-host-prerequisites), step 2).
+- **No plan review in auto mode.** An unattended run makes no stop before code: it goes from its plan to code in one turn, so Cleave has no moment to have the plan read. Its plan is read by no one but its author.
+- **No plan review for a repo's own skill.** Cleave does not know where such a skill writes its plan: only the stops of `cleave:fix-this` and `cleave:implement-this` are reviewed.
+- **A stop before code without its closing line is not recognised.** A stop whose last line does not hold `Waiting for "ok"` reaches you as a question, unreviewed: it carries the line `Plan review: none — this message is not the skill's stop before code.`, or no block at all once an earlier stop before code of the run has gone out. Its plan was read by no one but its author. A run whose session started before Cleave had the plan review was never told to write that line, and relies on the skill's text alone.
+- **One round.** The plan as the author changed it in its answer is not read by the reader again: a `fixed` in the review block is the author's word for it.

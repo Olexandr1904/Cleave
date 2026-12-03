@@ -469,8 +469,10 @@ class ReviewerConfig:
 # --- Skill flow config (repo-level) ---
 
 
-# The skills of the plugin in Cleave's own repo (plugins/cleave); the CLI calls a plugin's skill by this prefix.
+# The ticket skills of the plugin in Cleave's own repo (plugins/cleave); the CLI calls a plugin's skill by this prefix.
 CLEAVE_SKILLS: tuple[str, ...] = ("cleave:fix-this", "cleave:implement-this")
+# The plugin's skill that reads a run's plan before the operator approves it.
+REVIEW_SKILL: str = "cleave:review-plan"
 
 
 def is_cleave_skill(name: str) -> bool:
@@ -491,6 +493,7 @@ class SkillFlowConfig:
     gate_rounds: int = 2
     effort: str = ""
     timeout_seconds: int = 14400
+    plan_review: bool = True                                 # a reader checks a run's plan before its stop
     environment_file: str = ""                               # beside the repo's YAML, as the YAML writes it
     environment_path: str = field(default="", init=False)    # set by the loader: the file's absolute path
 

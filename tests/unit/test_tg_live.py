@@ -152,3 +152,125 @@ async def test_a_row_that_cannot_be_read_is_no_row(tmp_path, caplog):
     assert caplog.text.count("not read: JSONDecodeError") == 1      # logged once
     live.settle()
     assert db.execute("SELECT COUNT(*) FROM live_messages").fetchone()[0] == 0
+
+def sender(tg, chat="7"):
+    async def send(text):
+        return await tg.send_message(chat, text)
+    return send
+
+async def test_a_turn_without_a_message_is_a_line_and_never_repeats(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    await live.turn("7", SUBJECT, "your turn — merge", "[acme/app] #12: your turn — merge · u",
+                    sender(tg))
+    await live.turn("7", SUBJECT, "your turn — resolve_conflicts",
+                    "[acme/app] #12: your turn — resolve_conflicts · u", sender(tg))
+    assert [text for _, text, _ in tg.sent] == ["[acme/app] #12: your turn — merge · u",
+                                                "[acme/app] #12: your turn — resolve_conflicts · u"]
+    assert tg.deleted == [1001] and live.row("7", SUBJECT).owner == "line"
+
+async def test_a_turn_on_a_fresh_message_is_a_silent_edit(tmp_path):
+    live, tg, clock = live_rig(tmp_path)
+    live.on_move("job", lambda *a: None)
+    await live.adopt("7", SUBJECT, [100], ["card"], [Button("Diff", "rv_diff:j1")], owner="job:j1")
+    clock.advance(minutes=9)
+    await live.turn("7", SUBJECT, "your turn — merge", "line", sender(tg))
+    assert tg.sent == [] and tg.edits[-1][:2] == (100, "card\n\n→ your turn — merge")
+
+async def test_a_turn_on_a_stale_message_moves_it(tmp_path):
+    live, tg, clock = live_rig(tmp_path)
+    moved = []
+    live.on_move("job", lambda *a: moved.append(a))
+    await live.adopt("7", SUBJECT, [100, 101], ["a", "b"], [Button("Diff", "rv_diff:j1")],
+                     owner="job:j1")
+    clock.advance(minutes=11)
+    await live.turn("7", SUBJECT, "your turn — merge", "line", sender(tg))
+    assert [(text, kw.get("buttons")) for _, text, kw in tg.sent] == [
+        ("a", None), ("b\n\n→ your turn — merge", [Button("Diff", "rv_diff:j1")])]
+    assert moved == [("7", "job:j1", [100, 101], [1001, 1002])] and tg.deleted == [100, 101]
+    assert live.row("7", SUBJECT).message_ids == [1001, 1002]
+
+async def test_a_move_whose_send_fails_edits_in_place(tmp_path):
+    live, tg, clock = live_rig(tmp_path)
+    live.on_move("job", lambda *a: None)
+    await live.adopt("7", SUBJECT, [100, 101], ["a", "b"], None, owner="job:j1")
+    clock.advance(minutes=11)
+    tg.fail_send = {"b\n\n→ your turn — merge"}
+    await live.turn("7", SUBJECT, "your turn — merge", "line", sender(tg))
+    assert tg.deleted == [1001]                              # the part that did go out
+    assert live.row("7", SUBJECT).message_ids == [100, 101] and tg.edits[-1][0] == 101
+
+async def test_a_move_whose_handler_raises_edits_in_place(tmp_path):
+    live, tg, clock = live_rig(tmp_path)
+    def boom(*a): raise RuntimeError("x")
+    live.on_move("job", boom)
+    await live.adopt("7", SUBJECT, [100], ["card"], None, owner="job:j1")
+    clock.advance(minutes=11)
+    await live.turn("7", SUBJECT, "your turn — merge", "line", sender(tg))
+    assert tg.deleted == [1001] and live.row("7", SUBJECT).message_ids == [100]
+    assert tg.edits[-1][:2] == (100, "card\n\n→ your turn — merge")
+
+async def test_a_message_that_replaces_a_line_shows_its_turn(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    await live.turn("7", SUBJECT, "your turn — merge", "[acme/app] #12: your turn — merge · u",
+                    sender(tg))
+    await live.adopt("7", "acme/app#12/address", [200], ["card"], None, owner="job:j1",
+                     replaces=[SUBJECT])
+    assert tg.deleted == [1001] and tg.edits[-1][:2] == (200, "card\n\n→ your turn — merge")
+
+async def test_a_quiet_turn_sends_nothing(tmp_path):
+    live, tg, clock = live_rig(tmp_path)
+    assert not await live.turn("7", SUBJECT, "s", "line", sender(tg), quiet=True) and tg.sent == []
+    await live.turn("7", SUBJECT, "a · b", "line a\nline b", sender(tg))
+    await live.turn("7", SUBJECT, "b", "line b", sender(tg), quiet=True)
+    assert len(tg.sent) == 1 and tg.edits[-1][:2] == (1001, "line b")
+    live.on_move("job", lambda *a: None)
+    await live.adopt("7", "acme/app#13", [100], ["card"], None, owner="job:j1")
+    clock.advance(hours=3)
+    await live.turn("7", "acme/app#13", "b", "line b", sender(tg), quiet=True)
+    assert len(tg.sent) == 1 and tg.edits[-1][:2] == (100, "card\n\n→ b")
+
+async def test_a_closed_message_gets_no_buttons_back(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    await live.adopt("7", SUBJECT, [100], ["card"], [Button("Push", "rv_push:j1")], owner="job:j1")
+    await live.close("7", SUBJECT, "the PR is no longer on the board")
+    assert not await live.set_buttons("7", SUBJECT, "job:j1", [Button("Diff", "rv_diff:j1")])
+    assert live.row("7", SUBJECT).buttons == []
+
+async def test_a_line_that_cannot_be_deleted_is_left_as_it_is(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    await live.turn("7", SUBJECT, "s", "line", sender(tg))
+    tg.fail_delete = {1001}
+    assert await live.clear_turn("7", SUBJECT) and tg.edits == [] and live.row("7", SUBJECT) is None
+
+async def test_a_family_without_a_handler_is_edited_in_place(tmp_path):
+    live, tg, clock = live_rig(tmp_path)
+    await live.adopt("7", SUBJECT, [100], ["card"], None, owner="run:r1")
+    clock.advance(hours=3)
+    await live.turn("7", SUBJECT, "your turn — merge", "line", sender(tg))
+    assert tg.sent == [] and tg.edits[-1][0] == 100
+
+async def test_clear_turn(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    await live.turn("7", SUBJECT, "s", "line", sender(tg))
+    assert await live.clear_turn("7", SUBJECT) and tg.deleted == [1001]
+    assert live.row("7", SUBJECT) is None
+    await live.adopt("7", SUBJECT, [100], ["card"], None, owner="job:j1")
+    assert not await live.clear_turn("7", SUBJECT)           # no state to clear
+    await live.turn("7", SUBJECT, "s", "line", sender(tg))
+    assert await live.clear_turn("7", SUBJECT) and tg.edits[-1][:2] == (100, "card")
+
+async def test_close(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    await live.adopt("7", SUBJECT, [100, 101], ["a", "b"], [Button("Push", "rv_push:j1")],
+                     owner="job:j1", short="title")
+    assert await live.close("7", SUBJECT, "the PR is no longer on the board")
+    assert tg.deleted == [100]
+    assert tg.edits[-1] == (101, "title\n\n→ the PR is no longer on the board",
+                            {"buttons": None, "links": []})
+    assert live.row("7", SUBJECT) is not None                # kept: its last state
+
+async def test_a_poll_line_replaces_the_last(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    await live.line("7", "acme/app!poll", "poll failed: a", sender(tg))
+    await live.line("7", "acme/app!poll", "poll failed: b", sender(tg))
+    assert tg.deleted == [1001]

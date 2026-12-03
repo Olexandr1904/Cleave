@@ -66,3 +66,9 @@ def test_store_round_trip(tmp_path):
 def test_subjects():
     assert (pr_subject("acme/app", 12), ticket_subject("acme/app", "ACME-512"), poll_subject("acme/app")) == (
         "acme/app#12", "acme/app:ACME-512", "acme/app!poll")
+
+def test_a_state_too_long_is_cut():
+    text, _ = render(row(part="x" * 3900, state="y" * 400))
+    assert units(text) <= LIMIT and text.endswith("…") and "\n\n→ yyy" in text
+    text, _ = render(row(part="x" * 3900, state="y" * 400, log=[entry(1, "push")]))
+    assert units(text) <= LIMIT and text.endswith("…") and "push" not in text   # no room for it

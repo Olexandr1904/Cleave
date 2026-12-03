@@ -104,6 +104,29 @@ def test_the_status_line_may_carry_markup_between_its_parts(text, titles):
 def test_a_pass_ignores_blocks_below_it():
     assert parse_review("Status: PASS\n### 1. A note").titles == ()
 
+@pytest.mark.parametrize("opener, closer", [("```", "```"), ("```kotlin", "````"), ("~~~", "~~~")])
+def test_a_line_inside_a_fence_is_no_finding(opener, closer):
+    text = (f"Status: FINDINGS\n\n### 1. Real\nEvidence: Key.kt:3\n{opener}\n# 1. build the key\n"
+            f"### 2. not a finding\n{closer}\n\n### 2. Second\nbody\n")
+    assert parse_review(text) == Review(("Real", "Second"), text)
+
+def test_a_fence_never_closed_runs_to_the_end():
+    text = "Status: FINDINGS\n\n### 1. Real\n```\n# 1. build the key\n### 2. not a finding\n\n### 2. Second\nbody\n"
+    assert parse_review(text) == Review(("Real",), text)
+
+def test_a_fence_of_another_kind_or_shorter_does_not_close_it():
+    text = "Status: FINDINGS\n### 1. Real\n````\n~~~\n```\n### 2. not a finding\n````\n### 2. Second\n"
+    assert parse_review(text) == Review(("Real", "Second"), text)
+
+def test_the_cut_before_the_sixth_finding_skips_a_fenced_one():
+    blocks = "".join(f"### {n}. Finding {n}\nbody {n}\n" for n in range(1, 5))
+    text = f"Status: FINDINGS\n{blocks}### 5. Finding 5\n```\n### 6. quoted\n```\n### 6. Finding 6\nbody 6\n"
+    kept = text[:text.index("### 6. Finding 6")]
+    assert parse_review(text) == Review(tuple(f"Finding {n}" for n in range(1, 6)), kept)
+
+def test_an_answer_wrapped_whole_in_a_fence_reads_as_before():         # guard
+    assert parse_review("```\nStatus: FINDINGS\n### 1. A\n### 2. B\n```\n").titles == ("A", "B")
+
 
 def test_the_answer_splits_into_lines_and_the_message():
     answers, message = split_answer(
@@ -116,6 +139,11 @@ def test_the_answer_splits_into_lines_and_the_message():
 def test_the_lines_are_read_tolerantly():
     answers, _ = split_answer("**1: Fixed** - changed PLAN.md\n2) REJECTED: not so\n\n----\nmessage")
     assert answers == {1: Answer("fixed", "changed PLAN.md"), 2: Answer("rejected", "not so")}
+
+def test_an_answer_line_may_sit_behind_a_list_marker():
+    answers, message = split_answer("1: fixed - x\n- 2: rejected - y\n* 3: fixed — z\n---\nmsg")
+    assert answers == {1: Answer("fixed", "x"), 2: Answer("rejected", "y"), 3: Answer("fixed", "z")}
+    assert message == "msg"
 
 def test_without_a_separator_the_whole_text_is_the_message():
     text = "1: fixed — x\nProblem\nWaiting for \"ok\""

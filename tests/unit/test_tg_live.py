@@ -421,3 +421,41 @@ async def test_close_of_a_line_of_a_message_without_short_and_of_nothing(tmp_pat
     await live.adopt("7", SUBJECT, [100, 101], ["a", "b"], None, owner="job:j1")
     assert await live.close("7", SUBJECT, "gone")
     assert tg.deleted == [1001] and tg.edits[-1][:2] == (101, "b\n\n→ gone")
+
+async def test_take_is_asked_about_the_replaces_rows_only(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    await live.adopt("7", "acme/app#12/review", [100], ["review"], None, owner="job:r1")
+    await live.adopt("7", "acme/app#12/address", [101], ["address"], None, owner="job:a1")
+    asked = []
+    def refuse(row):
+        asked.append(row.subject)
+        return False
+    assert await live.adopt("7", "acme/app#12/address", [200], ["next"], None, owner="job:a2",
+                            replaces=["acme/app#12/review"], take=refuse)
+    assert asked == ["acme/app#12/review"]                   # never the own row
+    assert tg.deleted == [101] and live.row("7", "acme/app#12/review").owner == "job:r1"
+    await live.adopt("7", SUBJECT, [300], ["ask"], [Button("Approve", "sk_ok:r1")], owner="run:r1")
+    assert await live.adopt("7", "acme/app#12/findings", [400], ["card"], None, owner="job:f1",
+                            replaces=[SUBJECT, "acme/app#12/review"], take=lambda row: True)
+    assert tg.deleted == [101, 100] and live.row("7", SUBJECT).owner == "run:r1"   # it waits
+
+async def test_a_press_or_a_note_for_an_owner_skips_another_owners_row(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    await live.adopt("7", SUBJECT, [100], ["card"], None, owner="job:j2")
+    assert await live.begin("7", SUBJECT, "push", owner="job:j1") is None
+    assert not await live.note("7", SUBJECT, "x", owner="job:j1") and tg.edits == []
+    assert await live.begin("7", SUBJECT, "push", owner="job:j2") is not None
+    assert not await live.note("7", SUBJECT, "x", owner="job:j2", family="run")
+    assert await live.note("7", SUBJECT, "x", owner="job:j2", family="job")
+
+async def test_an_undone_move_is_cleaned_up_when_its_row_cannot_be_saved_back(tmp_path, monkeypatch,
+                                                                              caplog):
+    live, tg, clock = live_rig(tmp_path)
+    def boom(*a): raise RuntimeError("x")
+    live.on_move("job", boom)
+    await live.adopt("7", SUBJECT, [100], ["card"], [Button("Diff", "rv_diff:j1")], owner="job:j1")
+    clock.advance(minutes=11)
+    fail_store(monkeypatch, "save", 3)              # the old ids are not saved back
+    await live.turn("7", SUBJECT, "your turn — merge", "line", sender(tg))
+    assert tg.deleted == [1001] and tg.edits[-1][:2] == (100, "card\n\n→ your turn — merge")
+    assert "OperationalError" in caplog.text and "disk I/O error" not in caplog.text

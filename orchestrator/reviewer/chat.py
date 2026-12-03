@@ -13,7 +13,7 @@ from orchestrator.reviewer.models import Job
 from orchestrator.reviewer.service import utcnow
 from orchestrator.reviewer.store import ReviewerStore
 from orchestrator.tg_i18n import current_language
-from orchestrator.tg_live import Linked, LiveMessages, Press, pr_subject
+from orchestrator.tg_live import Linked, LiveMessages, LiveRow, Press, pr_subject
 from orchestrator.tg_translate import Translator, localize
 
 logger = logging.getLogger(__name__)
@@ -103,18 +103,16 @@ class ReviewerChat:
                    buttons: list[Button] | None, short: str) -> None:
         """The job's message, every part out, becomes the live message of its kind on the PR. It
         replaces the PR's own message (a turn line) and the message of every other kind with nothing
-        to press: one that waits for a press stays beside it. Once adopted, the run is marked live.
-        Never raises: the message is out."""
+        to press: one that waits for a press stays beside it. The layer decides that under its lock,
+        so a message adopted meanwhile is judged as it is then. Once adopted, the run is marked
+        live. Never raises: the message is out."""
         if self.live is None:
             return
-        replaces = [pr_subject(job.scope, job.number)]
-        for kind in JOB_KINDS:
-            subject = job_subject(job.scope, job.number, kind)
-            row = self.live.row(self.chat_id, subject)
-            if kind != job.kind and row is not None and nothing_to_press(row.buttons):
-                replaces.append(subject)
+        replaces = [pr_subject(job.scope, job.number)] + [
+            job_subject(job.scope, job.number, kind) for kind in JOB_KINDS if kind != job.kind]
         if not await self.live.adopt(self.chat_id, _subject(job), message_ids, parts, buttons,
-                                     owner=_owner(job), short=short, replaces=replaces):
+                                     owner=_owner(job), short=short, replaces=replaces,
+                                     take=_takes):
             return
         try:
             run = self.store.run(job.id)
@@ -133,16 +131,16 @@ class ReviewerChat:
     async def press(self, job: Job, label: str) -> Press | None:
         """A press's entry in the job's own live message (LiveMessages.begin). None when the job's
         message is not the live one: the press is then answered as before, all of it."""
-        if not await self.is_live(job):
+        if self.live is None:
             return None
-        return await self.live.begin(self.chat_id, _subject(job), label)
+        return await self.live.begin(self.chat_id, _subject(job), label, owner=_owner(job))
 
     async def note(self, job: Job, text: Linked | str) -> bool:
         """A one-line entry in the job's own live message; whether the message shows it. False when
         the job's message is not the live one."""
-        if not await self.is_live(job):
+        if self.live is None:
             return False
-        return await self.live.note(self.chat_id, _subject(job), text)
+        return await self.live.note(self.chat_id, _subject(job), text, owner=_owner(job))
 
     async def set_buttons(self, job: Job, message_id: int, buttons: list[Button] | None) -> None:
         """The keyboard of the job's message (`message_id` its last part): through the live layer
@@ -184,3 +182,9 @@ def _subject(job: Job) -> str:
 def _owner(job: Job) -> str:
     """The owner of a job's live message."""
     return f"job:{job.id}"
+
+
+def _takes(row: LiveRow) -> bool:
+    """Whether a job's message takes the row over: a turn line or a run's message as the layer's
+    family rule has it, another job's message only with nothing left to press."""
+    return row.family != "job" or nothing_to_press(row.buttons)

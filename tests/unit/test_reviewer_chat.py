@@ -1,6 +1,7 @@
 # tests/unit/test_reviewer_chat.py
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
 from datetime import datetime, timezone
@@ -161,6 +162,26 @@ async def test_a_card_replaces_another_kinds_message_with_nothing_to_press(tmp_p
     await chat.card(findings, [1004], ["findings"], [Button("Push", f"rv_push:{findings.id}")], "")
     assert tg.deleted == [1001, 1003] and not await chat.is_live(address)
     assert await chat.is_live(findings) and await chat.is_live(recheck)   # its Reply all waits
+
+
+async def test_what_a_card_replaces_is_decided_under_the_layers_lock(tmp_path):
+    """Two cards wait for the lock: the re-check's must not take the review that came in between."""
+    chat, live, tg, store = live_chat(tmp_path)
+    j1, j2 = done_job(store, "review"), done_job(store, "review")
+    recheck = done_job(store, "recheck")
+    await chat.card(j1, [1001], ["posted"], [], "")   # a posted review: nothing to press
+    async with live._lock:
+        cards = [
+            asyncio.create_task(chat.card(j2, [1002], ["review"],
+                                          [Button("Approve", f"rv_approve:{j2.id}")], "")),
+            asyncio.create_task(chat.card(recheck, [1003], ["recheck"],
+                                          [Button("Reply all", f"rv_post:{recheck.id}")], "")),
+        ]
+        for _ in range(3):
+            await asyncio.sleep(0)
+    await asyncio.gather(*cards)
+    assert tg.deleted == [1001] and live.row(LIVE_CHAT, "acme/app#12/review").message_ids == [1002]
+    assert await chat.is_live(j2) and await chat.is_live(recheck)
 
 
 async def test_a_card_replaces_the_prs_own_message_and_an_older_job_of_its_kind(tmp_path):

@@ -138,7 +138,9 @@ row before it calls Telegram, never raises (it logs the exception's class), and 
   first, then the old messages are retired, whether or not that edit worked. When the footer is not empty the last
   part is edited to show it. A row with buttons and another family is never taken over: when it is the subject's
   own row the adoption is refused (returns False, nothing changes, the new message stays an ordinary message); when
-  it is one of `replaces` it is left alone.
+  it is one of `replaces` it is left alone. `take`, when given, is asked under the layer's lock about each
+  `replaces` row and can leave it alone (the reviewer leaves a job message of another kind that still has a button
+  to press).
 - **`begin(chat_id, subject, label)`** — a log entry `— 13:50 <label> → ⏳`, returned as a handle with
   `add(text, links=())` (a result piece: `— 13:50 <label> → pushed 5a6b7c8d9 · replies 1 2 posted`) and `end()`
   (drops the ⏳). None when the subject has no live message, or when the entry could not be shown.
@@ -188,11 +190,12 @@ a part that a newer message replaces is then edited to `Moved: the newest messag
 without buttons; a line that is only removed (its turn went, its PR left the board) is left as it is. A part
 that can be neither deleted nor edited is logged.
 
-**Moving a message.** The parts are sent again in order (the last with footer, buttons and links). Then the
-family's handler, registered with `on_move(family, handler)`, gets `(chat_id, owner, old_ids, new_ids)`; then
-the old parts are retired and the row saved. A send that fails, or a handler that raises, ends the move: the
-parts already sent are deleted, the old message stays live and gets the state line by an edit. A moved message
-whose new parts are not anchored would take neither a tap nor a reply.
+**Moving a message.** The parts are sent again in order (the last with footer, buttons and links). The row is then
+saved with the new ids, and the family's handler, registered with `on_move(family, handler)`, gets
+`(chat_id, owner, old_ids, new_ids)`; then the old parts are retired. A send that fails, a row that cannot be saved
+or a handler that raises ends the move: the row keeps the old ids, the parts already sent are deleted (one that
+cannot be deleted loses its keyboard), the old message stays live and gets the state line by an edit. A moved
+message whose new parts are not anchored would take neither a tap nor a reply.
 
 **A restart.** `⏳` marks are dropped from every row at start (`settle()`), without an edit: the next edit of a
 message shows it without them. Rows untouched for 30 days are removed.

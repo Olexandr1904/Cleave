@@ -16,7 +16,7 @@ from orchestrator.reviewer.clone import CloneError
 from orchestrator.reviewer.db import connect
 from orchestrator.reviewer.forge_github import ForgeError
 from orchestrator.reviewer.jobs import plan_jobs
-from orchestrator.reviewer.lines import interrupted_line
+from orchestrator.reviewer.lines import interrupted_line, pushed_brief
 from orchestrator.reviewer.models import BoardRow, JobRun, Post, PRFull, RepoState
 from orchestrator.reviewer.posting import Posting
 from orchestrator.reviewer.service import RepoContext
@@ -246,6 +246,20 @@ async def test_push_unverified_keeps_the_job_where_it_was(tmp_path):
 async def test_push_verified_once_github_catches_up(tmp_path):
     rig = Rig(tmp_path, pr(), pr(HEAD), ForgeError("GitHub 502", unavailable=True), pr(NEW))
     assert (await rig.push()).state == "posted" and rig.store.job(rig.job.id).head_sha == NEW
+
+
+async def test_only_a_push_that_landed_has_its_brief(tmp_path):
+    rig = Rig(tmp_path)
+    out = await rig.push()
+    assert out.brief == pushed_brief(NEW, f"https://github.com/acme-org/acme-app/commit/{NEW}")
+    assert out.brief.text == f"pushed {NEW[:9]}"
+    assert (await rig.push()).brief is None                       # refused: already pushed
+    failed = Rig(tmp_path / "failed")
+    failed.clone.error = CloneError("git push failed: rejected")
+    unverified = Rig(tmp_path / "unverified", pr(), pr(HEAD))
+    for other, state in ((failed, "failed"), (unverified, "unverified")):
+        out = await other.push()
+        assert (out.state, out.brief) == (state, None)
 
 
 def test_interrupted_push_line():

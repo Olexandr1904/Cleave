@@ -20,7 +20,7 @@ from orchestrator.reviewer.commands import CommandResult
 from orchestrator.reviewer.db import connect
 from orchestrator.reviewer.forge_github import ForgeError
 from orchestrator.reviewer.grammar import ReplyCommand, parse_reply
-from orchestrator.reviewer.lines import interrupted_line
+from orchestrator.reviewer.lines import interrupted_line, review_posted_brief
 from orchestrator.reviewer.models import ForgeReview, JobRun, Post, PRFull, RepoState
 from orchestrator.reviewer.poster_output import parse_review_dry_run
 from orchestrator.reviewer.posting import (
@@ -607,7 +607,9 @@ async def test_unverified_when_github_unreadable(tmp_path):
 async def test_approve_without_summary(tmp_path):
     rig = Rig(tmp_path, reviews=([], [], [APPROVED]), comments={})
     out = await rig.post(APPROVE_ONLY)
-    assert out == PostOutcome("posted", f"Approved #1712 at 26c4929c5 without a body: {APPROVED.url}")
+    assert out == PostOutcome("posted",
+                              f"Approved #1712 at 26c4929c5 without a body: {APPROVED.url}",
+                              review_posted_brief("APPROVE", APPROVED.url))
     assert rig.forge.approvals == [(1712, HEAD)]
     assert rig.poster.calls == []
     assert not (rig.job_dir / "posting").exists()  # the approve ticks no copy
@@ -622,7 +624,8 @@ async def test_approve_timeout_checks_github(tmp_path):
     timeout = ForgeError("ReadTimeout", unavailable=True)
     rig = Rig(tmp_path, reviews=([], [], [APPROVED]), comments={}, approve=(timeout,))
     assert await rig.post(APPROVE_ONLY) == PostOutcome(
-        "posted", f"Approved #1712 at 26c4929c5 without a body: {APPROVED.url}")
+        "posted", f"Approved #1712 at 26c4929c5 without a body: {APPROVED.url}",
+        review_posted_brief("APPROVE", APPROVED.url))
     assert rig.posts()[0].state == "posted" and rig.forge.approvals == [(1712, HEAD)]
 
     rig = Rig(tmp_path / "none", reviews=([],), comments={}, approve=(timeout,))
@@ -765,6 +768,40 @@ async def test_held_with_nonzero_exit_is_posted(tmp_path):
     assert out.text.startswith(f"Posted on #1712 at 26c4929c5 — APPROVE, 1 review: {NEW.url}\n")
     assert out.text.split("\n")[-1] == "The tool exited 1, but GitHub shows everything posted."
     assert rig.state() == "posted" and rig.posts()[0].state == "posted"
+
+
+async def test_a_review_whose_text_says_no_more_than_its_event_has_a_brief(tmp_path):
+    """One review, each named finding inline at its own line, the tool's run clean."""
+    changes = review(11, state="CHANGES_REQUESTED", body=SUMMARY)
+    rig = Rig(tmp_path, dry=(dry_run((1,), [C1], body=SUMMARY, event="REQUEST_CHANGES"),),
+              confirm=(f"Posted batch 1/1: {changes.url}\n",), reviews=([], [], [changes]),
+              comments={11: [C1]})
+    assert await rig.post(ReplyCommand("post", (1,), "REQUEST_CHANGES")) == PostOutcome(
+        "posted",
+        f"Posted on #1712 at 26c4929c5 — REQUEST_CHANGES, 1 review: {changes.url}\ninline: 1",
+        review_posted_brief("REQUEST_CHANGES", changes.url))
+
+
+LONE = review(11, body=SUMMARY)  # one review of the Summary and the inline comments
+SKIPPED_5 = "Skipping 1 finding(s) already posted by an earlier run\n"
+
+
+@pytest.mark.parametrize("numbers, dry, new, comments, confirm, said", [
+    ((2,), dry_run((2,), [C2], body=SUMMARY), [LONE], {11: [C2]}, CONFIRMED, " · moved anchor: 2"),
+    ((5,), dry_run((5,), [], body=BODY), [NEW], {11: []}, CONFIRMED, "\nin the review body: 5"),
+    ((1, 5), dry_run((1, 5), [C1], body=SUMMARY).replace("Posting", SKIPPED_5 + "Posting"), [LONE],
+     {11: [C1]}, CONFIRMED, "already posted, skipped: 5"),
+    ((1,), dry_run((1,), [C1], [], body=SUMMARY), [LONE, review(12, body="")], {11: [C1], 12: []},
+     f"Posted batch 1/2: {LONE.url}\nPosted batch 2/2: {review(12).url}\n", "2 reviews"),
+    ((1,), dry_run((1,), [C1], body=SUMMARY), [LONE], {11: [C1]},
+     CommandResult(1, f"Posted batch 1/1: {LONE.url}\n", "warning: slow\n", False),
+     "GitHub shows everything posted"),
+], ids=["moved", "in-the-body", "skipped", "two-reviews", "held-anyway"])
+async def test_a_review_whose_text_says_more_has_no_brief(tmp_path, numbers, dry, new, comments,
+                                                          confirm, said):
+    rig = Rig(tmp_path, dry=(dry,), confirm=(confirm,), reviews=([], [], new), comments=comments)
+    out = await rig.post(ReplyCommand("post", numbers, "APPROVE"))
+    assert (out.state, out.brief) == ("posted", None) and said in out.text
 
 
 async def test_a_confirm_output_not_understood_is_checked_on_github(tmp_path):

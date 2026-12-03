@@ -16,6 +16,7 @@ from orchestrator.reviewer.commands import CommandResult
 from orchestrator.reviewer.db import connect
 from orchestrator.reviewer.forge_github import ForgeError
 from orchestrator.reviewer.grammar import ReplyCommand, parse_reply
+from orchestrator.reviewer.lines import replies_posted_brief
 from orchestrator.reviewer.models import JobRun, Post, PRFull, RepoState
 from orchestrator.reviewer.posting import Posting, PostOutcome, validate_plan
 from orchestrator.reviewer.readiness import ReadinessError
@@ -208,7 +209,8 @@ async def test_post_replies_happy(tmp_path):
     rig = Rig(tmp_path, plan=[{**PLAN[0], "gist": "a model's note"}, *PLAN[1:]])
     out = await rig.post()
     assert out == PostOutcome("posted", f"Posted replies on #1712:\n1: replied {REPLIED}{RESOLVED}\n"
-                                        f"3: answered {COMMENTED}")
+                                        f"3: answered {COMMENTED}",
+                              replies_posted_brief({1: REPLIED, 3: COMMENTED}, [1, 3]))
     values = rig.poster.calls[0][0]
     assert rig.poster.calls == [(values, False), (values, True)]  # the confirm argv differs only in the flag
     assert set(values) == REPLIES_PLACEHOLDERS
@@ -226,6 +228,15 @@ async def test_post_replies_happy(tmp_path):
     assert [(item["n"], item["where"]) for item in post.landed] == [(1, "reply"), (1, "resolve"), (3, "comment")]
     assert rig.store.posted_replies(rig.job) == {1, 3}
     assert rig.store.posted_count(SCOPE, N, HEAD) == (0, False)  # replies are not review comments
+
+
+async def test_replies_posted_with_a_note_have_no_brief(tmp_path):
+    """The few words would leave out what a note says: here the tool's exit. The note on a reply
+    left out keeps the brief out too (test_a_reply_to_a_thread_resolved_on_github_is_left_out)."""
+    rig = Rig(tmp_path, confirm=(CommandResult(1, RESULTS, "warning: slow\n", False),))
+    out = await rig.post()
+    assert out.state == "posted" and out.brief is None
+    assert out.text.endswith("\nThe tool exited 1, but GitHub shows everything posted.")
 
 
 async def test_validates_against_prepared_threads(tmp_path):
@@ -532,7 +543,8 @@ async def test_landed_entry_reported(tmp_path):
               confirm=(json.dumps([{"n": 1, "replied": REPLIED}, {"n": 1, "resolved": True}]),),
               snapshots=(snapshot([THREAD_1, THREAD_2], ANSWERED), snapshot([THREAD_2], ANSWERED)))
     assert await rig.post() == PostOutcome(
-        "posted", f"Posted replies on #1712:\n1: replied {REPLIED}{RESOLVED}\n3: already posted")
+        "posted", f"Posted replies on #1712:\n1: replied {REPLIED}{RESOLVED}\n3: already posted",
+        replies_posted_brief({1: REPLIED}, [1, 3]))
     [post] = rig.posts()
     assert [(item["n"], item["where"]) for item in post.landed] == [(1, "reply"), (1, "resolve")]
 
@@ -609,7 +621,8 @@ NO_REPLY = PostOutcome("unverified", not_shown("#1: no new reply of yours in thr
 
 @pytest.mark.parametrize("after, confirm, out", [
     (with_comments(comment(103, "Octo", "Fixed.")), REPLIED_1,
-     PostOutcome("posted", f"Posted replies on #1712:\n1: replied {REPLIED}")),
+     PostOutcome("posted", f"Posted replies on #1712:\n1: replied {REPLIED}",
+                 replies_posted_brief({1: REPLIED}, [1]))),
     (with_comments(comment(103, AUTHOR, "Fixed.")), REPLIED_1, NO_REPLY),
     (PREPARED, REPLIED_1, NO_REPLY),  # 101 is mine but not new
     (with_comments(comment(103, ME, "laptop")), REPLIED_1, NO_REPLY),  # a comment of mine with other text
@@ -675,7 +688,8 @@ async def test_an_earlier_identical_reply_is_not_this_one(tmp_path):
     # Q1: my "Fixed." of an earlier round is in Prepare's snapshot: the new reply is posted.
     rig = Rig(tmp_path, plan=PLAN_2, prepared=PREPARED_2, snapshots=(PREPARED_2, AFTER))
     assert await rig.post() == PostOutcome("posted", f"Posted replies on #1712:\n1: replied {REPLIED}{RESOLVED}\n"
-                                                     f"3: answered {COMMENTED}")
+                                                     f"3: answered {COMMENTED}",
+                                           replies_posted_brief({1: REPLIED, 3: COMMENTED}, [1, 3]))
     # One posted after Prepare still is: it is not posted again.
     rig = Rig(tmp_path / "new", plan=PLAN_2, prepared=PREPARED_2, snapshots=(NEW_FIXED,))
     assert await rig.post() == PostOutcome(
@@ -696,7 +710,8 @@ async def test_an_earlier_identical_reply_does_not_agree_it_is_posted(tmp_path):
     rig = Rig(tmp_path / "new", plan=PLAN_2, prepared=PREPARED_2, dry=(dry,), confirm=(confirm,),
               snapshots=(NEW_FIXED, snapshot(NEW_FIXED["threads"], ANSWERED)))
     assert await rig.post() == PostOutcome(
-        "posted", f"Posted replies on #1712:\n1: already posted\n3: answered {COMMENTED}")
+        "posted", f"Posted replies on #1712:\n1: already posted\n3: answered {COMMENTED}",
+        replies_posted_brief({3: COMMENTED}, [1, 3]))
 
 
 @pytest.mark.parametrize("where, snapshots, out", [
@@ -860,7 +875,8 @@ async def test_fixed_reply_posts_after_the_push(tmp_path):
                   snapshots=(at(PREPARED_A, NEW_HEAD), at(T1_GONE, NEW_HEAD)), dry=(fixed_steps(new9),),
                   confirm=(FIXED_RESULTS,))
     out = await rig.post(ReplyCommand("post_replies", (1,)))
-    assert out == PostOutcome("posted", f"Posted replies on #1712:\n1: replied {REPLIED}{RESOLVED}")
+    assert out == PostOutcome("posted", f"Posted replies on #1712:\n1: replied {REPLIED}{RESOLVED}",
+                              replies_posted_brief({1: REPLIED}, [1]))
     written = json.loads((rig.job_dir / "posting" / f"replies_{new9}.json").read_text())
     assert written == [{"n": 1, "thread_id": "T1", "comment_id": 101, "body": f"Fixed in {new9}: null check.",
                         "resolve": True, "fix_sha": NEW_HEAD}]
@@ -881,7 +897,8 @@ async def test_fixed_reply_posts_after_the_push_moved_its_line(tmp_path):
                              {"step": "resolve", "n": 1, "target": target, "body": body}),),
                   confirm=(FIXED_RESULTS,))
     out = await rig.post(ReplyCommand("post_replies", (1,)))
-    assert out == PostOutcome("posted", f"Posted replies on #1712:\n1: replied {REPLIED}{RESOLVED}")
+    assert out == PostOutcome("posted", f"Posted replies on #1712:\n1: replied {REPLIED}{RESOLVED}",
+                              replies_posted_brief({1: REPLIED}, [1]))
 
 
 async def test_fixed_reply_without_a_patch_uses_the_jobs_head(tmp_path):

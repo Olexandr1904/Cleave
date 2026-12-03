@@ -90,6 +90,29 @@ async def test_push_and_post_says_the_push_outcome_before_the_post(tmp_path):
     assert [call[0] for call in rig.posting.calls] == ["push_fix"]
 
 
+async def test_told_gets_each_text_with_its_kind(tmp_path):
+    """With `told`, each text goes there with what it is, and none to `say`; the result's texts
+    are the same."""
+    rig = address_rig(tmp_path)
+    rig.posting.outcomes = {"push_fix": PostOutcome("posted", "Pushed …"),
+                            "post_replies": PostOutcome("partial", "Posted 1, not 3 …")}
+    actions, got, said = actions_of(rig), [], []
+
+    async def told(t):
+        got.append((t.kind, t.text, t.outcome.state if t.outcome else None))
+
+    cmd = actions.check(rig.job, ReplyCommand("push_post"))
+    result = await actions.run(rig.job, cmd, say=lambda t: _append(said, t), told=told)
+    assert got == [("outcome", "Pushed …", "posted"),
+                   ("progress", "Checking before posting: post replies 1 3.", None),
+                   ("outcome", "Posted 1, not 3 …", "partial")]
+    assert said == [] and result.texts == [text for _, text, _ in got]
+
+    got.clear()
+    shown = await actions.run(rig.job, actions.check(rig.job, ReplyCommand("diff")), told=told)
+    assert got == [("answer", text, None) for text in shown.texts] and len(got) == 1
+
+
 async def test_the_states_of_what_shows_or_queues(tmp_path):
     rig = Rig(tmp_path)
     actions = actions_of(rig)

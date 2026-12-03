@@ -17,7 +17,7 @@ from orchestrator.reviewer.grammar import ReplyCommand, check_command, describe
 from orchestrator.reviewer.lines import github_note, not_understood_line, outdated_line
 from orchestrator.reviewer.messages import MESSAGE_LIMIT, split_message
 from orchestrator.reviewer.models import POSTABLE_STATES, Job, JobRun
-from orchestrator.reviewer.posting import Posting
+from orchestrator.reviewer.posting import Posting, PostOutcome
 from orchestrator.reviewer.reply_llm import ReplyParser, reply_context
 from orchestrator.reviewer.report import Report
 from orchestrator.reviewer.report_edit import item_text
@@ -52,6 +52,15 @@ class ActionResult:
                 # it ran
     texts: list[str]  # what was said, in the current language, in order
     command: ReplyCommand | None = None  # the checked command; None when refused before it was checked
+
+
+@dataclass(frozen=True)
+class Told:
+    """A text of a command as `run` tells it, with what it is: a line that says work started, a
+    post's or a push's outcome, or any other answer."""
+    text: str
+    kind: str = "answer"  # "progress", "outcome" or "answer"
+    outcome: PostOutcome | None = None  # an outcome's
 
 
 class ReviewerActions:
@@ -141,15 +150,22 @@ class ReviewerActions:
         return self.check(self._store.job(conf.job_id), ReplyCommand.from_dict(conf.command))
 
     async def run(self, job: Job, cmd: ReplyCommand,
-                  say: Callable[[str], Awaitable[None]] | None = None) -> ActionResult:
+                  say: Callable[[str], Awaitable[None]] | None = None, *,
+                  told: Callable[[Told], Awaitable[None]] | None = None) -> ActionResult:
         """Run a command `check` passed. Each text goes to `say` as soon as it exists (a push's outcome before the post
-        that follows it) and into the result's texts."""
+        that follows it) and into the result's texts. With `told`, it goes to `told` instead of
+        `say`, as a Told that says what it is."""
         texts: list[str] = []
 
+        async def tell(item: Told) -> None:
+            texts.append(item.text)
+            if told is not None:
+                await told(item)
+            elif say is not None:
+                await say(item.text)
+
         async def said(text: str) -> None:
-            texts.append(text)
-            if say is not None:
-                await say(text)
+            await tell(Told(text))
 
         if cmd.action in _PR_ACTIONS:
             state, text = self._pr_action(cmd.action, job.scope, job.number)
@@ -175,7 +191,7 @@ class ReviewerActions:
             else:
                 await said(tr("Drafting {n}: the comment comes in a few minutes; nothing is posted.", n=n))
         else:  # post, post_replies, push, push_post
-            state = await self._post(self._contexts[job.scope], job, cmd, said)
+            state = await self._post(self._contexts[job.scope], job, cmd, tell)
         return ActionResult(state, texts, cmd)
 
     def pr_action(self, action: str, scope: str, number: int) -> ActionResult:
@@ -195,20 +211,20 @@ class ReviewerActions:
         return [texts[n] + github_note() for n in cmd.numbers]
 
     async def _post(self, ctx: RepoContext, job: Job, cmd: ReplyCommand,
-                    say: Callable[[str], Awaitable[None]]) -> str:
+                    tell: Callable[[Told], Awaitable[None]]) -> str:
         if cmd.action in ("push", "push_post"):
             then_post = cmd.action == "push_post"
             outcome = await self.posting.push_fix(ctx, job, anyway=cmd.anyway, then_post=then_post)
             self._landed(job, outcome.state)
-            await say(outcome.text)
+            await tell(Told(outcome.text, "outcome", outcome))
             if then_post and outcome.state == "posted":
-                return await self._post_all(ctx, job.id, say) or outcome.state
+                return await self._post_all(ctx, job.id, tell) or outcome.state
             return outcome.state
         else:
             post = self.posting.post_review if cmd.action == "post" else self.posting.post_replies
             outcome = await post(ctx, job, cmd)
             self._landed(job, outcome.state)
-        await say(outcome.text)
+        await tell(Told(outcome.text, "outcome", outcome))
         return outcome.state
 
     def _landed(self, job: Job, state: str) -> None:
@@ -217,18 +233,19 @@ class ReviewerActions:
         if state in _MAY_HAVE_LANDED and self._service is not None:
             self._service.poll_soon(job.scope)
 
-    async def _post_all(self, ctx: RepoContext, job_id: str, say: Callable[[str], Awaitable[None]]) -> str | None:
+    async def _post_all(self, ctx: RepoContext, job_id: str,
+                        tell: Callable[[Told], Awaitable[None]]) -> str | None:
         """After "push and post" pushed the fix: every drafted reply not posted at the job's new head. The post's
         state; None when nothing was left to post."""
         job = self._store.job(job_id)
         checked = self._check(job, ReplyCommand("post_replies", all_replies=True))
         if isinstance(checked, str):
-            await say(checked)
+            await tell(Told(checked))
             return None
-        await say(self.progress_line(job, checked))
+        await tell(Told(self.progress_line(job, checked), "progress"))
         outcome = await self.posting.post_replies(ctx, job, checked)
         self._landed(job, outcome.state)
-        await say(outcome.text)
+        await tell(Told(outcome.text, "outcome", outcome))
         return outcome.state
 
     def _check(self, job: Job, cmd: ReplyCommand) -> ReplyCommand | str:

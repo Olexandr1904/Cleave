@@ -3,12 +3,15 @@ from __future__ import annotations
 import dataclasses
 from datetime import datetime, timezone
 from orchestrator.reviewer.lines import (
-    drift_line, job_deferred_line, job_failed_line, login_line, outdated_line)
+    drift_line, job_deferred_line, job_failed_line, login_line, outdated_line, pushed_brief,
+    replies_posted_brief, review_posted_brief)
 from integrations.base.notifier import Button
 from orchestrator.reviewer.messages import (
     address_message, findings_message, fix_buttons, message_parts, recheck_message, review_buttons, review_message,
     split_message)
 from orchestrator.reviewer.report import parse_report
+from orchestrator.tg_i18n import UKRAINIAN, telegram_language
+from orchestrator.tg_live import Linked
 from tests.unit.test_reviewer_report import HEAD, REPORT
 
 URL = "https://github.com/acme-org/acme-app/pull/1712"
@@ -184,6 +187,22 @@ def test_job_lines():
     assert drift_line("acme/app", "docs/review/code-review-process.md", "Prepare") == (
         '[acme/app] The "Prepare" section of docs/review/code-review-process.md changed on the base branch:'
         " check that Cleave's Prepare still matches it.")
+
+
+def test_briefs():
+    url = "https://example.test/c"
+    assert pushed_brief("0f1e2d3c4d65", url) == Linked("pushed 0f1e2d3c4", ((7, 9, url),))
+    assert replies_posted_brief({1: "u1", 3: "u3"}, [1, 2, 3]) == Linked(
+        "replies 1 2 3 posted", ((8, 1, "u1"), (12, 1, "u3")))
+    assert replies_posted_brief({2: "u2"}, [12, 2]) == Linked(
+        "replies 12 2 posted", ((11, 1, "u2"),))         # 2 is not linked inside 12
+    assert review_posted_brief("APPROVE", "") == Linked("APPROVE posted")
+    assert review_posted_brief("REQUEST_CHANGES", url) == Linked(
+        "REQUEST_CHANGES posted", ((0, 15, url),))
+    with telegram_language(UKRAINIAN):     # the links follow the words
+        assert pushed_brief("0f1e2d3c4d65", url) == Linked("запушено 0f1e2d3c4", ((9, 9, url),))
+        assert replies_posted_brief({3: "u3"}, [1, 3]) == Linked(
+            "відповіді 1 3 опубліковано", ((12, 1, "u3"),))
 
 
 def test_outdated_line_names_the_commands_that_still_run():

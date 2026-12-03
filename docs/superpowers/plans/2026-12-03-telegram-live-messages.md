@@ -604,7 +604,7 @@ async def test_a_poll_line_replaces_the_last(tmp_path):
 ```
 
   - The subject of a job is `job_subject(job.scope, job.number, job.kind)`, its owner `f"job:{job.id}"`.
-  - `card` adopts with `replaces` = the PR's subject (`pr_subject`) and the subject of every other kind whose row has no button other than Diff (no button whose action does not start with `rv_diff`); when the adoption is accepted it saves `JobRun.live = True`.
+  - `card` adopts with `replaces` = the PR's subject (`pr_subject`) and the subject of every other kind, and `take` = a row is taken unless it is another job's with a button other than Diff (the layer asks it under its lock); when the adoption is accepted it saves `JobRun.live = True`.
   - `press` and `note` act only when `is_live(job)` (None / False otherwise): a press on a message that is not this job's live message is answered as today, all of it.
   - `set_buttons`: through the layer when `is_live(job)`; else nothing when the job's run is marked `live` (its message was retired: deleted, or it reads "Moved"); else `notifier.set_buttons(chat_id, message_id, buttons)` as today.
   - `moved` anchors every new id to the job (`store.add_anchor`) and saves `JobRun.message_ids = new_ids`; a job or run that is gone raises (the move is then undone by the layer).

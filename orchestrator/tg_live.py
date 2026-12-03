@@ -298,7 +298,8 @@ class LiveMessages:
 
     async def adopt(self, chat_id: str, subject: str, message_ids: list[int], parts: list[str],
                     buttons: list[Button] | None, *, owner: str, short: str = "",
-                    replaces: Sequence[str] = ()) -> bool:
+                    replaces: Sequence[str] = (),
+                    take: Callable[[LiveRow], bool] | None = None) -> bool:
         """The message `message_ids` (`parts` its texts as sent, `buttons` its keyboard) becomes the
         subject's live message. It takes over the subject's row and the rows of `replaces`: their
         logs merged, the first state among them (a closed row gives none: its PR left the board),
@@ -306,25 +307,29 @@ class LiveMessages:
         that edit fails they are retired all the same: the row holds the log for the next edit, and
         nothing would ever retire them later. A row with buttons of another family is never taken
         over: the subject's own refuses the adoption (False, nothing changes), one of `replaces` is
-        left alone."""
+        left alone. `take`, when given, is asked under the lock about each row of `replaces` that
+        could be taken over, and leaves alone one it says no to; the subject's own row is not
+        asked."""
         try:
             async with self._lock:
                 return await self._adopt(chat_id, subject, message_ids, parts, buttons,
-                                         owner=owner, short=short, replaces=replaces)
+                                         owner=owner, short=short, replaces=replaces, take=take)
         except Exception as e:
             _failed("adopt", subject, e)
             return False
 
     async def _adopt(self, chat_id: str, subject: str, message_ids: list[int], parts: list[str],
                      buttons: list[Button] | None, *, owner: str, short: str = "",
-                     replaces: Sequence[str] = (), state: str | None = None) -> bool:
+                     replaces: Sequence[str] = (), take: Callable[[LiveRow], bool] | None = None,
+                     state: str | None = None) -> bool:
         """adopt, the lock held. `state`, when given, replaces the state taken over."""
         family = owner.partition(":")[0]
         own = self._read(chat_id, subject)
         if own is not None and not _can_take(own, family):
             return False
         found = (self._read(chat_id, s) for s in replaces if s != subject)
-        others = [r for r in found if r is not None and _can_take(r, family)]
+        others = [r for r in found
+                  if r is not None and _can_take(r, family) and (take is None or take(r))]
         taken = [r for r in (own, *others) if r is not None]
         row = LiveRow(chat_id, subject, list(message_ids), list(parts), owner,
                       buttons=list(buttons or []), short=short, touched_at=self._stamp(),
@@ -341,14 +346,15 @@ class LiveMessages:
             await self._retire(old, [i for i in old.message_ids if i not in message_ids])
         return True
 
-    async def begin(self, chat_id: str, subject: str, label: str) -> Press | None:
+    async def begin(self, chat_id: str, subject: str, label: str, *,
+                    owner: str = "") -> Press | None:
         """A press's entry `— 13:50 <label> → ⏳` in the subject's live message, returned as the
-        handle its results go through. None without a live message, or when the message could not
-        show the entry (it is taken back out)."""
+        handle its results go through; with `owner`, only in that owner's message. None without
+        such a message, or when the message could not show the entry (it is taken back out)."""
         try:
             async with self._lock:
                 row = self._read(chat_id, subject)
-                if row is None:
+                if row is None or (owner and row.owner != owner):
                     return None
                 log = list(row.log)
                 entry = self._append(row, label, pending=True)
@@ -364,14 +370,15 @@ class LiveMessages:
             return None
 
     async def note(self, chat_id: str, subject: str, text: Linked | str, *,
-                   family: str = "") -> bool:
+                   family: str = "", owner: str = "") -> bool:
         """A one-line entry `— 13:50 <text>` in the subject's live message; with `family`, only in
-        a row of that family. Whether the message shows it now: when not, the entry stays in the
-        row for the next edit."""
+        a row of that family, with `owner`, only in that owner's. Whether the message shows it
+        now: when not, the entry stays in the row for the next edit."""
         try:
             async with self._lock:
                 row = self._read(chat_id, subject)
-                if row is None or (family and row.family != family):
+                if (row is None or (family and row.family != family)
+                        or (owner and row.owner != owner)):
                     return False
                 self._append(row, text)
                 self._store.save(row)
@@ -579,9 +586,9 @@ class LiveMessages:
         """Send the row's parts again at the bottom of the chat, the last with its footer, buttons
         and links; the row is saved with the new ids, the family's handler anchors them, then the
         old parts are retired. A send, the save or a handler that fails undoes the move: the row
-        keeps the old ids, the parts sent are deleted (one Telegram will not delete loses its
-        buttons) and the old message is edited in place (new parts that are not anchored would
-        take neither a tap nor a reply)."""
+        keeps the old ids (a failure to save them back is logged, and the undo goes on), the parts
+        sent are deleted (one Telegram will not delete loses its buttons) and the old message is
+        edited in place (new parts that are not anchored would take neither a tap nor a reply)."""
         text, links = render(row)
         old_ids, old_touched = row.message_ids, row.touched_at
         new_ids: list[int] = []
@@ -599,7 +606,11 @@ class LiveMessages:
             logger.warning("Live message %s not moved: %s", row.subject, type(e).__name__)
             row.message_ids, row.touched_at = old_ids, old_touched
             if saved:
-                self._store.save(row)
+                try:
+                    self._store.save(row)
+                except Exception as e:
+                    logger.warning("Live message %s: its old ids not saved back: %s", row.subject,
+                                   type(e).__name__)
             for message_id in await self._retire(row, new_ids, moved=False):
                 try:
                     await self._notifier.set_buttons(row.chat_id, message_id, None)

@@ -32,6 +32,7 @@ from orchestrator.skillflow.messages import (
     parked_buttons,
     result_note,
     review_already,
+    review_held_stop,
     review_none,
     stop_message,
     waiting_message,
@@ -435,13 +436,18 @@ class SkillRunner(PublishSteps, ReviewSteps):
         stop before code of a plan not yet reviewed is held for its review instead. `review`: None for an ordinary
         turn; for the message of the author's answer to a plan review, the review's block, which the operator's
         message carries. The review then ends with the park, and a change stops the run instead of going on to the
-        commit: the session wrote code before the plan was approved."""
+        commit: the session wrote code before the plan was approved, and a wait that is no stop before code is
+        followed by the stop held before the review."""
         end = read_turn_end(text, run.ticket_id)
         notes = repo.checkout.path / self._notes_rel(repo, run)
         if end.kind == "waiting":
             block = ""
             if review is not None:
                 block = review
+                if not is_plan_stop(text):
+                    # The operator always gets a stop before code to approve: the one held before the review follows
+                    # what the session sent instead.
+                    text, block = f"{text}\n---\n{run.review['held']}", f"{review}\n{review_held_stop()}"
                 self._review_relayed(run, notes, "work")
             elif self._reviewable(repo, run):
                 if not is_plan_stop(text):

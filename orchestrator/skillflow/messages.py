@@ -71,6 +71,13 @@ def review_findings(titles: list[str], answers: dict[int, Answer], report: Path)
     return "\n".join(lines)
 
 
+def review_held_stop() -> str:
+    """The findings block's last line when the session's answer does not end as its stop before code: the stop it
+    sent before the review follows the answer."""
+    return tr("The session's answer below does not end as its stop before code; the stop it sent before the review"
+              " follows it.")
+
+
 def review_passed() -> str:
     return tr("Plan review: no findings.")
 

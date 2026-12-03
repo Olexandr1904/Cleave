@@ -78,6 +78,9 @@ TEXTS: dict[str, str] = {
     "{n}. {title} → rejected: {answer}": "{n}. {title} → відхилено: {answer}",
     "{n}. {title} → rejected": "{n}. {title} → відхилено",
     "{n}. {title} → no answer from the session": "{n}. {title} → сесія не відповіла",
+    "The session's answer below does not end as its stop before code; the stop it sent before the review follows it.":
+        "Відповідь сесії нижче не закінчується зупинкою перед кодом; після неї наведено зупинку, яку сесія надіслала до"
+        " рев'ю.",
     "Plan review: no findings.": "Рев'ю плану: зауважень немає.",
     "Plan review: not made — {reason}. This plan was not checked by a reader.":
         "Рев'ю плану: не відбулося — {reason}. Цей план не перевіряв читач.",

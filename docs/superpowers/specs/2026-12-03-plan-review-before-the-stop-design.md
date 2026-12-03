@@ -120,7 +120,8 @@ The stop is recognised by the skill's own closing line and by nothing on disk. F
 `PLAN_CHECK.md` exists during the questions `implement-this` asks while it still writes a plan, an earlier
 run's `PLAN.md` may lie in the notes directory, and an earlier run's worktree may stand. To hold the line in
 place, the first prompt of an interactive run of a Cleave skill also says that the stop before code ends with
-that line, in English, as the skill writes it. A run prepared before the deploy has no such sentence in its
+that line, in English, as the skill writes it (only on a repo with plan review on: with it off the prompt is
+today's). A run prepared before the deploy has no such sentence in its
 first prompt and relies on the skill's text alone.
 
 The plan files are those of the skill that exist in the notes directory: `INVESTIGATION.md` and `PLAN.md` for
@@ -157,7 +158,9 @@ A new phase, `review`, between `work` and `commit`. The run stays `running` thro
    end the turn with one line per finding (`<n>: fixed — …` or `<n>: rejected — …`), a separator line, and the
    skill's stop message in full for the plan as it now is. The turn is an ordinary turn of the session: its
    usage is counted, a limit defers the run, and a failed turn stops the run as any failed turn does.
-4. **The operator's message.** The phase goes back to `work` and the run parks with the message below.
+4. **The operator's message.** The phase goes back to `work` and the run parks with the message below, in one
+   save: until that save the run is in the phase `review`, with its message held. The author's answer is
+   stored the same way before it is read, so a failure or a restart while it is read calls no session again.
 
 **Reading the answer turn.** Cleave splits the author's final message at the separator. The lines before it are
 the answers; a finding with no line of its own is shown with "no answer from the session". What follows the
@@ -222,7 +225,8 @@ run's.
 The reader loads Cleave's plugin as it is in Cleave's checkout now (`--plugin-dir` on the plugin's source
 directory), not the run's copy. The reader is a step of Cleave's, like its gates, and not part of the method
 the run started with; so a run prepared before this project is deployed, whose copy has no `review-plan`, is
-reviewed like any other. The run's copy stays untouched.
+reviewed like any other. The run's copy stays untouched, and a run's copy never holds the reader's skill:
+the author's session, which loads that copy, cannot run the reader's method on its own plan.
 
 ## What the operator sees
 

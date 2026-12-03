@@ -248,12 +248,18 @@ async def test_push_verified_once_github_catches_up(tmp_path):
     assert (await rig.push()).state == "posted" and rig.store.job(rig.job.id).head_sha == NEW
 
 
-async def test_only_a_push_that_landed_has_its_brief(tmp_path):
+async def test_only_a_push_that_landed_and_says_no_more_has_its_brief(tmp_path):
+    """A push whose text still names the fixed replies to post says more than its few words."""
+    commit = f"https://github.com/acme-org/acme-app/commit/{NEW}"
     rig = Rig(tmp_path)
     out = await rig.push()
-    assert out.brief == pushed_brief(NEW, f"https://github.com/acme-org/acme-app/commit/{NEW}")
-    assert out.brief.text == f"pushed {NEW[:9]}"
-    assert (await rig.push()).brief is None                       # refused: already pushed
+    assert (out.state, out.text, out.brief) == ("posted", PUSHED, None)  # names "post replies 1"
+    then_post = Rig(tmp_path / "then-post")
+    out = await then_post.posting.push_fix(then_post.ctx, then_post.job, then_post=True)
+    assert out.brief == pushed_brief(NEW, commit) and out.brief.text == f"pushed {NEW[:9]}"
+    findings = Rig(tmp_path / "findings", kind="findings")                # no replies
+    assert (await findings.push()).brief == pushed_brief(NEW, commit)
+    assert (await findings.push()).brief is None                  # refused: already pushed
     failed = Rig(tmp_path / "failed")
     failed.clone.error = CloneError("git push failed: rejected")
     unverified = Rig(tmp_path / "unverified", pr(), pr(HEAD))

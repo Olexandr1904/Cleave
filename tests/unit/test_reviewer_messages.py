@@ -203,6 +203,8 @@ def test_briefs():
         assert pushed_brief("0f1e2d3c4d65", url) == Linked("запушено 0f1e2d3c4", ((9, 9, url),))
         assert replies_posted_brief({3: "u3"}, [1, 3]) == Linked(
             "відповіді 1 3 опубліковано", ((12, 1, "u3"),))
+        assert review_posted_brief("APPROVE", url) == Linked(
+            "APPROVE опубліковано", ((0, 7, url),))
 
 
 def test_outdated_line_names_the_commands_that_still_run():

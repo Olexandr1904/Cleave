@@ -901,8 +901,9 @@ class Posting:
         # A findings job has no replies: no "post replies" hint follows its push.
         posted = self._store.posted_replies(job)
         fixed = [e["n"] for e in run.replies if e.get("fixed") is True and e["n"] not in posted]
-        return PostOutcome("posted", pushed_line(number, sha, url, [] if then_post else fixed),
-                           pushed_brief(sha, url))
+        hint = [] if then_post else fixed
+        return PostOutcome("posted", pushed_line(number, sha, url, hint),
+                           None if hint else pushed_brief(sha, url))
 
     async def _head_is(self, ctx: RepoContext, number: int, sha: str) -> bool:
         """Whether GitHub shows `sha` as the PR's head, read up to verify_reads times, verify_wait apart (its PR

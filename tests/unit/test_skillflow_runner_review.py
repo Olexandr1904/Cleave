@@ -449,8 +449,15 @@ async def test_a_finding_the_author_did_not_answer_says_so(tmp_path):
     assert lines[first + 2].endswith("→ no answer from the session")
 
 
-async def test_an_answer_without_a_separator_is_relayed_whole(tmp_path):
-    answer = ANSWER.replace("---\n", "")
+HELD_NOTICE = ("The session's answer below does not end as its stop before code; the stop it sent before the review"
+               " follows it.")
+
+
+@pytest.mark.parametrize("answer, held", [
+    (ANSWER.replace("---\n", ""), False),                         # it ends with the closing line: a stop
+    (ANSWER.replace("---\n", "").replace('\n\nWaiting for "ok"', ""), True),
+], ids=["a-stop", "no-stop"])
+async def test_an_answer_without_a_separator_is_relayed_whole(tmp_path, answer, held):
     rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, FINDINGS, answer])
     rig.plan("PLAN.md", "the fix")
     run = await rig.go()
@@ -458,6 +465,34 @@ async def test_an_answer_without_a_separator_is_relayed_whole(tmp_path):
     assert "1. The cache key drops the user → no answer from the session" in text
     assert "2. The deleted file is still imported → no answer from the session" in text
     assert answer in text and run.state == "waiting"
+    assert (HELD_NOTICE in text, f"{answer}\n---\n{STOP}" in text) == (held, held)
+
+
+async def test_an_answer_that_is_no_stop_is_followed_by_the_held_stop(tmp_path):
+    rig = Rig(tmp_path, mode="manual", cleave=True,
+              texts=[STOP, FINDINGS, "1: fixed — x\n2: rejected — y\n---\nI changed the plan."])
+    rig.plan("PLAN.md", "the fix")
+    run = await rig.go()
+    sent = rig.notifier.sent[-1]
+    assert sent.buttons and len(rig.notifier.sent) == 1
+    lines = sent.text.splitlines()
+    first = next(i for i, line in enumerate(lines) if line.startswith("Plan review: 2 findings"))
+    assert lines[first + 2].endswith("→ rejected: y") and lines[first + 3] == HELD_NOTICE     # the block's last line
+    assert f"{HELD_NOTICE}\n\nI changed the plan.\n---\n{STOP}\n\nNotes: " in sent.text
+    assert (run.state, run.phase, run.review["held"]) == ("waiting", "work", "")
+
+
+@pytest.mark.parametrize("end", [
+    'Problem v2\n\nWaiting for "ok"',
+    "ACME-1 | stopped: low-confidence | needs user: yes\nwhy",
+    "ACME-1 | no app fix | needs user: no",
+], ids=["the-stop", "skills-stop", "no-change"])
+async def test_an_answer_that_ends_as_a_stop_or_a_result_carries_no_held_stop(tmp_path, end):     # guard
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, FINDINGS, answered(end)])
+    rig.plan("PLAN.md", "the fix")
+    await rig.go()
+    text = rig.notifier.sent[-1].text
+    assert "Plan review: 2 findings" in text and HELD_NOTICE not in text and "the cause" not in text
 
 
 async def test_the_answer_turn_may_end_as_the_skills_stop(tmp_path):

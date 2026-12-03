@@ -6,7 +6,8 @@ import pytest
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.messages import (
     READER_FAILED, READER_NOT_KEPT, READER_UNREADABLE, WROTE_CODE, cleave_stop_message, deferred_line, failed_line, header, interrupted_message,
-    no_change_message, parked_buttons, pr_message, relay, result_note, review_already, review_findings, review_none,
+    no_change_message, parked_buttons, pr_message, relay, result_note, review_already, review_findings,
+    review_held_stop, review_none,
     review_not_made, review_passed, stop_message, waiting_message, worktree_left_line, wrote_code_message,
 )
 from orchestrator.skillflow.models import SkillRun
@@ -400,6 +401,13 @@ def test_a_review_not_made_names_the_file_that_keeps_the_readers_answer(catalogu
                                                     " зберегти. Цей план не перевіряв читач.")
     assert review_not_made(READER_NOT_KEPT) == ("Plan review: not made — the reader's answer could not be saved. This"
                                                 " plan was not checked by a reader.")
+
+def test_the_notice_that_the_held_stop_follows(catalogue_uk):
+    assert review_held_stop() == ("The session's answer below does not end as its stop before code; the stop it sent"
+                                  " before the review follows it.")
+    with telegram_language("uk"):
+        assert review_held_stop() == ("Відповідь сесії нижче не закінчується зупинкою перед кодом; після неї наведено"
+                                      " зупинку, яку сесія надіслала до рев'ю.")
 
 def test_the_block_sits_between_the_first_line_and_the_skills_text(run):
     message = waiting_message(run, 'Problem\nWaiting for "ok"', Path("/n"), review_passed())

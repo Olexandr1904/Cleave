@@ -1,10 +1,11 @@
 # tests/unit/test_tg_live.py
 from __future__ import annotations
 import asyncio
+import sqlite3
 from integrations.base.notifier import Button
 from orchestrator.reviewer.db import connect
-from orchestrator.tg_live import linked
-from tests.unit.live_rig import live_rig
+from orchestrator.tg_live import LiveStore, linked
+from tests.unit.live_rig import T0, live_rig
 
 SUBJECT = "acme/app#12"
 
@@ -208,6 +209,7 @@ async def test_a_move_whose_handler_raises_edits_in_place(tmp_path):
     await live.turn("7", SUBJECT, "your turn — merge", "line", sender(tg))
     assert tg.deleted == [1001] and live.row("7", SUBJECT).message_ids == [100]
     assert tg.edits[-1][:2] == (100, "card\n\n→ your turn — merge")
+    assert live.row("7", SUBJECT).touched_at == T0.isoformat()  # not moved: not touched
 
 async def test_a_message_that_replaces_a_line_shows_its_turn(tmp_path):
     live, tg, _ = live_rig(tmp_path)
@@ -334,3 +336,88 @@ async def test_row_is_none_when_the_store_fails(tmp_path, caplog):
     live, tg, _ = live_rig(tmp_path)
     connect(tmp_path / "reviewer.db").execute("DROP TABLE live_messages")
     assert live.row("7", SUBJECT) is None and "OperationalError" in caplog.text
+
+def fail_store(monkeypatch, name, *calls):
+    """LiveStore.<name> raises sqlite3.OperationalError on the calls numbered in `calls` from now
+    (1 is the next), or on every call when none is named."""
+    real, count = getattr(LiveStore, name), [0]
+    def flaky(self, *args):
+        count[0] += 1
+        if not calls or count[0] in calls:
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(self, *args)
+    monkeypatch.setattr(LiveStore, name, flaky)
+
+async def test_a_move_whose_save_fails_is_undone_before_it_is_anchored(tmp_path, monkeypatch):
+    live, tg, clock = live_rig(tmp_path)
+    moved = []
+    live.on_move("job", lambda *a: moved.append(a))
+    await live.adopt("7", SUBJECT, [100], ["card"], None, owner="job:j1")
+    clock.advance(minutes=11)
+    fail_store(monkeypatch, "save", 2)              # the turn's state is saved, the new ids are not
+    await live.turn("7", SUBJECT, "your turn — merge", "line", sender(tg))
+    assert moved == [] and tg.deleted == [1001]
+    assert live.row("7", SUBJECT).message_ids == [100]
+    assert tg.edits[-1][:2] == (100, "card\n\n→ your turn — merge")
+
+async def test_an_undone_part_that_cannot_be_deleted_loses_its_buttons(tmp_path, caplog):
+    live, tg, clock = live_rig(tmp_path)
+    def boom(*a): raise RuntimeError("x")
+    live.on_move("job", boom)
+    await live.adopt("7", SUBJECT, [100], ["card"], [Button("Diff", "rv_diff:j1")],
+                     owner="job:j1")
+    clock.advance(minutes=11)
+    tg.fail_delete = {1001}
+    await live.turn("7", SUBJECT, "your turn — merge", "line", sender(tg))
+    assert tg.buttons_set == [(1001, None)]
+    assert [message_id for message_id, _, _ in tg.edits] == [100]      # no "Moved" text on 1001
+    assert "acme/app#12: a part not deleted: RuntimeError" in caplog.text
+
+async def test_a_line_is_not_sent_over_a_message_that_waits(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    await live.adopt("7", SUBJECT, [100], ["ask"], [Button("Approve", "sk_ok:r1")], owner="run:r1")
+    assert not await live.line("7", SUBJECT, "line", sender(tg)) and tg.sent == []
+
+async def test_a_line_whose_send_fails_is_not_adopted(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    tg.fail_send = {"poll failed: a"}
+    assert not await live.line("7", "acme/app!poll", "poll failed: a", sender(tg))
+    assert live.row("7", "acme/app!poll") is None
+
+async def test_an_adoption_takes_no_state_from_a_closed_row(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    await live.adopt("7", SUBJECT, [100], ["card"], None, owner="job:j1")
+    await live.note("7", SUBJECT, "Approved")
+    await live.close("7", SUBJECT, "the PR is no longer on the board")
+    assert await live.adopt("7", SUBJECT, [200], ["next"], None, owner="job:j2")
+    assert tg.edits[-1][:2] == (200, "next\n\n— 12:22 Approved")          # the log, no state
+
+async def test_a_store_error_is_not_taken_for_no_row(tmp_path, monkeypatch):
+    live, tg, _ = live_rig(tmp_path)
+    await live.adopt("7", SUBJECT, [100], ["ask"], [Button("Approve", "sk_ok:r1")], owner="run:r1")
+    fail_store(monkeypatch, "get")
+    assert not await live.adopt("7", SUBJECT, [200], ["card"], None, owner="job:j1")
+    assert not await live.turn("7", SUBJECT, "your turn — merge", "line", sender(tg))
+    monkeypatch.undo()
+    assert tg.sent == [] and tg.deleted == [] and tg.edits == []
+    assert live.row("7", SUBJECT).message_ids == [100]                  # nothing saved
+
+async def test_a_moved_message_is_fresh(tmp_path):
+    live, tg, clock = live_rig(tmp_path)
+    live.on_move("job", lambda *a: None)
+    await live.adopt("7", SUBJECT, [100], ["card"], None, owner="job:j1")
+    clock.advance(minutes=11)
+    await live.turn("7", SUBJECT, "your turn — merge", "line", sender(tg))
+    clock.advance(minutes=9)
+    await live.turn("7", SUBJECT, "your turn — fix", "line", sender(tg))
+    assert len(tg.sent) == 1 and tg.edits[-1][:2] == (1001, "card\n\n→ your turn — fix")
+
+async def test_close_of_a_line_of_a_message_without_short_and_of_nothing(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    assert not await live.close("7", SUBJECT, "gone")
+    await live.turn("7", SUBJECT, "s", "line", sender(tg))
+    assert await live.close("7", SUBJECT, "gone") and live.row("7", SUBJECT) is None
+    assert tg.deleted == [1001] and tg.edits == []
+    await live.adopt("7", SUBJECT, [100, 101], ["a", "b"], None, owner="job:j1")
+    assert await live.close("7", SUBJECT, "gone")
+    assert tg.deleted == [1001] and tg.edits[-1][:2] == (101, "b\n\n→ gone")

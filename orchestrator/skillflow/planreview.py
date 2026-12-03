@@ -104,13 +104,11 @@ def split_answer(text: str) -> tuple[dict[int, Answer], str]:
 def _headings(text: str) -> list[tuple[int, re.Match[str]]]:
     """The finding headings of the reader's answer, each with the offset of its line. A line inside a fenced code
     block is none: the evidence may quote code with a line like `# 1. build the key`. The fences count from the
-    status line on, so an answer wrapped whole in a fence reads as one that is not."""
-    headings, fence, status, offset = [], "", False, 0
+    first finding on: code is quoted below a heading, and a fence above one wraps the status line, a finding or
+    the whole answer, which read as ones that are not wrapped."""
+    headings, fence, offset = [], "", 0
     for line in text.split("\n"):
-        if not status:
-            stripped = line.strip()
-            status = bool(stripped) and not _FENCE.fullmatch(stripped)
-        elif mark := _FENCE_LINE.match(line):
+        if headings and (mark := _FENCE_LINE.match(line)):
             if not fence:
                 fence = mark[1]
             elif mark[1][0] == fence[0] and len(mark[1]) >= len(fence):

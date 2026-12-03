@@ -142,3 +142,4 @@ reviewer:
 #   gate_rounds: 2
 #   effort: xhigh
 #   timeout_seconds: 14400
+#   plan_review: true                   # a reader checks the plan before the stop before code

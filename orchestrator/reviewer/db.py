@@ -48,6 +48,8 @@ MIGRATIONS: list[str] = [
     "CREATE INDEX comparisons_run ON comparisons (run_id)",
     "CREATE TABLE skill_skips (scope TEXT NOT NULL, ticket_id TEXT NOT NULL, reason TEXT NOT NULL, "
     "created_at TEXT NOT NULL, PRIMARY KEY (scope, ticket_id))",
+    "CREATE TABLE live_messages (chat_id TEXT NOT NULL, subject TEXT NOT NULL, "
+    "touched_at TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (chat_id, subject))",
 ]
 
 

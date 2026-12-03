@@ -14,7 +14,10 @@ FINAL_STATES = ("pr_open", "no_change", "failed", "dropped")
 ENDED_STATES = ("dropped", "failed")
 # A run in these still needs the runner and holds a place in the queue; one parked for the operator does not.
 QUEUE_STATES = ("queued", "running", "gates", "deferred")
-PHASES = ("work", "commit", "gates", "push")
+# review: a stop before code held for its plan review, until the save that queues its message for the operator.
+# It is no publish step.
+PHASES = ("work", "review", "commit", "gates", "push")
+PUBLISH_PHASES = ("commit", "gates", "push")
 
 
 @dataclass
@@ -57,6 +60,8 @@ class SkillRun:
     pr_number: int = 0
     pr_url: str = ""
     cost_usd: float = 0.0
+    session_cost_usd: float = 0.0   # the author's session, as the CLI counts it from the session's start
+    reader_cost_usd: float = 0.0    # every reader session of the run, added up
     turns: int = 0
     tokens_in: int = 0    # the host runs on a subscription: tokens, not dollars, are what a run spends
     tokens_out: int = 0
@@ -77,3 +82,6 @@ class SkillRun:
     # part, as `ask_message_id`, which is no field now and is skipped on load: such a run takes no Approve or Drop
     # until its next message with buttons goes out.
     ask_message_ids: list[int] = field(default_factory=list)
+    # The plan review of the stop before code (planreview.py, the runner): held, hash, step, attempts, readers,
+    # titles, text, answer, reviewed, stop_sent; every key optional, a run stored before has none.
+    review: dict = field(default_factory=dict)

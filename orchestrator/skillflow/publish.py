@@ -13,7 +13,7 @@ from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.checkout import CheckoutError
 from orchestrator.skillflow.gates import failing, gate_commands, run_gates
 from orchestrator.skillflow.messages import pr_message, relay
-from orchestrator.skillflow.models import PHASES, SkillRun
+from orchestrator.skillflow.models import PUBLISH_PHASES, SkillRun
 from orchestrator.skillflow.prompts import CUT_PREFIX, DESCRIPTION_FILE, commit_prompt, fix_prompt
 from orchestrator.skillflow.steps import Stop, session_failed
 from orchestrator.tg_i18n import tr
@@ -44,7 +44,7 @@ class PublishSteps:
         """The commit, gates and push steps, from run.phase on. A step that passes moves the run to the next and
         saves it; one that does not stops the run (Stop, Deferred) in the step Approve continues it from. Any
         other phase, work among them (it is _work's), fails the run: nothing falls through to the push."""
-        if run.phase not in PHASES[1:]:   # commit, gates, push
+        if run.phase not in PUBLISH_PHASES:
             raise ValueError(f"unknown phase {run.phase!r}")
         if run.phase == "commit":
             await self._commit(repo, run)

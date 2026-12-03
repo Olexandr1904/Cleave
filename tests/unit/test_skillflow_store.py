@@ -169,6 +169,18 @@ def test_a_run_stored_before_is_not_standalone(store):
     got = store.run(run.id)
     assert (got.skill, got.standalone, got.tracker_tried) == ("fix-this", False, False)
 
+def test_the_review_and_the_session_costs_are_kept(store):
+    run = store.add_run("acme/app", "ACME-1", NOW, review={"held": "x", "step": "read"}, session_cost_usd=1.5,
+                        reader_cost_usd=0.5)
+    got = store.run(run.id)
+    assert (got.review, got.session_cost_usd, got.reader_cost_usd) == ({"held": "x", "step": "read"}, 1.5, 0.5)
+
+def test_a_run_stored_before_has_no_review_and_no_session_costs(store):
+    run = store.add_run("acme/app", "ACME-1", NOW, skill="fix-this", review={"held": "x"}, session_cost_usd=1.5)
+    store._conn.execute("UPDATE skill_runs SET data = ? WHERE id = ?", (json.dumps({"skill": "fix-this"}), run.id))
+    got = store.run(run.id)
+    assert (got.skill, got.review, got.session_cost_usd, got.reader_cost_usd) == ("fix-this", {}, 0.0, 0.0)
+
 def test_a_database_of_the_last_version_gets_the_table(tmp_path, monkeypatch):
     path = tmp_path / "reviewer.db"
     monkeypatch.setattr("orchestrator.reviewer.db.MIGRATIONS", MIGRATIONS[:-1])

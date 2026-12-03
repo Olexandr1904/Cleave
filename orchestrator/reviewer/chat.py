@@ -13,7 +13,7 @@ from orchestrator.reviewer.models import Job
 from orchestrator.reviewer.service import utcnow
 from orchestrator.reviewer.store import ReviewerStore
 from orchestrator.tg_i18n import current_language
-from orchestrator.tg_live import Linked, LiveMessages, LiveRow, Press, pr_subject
+from orchestrator.tg_live import Linked, LiveMessages, LiveRow, Press, poll_subject, pr_subject
 from orchestrator.tg_translate import Translator, localize
 
 logger = logging.getLogger(__name__)
@@ -160,6 +160,55 @@ class ReviewerChat:
         if self.live is not None:
             await self.live.collapse(self.chat_id, _subject(job), _owner(job))
 
+    async def turn(self, scope: str, number: int, state: str, line: str, *,
+                   quiet: bool = False) -> None:
+        """The PR's turns changed (LiveMessages.turn): `state` goes to the PR's most recently
+        touched job or run message, and the PR's other messages lose theirs, so the PR shows its
+        turns once. Without such a message `line` is sent as the PR's line, anchored to the repo
+        as today. Without a live layer the line is sent as today, unless `quiet` (a turn went,
+        others stand)."""
+        async def send(text: str) -> int:
+            return await self.send(text, scope=scope)
+
+        if self.live is None:
+            if not quiet:
+                await send(line)
+            return
+        subjects = _pr_subjects(scope, number)
+        touched = [(row.touched_at, subject) for subject in subjects
+                   if (row := self.live.row(self.chat_id, subject)) is not None
+                   and row.family != "line"]
+        target = max(touched)[1] if touched else pr_subject(scope, number)
+        await self.live.turn(self.chat_id, target, state, line, send, quiet=quiet)
+        for subject in subjects:
+            if subject != target:
+                await self.live.clear_turn(self.chat_id, subject)
+
+    async def clear_turn(self, scope: str, number: int) -> None:
+        """The PR's last line turn went: its line goes, its job and run messages lose their
+        state."""
+        if self.live is not None:
+            for subject in _pr_subjects(scope, number):
+                await self.live.clear_turn(self.chat_id, subject)
+
+    async def close(self, scope: str, number: int, state: str) -> None:
+        """The PR left the board: its line goes, each of its job and run messages shows `state`,
+        loses its buttons for good and collapses."""
+        if self.live is not None:
+            for subject in _pr_subjects(scope, number):
+                await self.live.close(self.chat_id, subject, state)
+
+    async def poll_line(self, scope: str, line: str) -> None:
+        """A poll-failed or readiness-failed line of the repo, anchored to it: with a live layer it
+        replaces the repo's last such line, so a line never repeats."""
+        async def send(text: str) -> int:
+            return await self.send(text, scope=scope)
+
+        if self.live is None:
+            await send(line)
+            return
+        await self.live.line(self.chat_id, poll_subject(scope), line, send)
+
     def moved(self, chat_id: str, owner: str, old_ids: list[int], new_ids: list[int]) -> None:
         """The job family's move handler (LiveMessages.on_move): the job's message was sent again
         as `new_ids`. Each new part becomes a reply anchor to the job and the run keeps the new
@@ -177,6 +226,11 @@ class ReviewerChat:
 
 def _subject(job: Job) -> str:
     return job_subject(job.scope, job.number, job.kind)
+
+
+def _pr_subjects(scope: str, number: int) -> list[str]:
+    """Every subject of a PR's messages: its own (a line, a run's message) and its job kinds'."""
+    return [pr_subject(scope, number)] + [job_subject(scope, number, kind) for kind in JOB_KINDS]
 
 
 def _owner(job: Job) -> str:

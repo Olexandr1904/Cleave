@@ -57,6 +57,9 @@ TEXTS: dict[str, str] = {
     "[{scope}] #{number}: replies in {threads} thread(s) — handle them locally · {url}":
         "[{scope}] #{number}: відповіді в тредах ({threads}) — обробіть їх локально · {url}",
     "[{scope}] #{number}: your turn — {action} · {url}": "[{scope}] #{number}: ваша черга — {action} · {url}",
+    "replies in {threads} thread(s) — handle them locally":
+        "відповіді в тредах ({threads}) — обробіть їх локально",
+    "your turn — {action}": "ваша черга — {action}",
     "[{scope}] #{number} is large ({files} files) — no automatic review · {url}":
         "[{scope}] #{number} великий (файлів: {files}) — без автоматичного рев'ю · {url}",
     "[{scope}] readiness command failed: {reason}. Keeping the last board; next try in {minutes} min.":
@@ -396,6 +399,9 @@ TEXTS: dict[str, str] = {
     "a ticket workspace holds it": "його тримає робочий простір тікета",
     "held by a comparison": "його тримає порівняння",
     "no finished self-review at this head": "немає завершеної самоперевірки цього коміту",
+
+    # service.py: the state line of the message of a PR that left the board
+    "the PR is no longer on the board": "PR більше немає на дошці",
 }
 
 NOUNS: dict[str, tuple[str, str, str]] = {

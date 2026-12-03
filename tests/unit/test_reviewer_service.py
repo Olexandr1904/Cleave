@@ -116,13 +116,14 @@ def locked(*args):
 class Rig:
     """A service on a real store and switches in tmp_path, a settable clock and recorded lines."""
     def __init__(self, tmp_path, *contexts, failing=lambda key: False, send=None, bus=None,
-                 compared=lambda scope: frozenset()):
+                 compared=lambda scope: frozenset(), chat=None):
         conn = connect(tmp_path / "rv" / "reviewer.db")
         self.store, self.switches = ReviewerStore(conn), Switches(conn)
         self.lines, self.t = [], T0
         self.service = ReviewerService(list(contexts), self.store, self.switches, failing,
                                        send or self._send, lambda project_id, repo_id: set(),
-                                       event_bus=bus, now=lambda: self.t, compared_tickets=compared)
+                                       event_bus=bus, now=lambda: self.t, compared_tickets=compared,
+                                       chat=chat)
     async def _send(self, line, **anchor): self.lines.append(line)
     def state(self, scope="acme/app"): return self.store.repo_state(scope)
 
@@ -513,6 +514,82 @@ async def test_large_notice_anchored_with_pr(tmp_path):
                              "[acme/app] #1730 is large (40 files) — no automatic review · u1730"]
     assert rig.store.anchor("-1001", 501) == Anchor("", "acme/app", 0)   # a turn line: the repo's
     assert rig.store.anchor("-1001", 502) == Anchor("", "acme/app", 1730)
+
+# --- Turns in the PR's live message ---
+
+class FakeChat:
+    """Records what a poll asks of the reviewer's chat; with `fail`, its turn raises."""
+    def __init__(self, fail=False): self.calls, self.fail = [], fail
+    async def turn(self, scope, number, state, line, *, quiet=False):
+        self.calls.append(("turn", scope, number, state, line, quiet))
+        if self.fail: raise RuntimeError("chat 12345 unreachable")
+    async def clear_turn(self, scope, number): self.calls.append(("clear_turn", scope, number))
+    async def close(self, scope, number, state): self.calls.append(("close", scope, number, state))
+    async def poll_line(self, scope, line): self.calls.append(("poll_line", scope, line))
+
+def my_prs(*numbers, actions=()):
+    """My PRs of `numbers`, each with my turns of `actions`."""
+    return snap(*(spr(n, [Turn("octo", a) for a in actions], author="octo") for n in numbers))
+
+async def turn_rig(tmp_path, *actions, chat=None, numbers=(2,)):
+    """A rig with a FakeChat, after the first poll of my PRs (`numbers`) with turns of `actions`."""
+    r = FakeReadiness(my_prs(*numbers, actions=actions))
+    c = ctx(tmp_path, r, FakeForge({n: det(n, author="octo", requested=()) for n in numbers}))
+    chat = chat or FakeChat()
+    rig = Rig(tmp_path, c, chat=chat)
+    await rig.service.poll(c)
+    return rig, c, r, chat
+
+async def test_a_new_turn_goes_to_the_chat_and_no_line_is_sent(tmp_path):
+    rig, c, r, chat = await turn_rig(tmp_path)
+    r.snapshot = my_prs(2, actions=("merge",))
+    await rig.service.poll(c)
+    assert chat.calls == [("turn", "acme/app", 2, "your turn — merge",
+                           "[acme/app] #2: your turn — merge · u2", False)]
+    assert rig.lines == []
+
+async def test_a_gone_turn_is_quiet_while_one_stands_and_the_last_one_clears(tmp_path):
+    rig, c, r, chat = await turn_rig(tmp_path, "merge", "resolve_conflicts")
+    r.snapshot = my_prs(2, actions=("resolve_conflicts",))
+    await rig.service.poll(c)
+    r.snapshot = my_prs(2)
+    await rig.service.poll(c)
+    assert chat.calls == [("turn", "acme/app", 2, "your turn — resolve_conflicts",
+                           "[acme/app] #2: your turn — resolve_conflicts · u2", True),
+                          ("clear_turn", "acme/app", 2)]
+    assert rig.lines == []
+
+async def test_a_pr_gone_from_the_board_is_closed(tmp_path):
+    rig, c, r, chat = await turn_rig(tmp_path, "merge")
+    assert chat.calls == []
+    r.snapshot = snap()
+    await rig.service.poll(c)
+    assert chat.calls == [("close", "acme/app", 2, "the PR is no longer on the board")]
+
+async def test_the_first_poll_closes_nothing(tmp_path):
+    rig, c, r, chat = await turn_rig(tmp_path, "merge")
+    # A board stored by a poll whose last write failed: the next poll is the repo's first again.
+    rig.store.save_repo_state(dataclasses.replace(rig.state(), first_poll_done=False))
+    r.snapshot = snap()
+    await rig.service.poll(c)
+    assert chat.calls == []
+
+async def test_a_failed_poll_line_goes_to_the_chat(tmp_path):
+    rig, c, _, chat = await turn_rig(tmp_path)
+    c.clone.fail = ForgeError("GitHub 502")
+    await rig.service.poll(c)
+    assert chat.calls == [("poll_line", "acme/app", "[acme/app] poll failed: GitHub 502."
+                           " Keeping the last board; next try in 10 min.")]
+    assert rig.lines == []
+
+async def test_a_chat_that_raises_stops_nothing(tmp_path, caplog):
+    rig, c, r, chat = await turn_rig(tmp_path, chat=FakeChat(fail=True), numbers=(2, 3))
+    r.snapshot = my_prs(2, 3, actions=("merge",))
+    with caplog.at_level(logging.WARNING):
+        await rig.service.poll(c)
+    assert [call[:3] for call in chat.calls] == [("turn", "acme/app", 2), ("turn", "acme/app", 3)]
+    assert rig.state().status == "ok" and rig.lines == []
+    assert "RuntimeError" in caplog.text and "12345" not in caplog.text
 
 async def test_next_poll_far_ahead_counts_as_due(tmp_path):
     clone = CountingClone(tmp_path / "app")

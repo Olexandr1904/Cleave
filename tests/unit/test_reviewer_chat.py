@@ -266,5 +266,88 @@ async def test_moved_anchors_the_new_ids_and_keeps_them_on_the_run(tmp_path):
     assert store.anchor(LIVE_CHAT, 2003) is None
 
 
+# --- The PR's turns, and the repo's poll lines ---
+
+MERGE_LINE = "[acme/app] #12: your turn — merge · u12"
+
+
+def clocked_chat(tmp_path):
+    """live_chat with the layer's clock as well."""
+    live, tg, clock = live_rig(tmp_path)
+    store = ReviewerStore(connect(tmp_path / "reviewer.db"))
+    chat = ReviewerChat(tg, LIVE_CHAT, store=store, now=lambda: T0, live=live)
+    return chat, live, tg, store, clock
+
+
+async def test_a_turn_edits_the_prs_live_job_message_and_sends_nothing(tmp_path):
+    chat, _, tg, store = live_chat(tmp_path)
+    job = done_job(store, "address")
+    await chat.card(job, [1001], ["threads"], [Button("Push", f"rv_push:{job.id}")], "")
+    await chat.turn("acme/app", 12, "your turn — merge", MERGE_LINE)
+    assert tg.sent == [] and tg.edits[-1][:2] == (1001, "threads\n\n→ your turn — merge")
+
+
+async def test_a_turn_goes_to_the_newest_job_message_and_leaves_the_other_without_one(tmp_path):
+    chat, live, tg, store, clock = clocked_chat(tmp_path)
+    review, address = done_job(store, "review"), done_job(store, "address")
+    await chat.card(review, [1001], ["review"], [Button("Approve", f"rv_approve:{review.id}")], "")
+    await chat.turn("acme/app", 12, "your turn — merge", MERGE_LINE)
+    assert live.row(LIVE_CHAT, "acme/app#12/review").state == "your turn — merge"
+    clock.advance(minutes=1)
+    await chat.card(address, [1002], ["threads"], [Button("Push", f"rv_push:{address.id}")], "")
+    await chat.turn("acme/app", 12, "your turn — merge · your turn — resolve_conflicts",
+                    MERGE_LINE + "\n[acme/app] #12: your turn — resolve_conflicts · u12")
+    assert live.row(LIVE_CHAT, "acme/app#12/address").state == (
+        "your turn — merge · your turn — resolve_conflicts")
+    assert live.row(LIVE_CHAT, "acme/app#12/review").state == ""
+    assert tg.edits[-1][:2] == (1001, "review") and tg.sent == []
+
+
+async def test_a_turn_without_a_message_is_a_line_that_a_job_message_takes_over(tmp_path):
+    chat, _, tg, store = live_chat(tmp_path)
+    await chat.turn("acme/app", 12, "your turn — merge", MERGE_LINE)
+    assert [text for _, text, _ in tg.sent] == [MERGE_LINE]
+    assert store.anchor(LIVE_CHAT, 1001) == Anchor("", "acme/app", 0)   # the repo's, as today
+    job = done_job(store, "address")
+    await chat.card(job, [1002], ["threads"], [Button("Push", f"rv_push:{job.id}")], "")
+    assert tg.deleted == [1001] and tg.edits[-1][:2] == (1002, "threads\n\n→ your turn — merge")
+
+
+async def test_clear_turn_and_close_reach_every_message_of_the_pr(tmp_path):
+    chat, live, tg, store = live_chat(tmp_path)
+    job = done_job(store, "address")
+    await chat.card(job, [1001], ["threads"], [Button("Push", f"rv_push:{job.id}")], SHORT)
+    await chat.turn("acme/app", 12, "your turn — merge", MERGE_LINE)
+    await chat.clear_turn("acme/app", 12)
+    assert tg.edits[-1][:2] == (1001, "threads")
+    await chat.close("acme/app", 12, "the PR is no longer on the board")
+    row = live.row(LIVE_CHAT, "acme/app#12/address")
+    assert row.closed and row.buttons == [] and row.state == "the PR is no longer on the board"
+    assert tg.edits[-1][:2] == (1001, SHORT + "\n\n→ the PR is no longer on the board")
+
+
+async def test_a_poll_line_replaces_the_last_one(tmp_path):
+    chat, _, tg, store = live_chat(tmp_path)
+    lines = ["[acme/app] poll failed: a", "[acme/app] poll failed: b"]
+    for line in lines:
+        await chat.poll_line("acme/app", line)
+    assert [text for _, text, _ in tg.sent] == lines
+    assert tg.deleted == [1001] and store.anchor(LIVE_CHAT, 1002) == Anchor("", "acme/app", 0)
+
+
+async def test_without_a_live_layer_turns_and_poll_lines_are_sent_as_today(tmp_path):
+    tg, store = FakeNotifier(), store_at(tmp_path)
+    chat = ReviewerChat(tg, LIVE_CHAT, store=store, now=lambda: T0)
+    await chat.turn("acme/app", 12, "your turn — merge", MERGE_LINE)
+    await chat.turn("acme/app", 12, "your turn — merge", MERGE_LINE, quiet=True)
+    await chat.clear_turn("acme/app", 12)
+    await chat.close("acme/app", 12, "the PR is no longer on the board")
+    await chat.poll_line("acme/app", "[acme/app] poll failed: a")
+    assert [text for _, text, _ in tg.sent] == [MERGE_LINE, "[acme/app] poll failed: a"]
+    repo = Anchor("", "acme/app", 0)
+    assert store.anchor(LIVE_CHAT, 1001) == store.anchor(LIVE_CHAT, 1002) == repo
+    assert tg.edits == tg.deleted == []
+
+
 def test_short_message():
     assert short_message("a\nb\nc\nd", "u") == "a\nb\nu" and short_message("a\nb\nc", "u") == ""

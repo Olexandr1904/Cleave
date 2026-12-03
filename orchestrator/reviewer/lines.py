@@ -24,6 +24,14 @@ def turn_line(scope: str, row: BoardRow, change: TurnChange) -> str:
               action=tr(change.action), url=row.url)
 
 
+def turn_state(change: TurnChange) -> str:
+    """A turn in a few words, for the state line of the PR's message."""
+    if change.action == "answer_threads":
+        return tr("replies in {threads} thread(s) — handle them locally",
+                  threads=len(change.threads))
+    return tr("your turn — {action}", action=tr(change.action))
+
+
 def large_line(scope: str, row: BoardRow) -> str:
     return tr("[{scope}] #{number} is large ({files} files) — no automatic review · {url}",
               scope=scope, number=row.number, files=row.changed_files, url=row.url)

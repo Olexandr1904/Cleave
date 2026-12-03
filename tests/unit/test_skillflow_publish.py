@@ -525,6 +525,14 @@ async def test_a_phase_that_is_none_of_the_four_fails_the_run(tmp_path):
     assert (run.state, run.reason) == ("failed", "internal error: ValueError")
     assert rig.llm.calls == [] and rig.checkout.calls == [] and rig.vcs.opened == []
 
+async def test_a_run_in_review_is_no_publish_step(tmp_path):                      # guard
+    # The plan review sits between work and commit: a run in it must never fall through to the push.
+    rig = ready(tmp_path, gates={"test": "true"})
+    run = replace(rig.store.in_states(("queued",))[0], phase="review", branch="ACME-1-fix", gated_sha="b" * 40)
+    with pytest.raises(ValueError, match="unknown phase 'review'"):
+        await rig.runner._publish(rig.repo, run)
+    assert rig.llm.calls == [] and rig.checkout.calls == [] and rig.vcs.opened == []
+
 async def test_a_symlinked_description_stops_the_run_and_is_never_read(tmp_path):
     rig = ready(tmp_path)
     secret = tmp_path / ".env"                           # the rig's secret path, outside the notes directory

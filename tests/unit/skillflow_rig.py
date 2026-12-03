@@ -246,7 +246,8 @@ class Rig:
             cfg.skill_flow.environment_file = "app.environment.md"
             cfg.skill_flow.environment_path = str(self.environment)     # as the config loader sets it
             self.plugin_source = tmp_path / "plugin_source"
-            for rel in (".claude-plugin/plugin.json", "skills/fix-this/SKILL.md", "skills/implement-this/SKILL.md"):
+            for rel in (".claude-plugin/plugin.json", "skills/fix-this/SKILL.md", "skills/implement-this/SKILL.md",
+                        "skills/review-plan/SKILL.md"):
                 (self.plugin_source / rel).parent.mkdir(parents=True, exist_ok=True)
                 (self.plugin_source / rel).write_text(f"{rel}\n")
         self.repo = SkillRepo("acme", "app", cfg, self.checkout, self.vcs)
@@ -306,6 +307,16 @@ class Rig:
         notes = self.checkout.path / "ai_instructions" / key
         notes.mkdir(parents=True, exist_ok=True)
         (notes / "PR_DESCRIPTION.md").write_text(text)
+
+    @property
+    def notes(self):
+        """The ticket's notes directory in the main checkout."""
+        return self.checkout.path / "ai_instructions" / "ACME-1"
+
+    def plan(self, name, text):
+        """A plan file the session writes in the ticket's notes directory."""
+        self.notes.mkdir(parents=True, exist_ok=True)
+        (self.notes / name).write_text(text)
 
     def spy_gates(self, monkeypatch):
         """While the gates run, record whether the slot is held and the run's stored state."""

@@ -5,10 +5,12 @@ from pathlib import Path
 import pytest
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.messages import (
-    cleave_stop_message, deferred_line, failed_line, header, interrupted_message, no_change_message,
-    parked_buttons, pr_message, relay, result_note, stop_message, waiting_message, worktree_left_line,
+    READER_FAILED, WROTE_CODE, cleave_stop_message, deferred_line, failed_line, header, interrupted_message,
+    no_change_message, parked_buttons, pr_message, relay, result_note, review_already, review_findings, review_none,
+    review_not_made, review_passed, stop_message, waiting_message, worktree_left_line, wrote_code_message,
 )
 from orchestrator.skillflow.models import SkillRun
+from orchestrator.skillflow.planreview import Answer
 from orchestrator.skillflow.status import read_turn_end
 from orchestrator.tg_i18n import fill, marked_texts, telegram_language, tr
 from orchestrator.tg_uk import TEXTS
@@ -348,3 +350,73 @@ def test_in_ukrainian_a_standalone_runs_lines_are_translated(catalogue_uk):
         assert len(en.splitlines()) == len(uk.splitlines())
         same = [line for line, other in zip(en.splitlines(), uk.splitlines()) if line == other]
         assert set(same) <= {"t", "", STANDALONE.status_line}
+
+
+# --- the plan review: its block in the operator's message ---
+
+TITLES = ["The cache key drops the user", "The deleted file is still imported"]
+ANSWERS = {1: Answer("fixed", "the key now holds the user id"), 2: Answer("rejected", "B.kt:3 imports another class")}
+
+def test_the_findings_block_pairs_each_finding_with_its_answer():
+    block = review_findings(TITLES, ANSWERS, Path("/c/notes/PLAN_REVIEW.md"))
+    assert block.splitlines() == [
+        "Plan review: 2 findings (full text: /c/notes/PLAN_REVIEW.md)",
+        "1. The cache key drops the user → fixed: the key now holds the user id",
+        "2. The deleted file is still imported → rejected: B.kt:3 imports another class",
+    ]
+
+def test_a_finding_without_an_answer_says_so():
+    block = review_findings(TITLES, {1: Answer("fixed", "")}, Path("/n/PLAN_REVIEW.md"))
+    assert block.splitlines()[0].startswith("Plan review: 2 findings")
+    assert block.splitlines()[1:] == ["1. The cache key drops the user → fixed",
+                                      "2. The deleted file is still imported → no answer from the session"]
+
+def test_one_finding_is_singular():
+    assert review_findings(TITLES[:1], {}, Path("/n/R.md")).startswith("Plan review: 1 finding (")
+
+def test_a_long_title_and_a_long_answer_are_cut():
+    block = review_findings(["t" * 2000], {1: Answer("rejected", "a" * 2000)}, Path("/n/R.md"))
+    line = block.splitlines()[1]
+    assert "t" * 200 + "…" in line and "t" * 201 not in line
+    assert "a" * 300 + "…" in line and "a" * 301 not in line
+
+def test_the_one_line_forms():
+    assert review_passed() == "Plan review: no findings."
+    assert review_not_made(READER_FAILED) == ("Plan review: not made — the reader's session failed. "
+                                              "This plan was not checked by a reader.")
+    assert review_already() == "Plan review: this plan was already reviewed."
+    assert review_none() == "Plan review: none — this message is not the skill's stop before code."
+
+def test_the_block_sits_between_the_first_line_and_the_skills_text(run):
+    message = waiting_message(run, 'Problem\nWaiting for "ok"', Path("/n"), review_passed())
+    first, block, relayed, closing = message.split("\n\n")
+    assert first.endswith("waiting for your answer: reply or tap below")
+    assert block == "Plan review: no findings." and relayed.startswith("Problem")
+    assert closing.startswith("Notes: /n")
+
+def test_without_a_block_the_messages_are_as_before(run):                # guard
+    for message in (waiting_message(run, "Which screen?", Path("/n")),
+                    waiting_message(run, "Which screen?", Path("/n"), "")):
+        first, relayed, closing = message.split("\n\n")        # three paragraphs, as today: no empty one
+        assert relayed == "Which screen?" and closing.startswith("Notes: /n") and "Plan review" not in message
+
+def test_the_wrote_code_message_offers_to_publish(run):
+    run.reason = WROTE_CODE
+    message = wrote_code_message(run, "ACME-1 | fixed | needs user: no\nreport", Path("/n"), review_passed())
+    assert message.splitlines()[0].endswith("stopped, waiting for you: the session wrote code before the plan"
+                                            " was approved")
+    assert "Plan review: no findings." in message
+    assert message.endswith("Approve publishes the change as it is; a reply goes to the session; Drop ends the run.")
+
+def test_cleaves_stop_in_the_review_step_offers_no_words_for_the_session(run):
+    run.phase, run.reason = "review", "session failed: boom"
+    assert cleave_stop_message(run).endswith("Approve or a reply continues the plan review (a reply is not passed"
+                                             " to the session); Drop ends the run.")
+    run.phase = "work"
+    assert cleave_stop_message(run).endswith("a reply goes to the session; Drop ends the run.")     # guard
+
+def test_in_ukrainian_the_findings_block_counts_in_ukrainian_and_marks_the_title(catalogue_uk):
+    with telegram_language("uk"):
+        block = review_findings(TITLES[:1], {}, Path("/n/R.md"))
+    assert block.startswith("Рев'ю плану: 1 зауваження")
+    assert marked_texts(block) == [TITLES[0]]

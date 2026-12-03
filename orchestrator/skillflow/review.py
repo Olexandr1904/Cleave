@@ -3,12 +3,14 @@ plan, and its findings go to the plan's author once; then the operator gets the 
 author's answers."""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from config.schemas import is_cleave_skill
 from orchestrator.skillflow.messages import (
     READER_FAILED,
+    READER_NOT_KEPT,
     READER_UNREADABLE,
     review_findings,
     review_not_made,
@@ -33,6 +35,8 @@ from orchestrator.skillflow.steps import session_failed
 if TYPE_CHECKING:
     from orchestrator.skillflow.runner import SkillRepo
 
+logger = logging.getLogger(__name__)
+
 
 class ReviewSteps:
     """The plan review step of SkillRunner (a mixin): it uses the host's _turn, _read_turn, _save, _park, _defer,
@@ -54,7 +58,7 @@ class ReviewSteps:
                 self._save(run)
             else:
                 held = run.review["held"]
-                block = review_passed() if isinstance(found, Review) else review_not_made(found)
+                block = review_passed() if isinstance(found, Review) else review_not_made(*found)
                 # A review not made marks no plan reviewed: the same plan is read again at its next stop.
                 reviewed = {"reviewed": run.review["hash"]} if isinstance(found, Review) else {}
                 # On the object only: the park's one save carries the phase, the review state and the message.
@@ -89,13 +93,21 @@ class ReviewSteps:
                       "reviewed": plan_hash(notes, run.skill)}
         run.phase, run.deferrals = phase, 0
 
-    async def _reader(self, repo: SkillRepo, run: SkillRun, notes: Path) -> Review | str:
+    async def _reader(self, repo: SkillRepo, run: SkillRun, notes: Path) -> Review | tuple[str, Path | None]:
         """The reader's review of the held stop, its answer written to the notes. A reader that fails, or whose
-        answer cannot be read or kept, runs once more; then the reason none was had. A usage limit or a failing
-        login defers the run (Deferred) in its review step. Outside the build slot: the reader builds nothing."""
+        answer cannot be read or kept, runs once more; then the reason none was had, with the file that keeps a last
+        answer that could not be read (None when there is none). Each failed reader leaves a warning in the log. A
+        usage limit or a failing login defers the run (Deferred) in its review step. Outside the build slot: the
+        reader builds nothing."""
         # The run's own copy of the repo's environment file: a run prepared before the copy existed has none.
         environment = plugin_dir(self._runs_dir, run) / "skills" / "fix-this" / "environment.md"
-        found_env = environment.is_file()
+        try:
+            found_env = environment.is_file()
+        except OSError as e:
+            # is_file raises, rather than answering False, when a directory on the path cannot be searched: the
+            # reader goes without the file rather than the run without its held plan.
+            self._warn(run, "the run's environment file not checked for the reader: %s", type(e).__name__)
+            found_env = False
         prompt = reader_prompt(run, notes_rel=self._notes_rel(repo, run), files=plan_files(notes, run.skill),
                                base_branch=repo.checkout.base_branch, environment=environment if found_env else None,
                                stop=run.review["held"])
@@ -116,17 +128,38 @@ class ReviewSteps:
             run.tokens_out += outcome.tokens_out
             if outcome.kind in ("quota", "login"):
                 await self._defer(run, outcome)
+            number = run.review["readers"]
             found = parse_review(outcome.text) if outcome.kind == "ok" else None
-            reason = READER_UNREADABLE if outcome.kind == "ok" else READER_FAILED
-            if found is not None:
+            if outcome.kind != "ok":
+                reason = READER_FAILED
+                self._warn(run, "reader %d failed: %s", number, outcome.error)
+            elif found is None:
+                reason = READER_UNREADABLE
+                self._warn(run, "reader %d's answer cannot be read: %s", number, " ".join(outcome.text.split())[:300])
+            else:
                 run.deferrals = 0
                 self._from_deferred = False     # as after an ok turn: a new deferral in this job is told
                 try:
                     (notes / REVIEW_FILE).write_text(found.text, encoding="utf-8")
                     return found
-                except OSError:
-                    reason = READER_FAILED
+                except OSError as e:
+                    reason = READER_NOT_KEPT
+                    self._warn(run, "reader %d's answer not written to %s: %s", number, REVIEW_FILE, e)
             run.review = {**run.review, "attempts": run.review.get("attempts", 0) + 1}
             self._save(run)
             if run.review["attempts"] >= 2:
-                return reason
+                kept = self._keep_unreadable(run, notes, number, outcome.text) if reason == READER_UNREADABLE else None
+                return reason, kept
+
+    def _keep_unreadable(self, run: SkillRun, notes: Path, number: int, answer: str) -> Path | None:
+        """The last reader's answer that could not be read, kept where the operator looks; None when it cannot be."""
+        try:
+            (notes / REVIEW_FILE).write_text(answer, encoding="utf-8")
+        except OSError as e:
+            self._warn(run, "reader %d's answer not written to %s: %s", number, REVIEW_FILE, e)
+            return None
+        return notes / REVIEW_FILE
+
+    def _warn(self, run: SkillRun, what: str, *args) -> None:
+        # The daemon's log only: it stays on the host, so it may hold the error's text and paths.
+        logger.warning("Skill run %s (%s %s): " + what, run.id, run.scope, run.ticket_id, *args)

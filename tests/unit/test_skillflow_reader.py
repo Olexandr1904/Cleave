@@ -23,7 +23,10 @@ async def test_the_reader_runs_a_new_restricted_session_with_cleaves_plugin(tmp_
     call = llm.calls[0]
     assert (outcome.kind, outcome.text, outcome.cost_usd, outcome.tokens_in) == ("ok", "Status: PASS", 0.5, 1000)
     assert call["cwd"] == str(tmp_path / "app") and call["add_dirs"] == [str(tmp_path / "env")]
+    assert (call["model"], call["prompt"]) == ("claude-opus-5-5", "read it")
     assert "session_id" not in call and "resume" not in call
+    # The whole list, as given: the adapter's own tool map, behind allowed_tools, would add tools to it.
+    assert call["raw_allowed_tools"] == reader_allowed_tools() and "allowed_tools" not in call
     extra = call["extra_args"]
     assert extra[0] == "--restricted" and "--strict-mcp-config" in extra
     assert extra[extra.index("--tools") + 1] == "Read,Grep,Glob,Bash,Skill"
@@ -88,6 +91,14 @@ async def test_a_cancelled_reader_is_not_swallowed(tmp_path):
 async def test_a_directory_that_reads_as_a_pattern_starts_no_session(tmp_path):
     llm = FakeLLM(["Status: PASS"])
     outcome = await read(tmp_path, llm, checkout_dir=tmp_path / "app[1]")
+    assert outcome.kind == "failed" and "pattern" in outcome.error and llm.calls == []
+
+
+async def test_an_added_directory_that_resolves_to_a_pattern_starts_no_session(tmp_path):
+    (tmp_path / "env[1]").mkdir()
+    (tmp_path / "env").symlink_to(tmp_path / "env[1]")        # denyWrite is built from the resolved path
+    llm = FakeLLM(["Status: PASS"])
+    outcome = await read(tmp_path, llm)
     assert outcome.kind == "failed" and "pattern" in outcome.error and llm.calls == []
 
 

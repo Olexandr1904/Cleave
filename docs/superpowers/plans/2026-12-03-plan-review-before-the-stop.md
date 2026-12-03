@@ -573,11 +573,13 @@ The texts, English and Ukrainian (add each pair to `orchestrator/tg_uk/skillflow
 | `Plan review: no findings.` | `Рев'ю плану: зауважень немає.` |
 | `Plan review: not made — {reason}. This plan was not checked by a reader.` | `Рев'ю плану: не відбулося — {reason}. Цей план не перевіряв читач.` |
 | `Plan review: this plan was already reviewed.` | `Рев'ю плану: цей план уже перевірено.` |
-| `Plan review: none — this message is not the skill's stop before code.` | `Рев'ю плану: не було — це повідомлення не є стопом skill перед кодом.` |
+| `Plan review: none — this message is not the skill's stop before code.` | `Рев'ю плану: не було — це не зупинка skill перед кодом.` |
 | `the reader's session failed` | `сесія читача завершилася помилкою` |
 | `the reader's answer could not be read` | `відповідь читача не вдалося прочитати` |
 | `Approve publishes the change as it is; a reply goes to the session; Drop ends the run.` | `«Схвалити» публікує зміну як є; відповідь іде в сесію; «Скасувати» завершує запуск.` |
 | `Approve or a reply continues the plan review (a reply is not passed to the session); Drop ends the run.` | `«Схвалити» або відповідь продовжує рев'ю плану (відповідь у сесію не передається); «Скасувати» завершує запуск.` |
+
+(The Ukrainian of this entry was changed during execution: the catalogue has no «стоп».)
 
 `{findings}` is `count(len(titles), "finding")`. `{title}` and `{answer}` are `model_text(...)` of the reader's title and the author's words, each cut to its limit with a closing `…`. An `Answer` with empty `text` uses the form without `{answer}`.
 
@@ -939,8 +941,10 @@ Further tests, one behaviour each:
 
 | English | Ukrainian |
 |---|---|
-| `The plan review continues; the stop before code comes next.` | `Рев'ю плану триває; далі прийде стоп перед кодом.` |
-| `The plan review continues; your reply was not passed to the session. Reply to the stop before code when it comes.` | `Рев'ю плану триває; вашу відповідь у сесію не передано. Дайте відповідь на стоп перед кодом, коли він прийде.` |
+| `The plan review continues; the stop before code comes next.` | `Рев'ю плану триває; далі прийде повідомлення про зупинку перед кодом.` |
+| `The plan review continues; your reply was not passed to the session. Reply to the stop before code when it comes.` | `Рев'ю плану триває; вашу відповідь у сесію не передано. Дайте відповідь на повідомлення про зупинку перед кодом, коли воно прийде.` |
+
+(The Ukrainian of these entries was changed during execution: the catalogue has no «стоп».)
 
 - [ ] **Step 1: Write the failing tests**
 

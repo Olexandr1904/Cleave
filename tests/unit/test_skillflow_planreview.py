@@ -124,3 +124,14 @@ def test_lines_that_are_no_answers_are_skipped():
 @pytest.mark.parametrize("text", ["1: fixed — x\n---", "1: fixed — x\n---\n\n  \n"])
 def test_a_separator_with_nothing_after_it_is_no_separator(text):
     assert split_answer(text) == ({}, text)                    # the operator still gets the session's words
+
+@pytest.mark.parametrize("text", [
+    "Problem\n---\nDetails\nWaiting for \"ok\"",
+    "I looked at both findings.\n---\nProblem",
+])
+def test_a_rule_line_without_an_answer_above_it_is_no_separator(text):
+    assert split_answer(text) == ({}, text)                    # a rule inside the message drops nothing above it
+
+def test_a_finding_answered_twice_keeps_the_last_line():
+    answers, _ = split_answer("1: rejected — x\n1: fixed — y\n---\nmessage")
+    assert answers == {1: Answer("fixed", "y")}

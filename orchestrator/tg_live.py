@@ -294,9 +294,10 @@ class LiveMessages:
                     replaces: Sequence[str] = ()) -> bool:
         """The message `message_ids` (`parts` its texts as sent, `buttons` its keyboard) becomes the
         subject's live message. It takes over the subject's row and the rows of `replaces`: their
-        logs merged, the first state among them, and their messages are retired once the new
-        message shows the footer (when it cannot, they stay: the log is still on them). A row with
-        buttons of another family is never taken over: the subject's own refuses the adoption
+        logs merged, the first state among them, and their messages are retired after the new
+        message is edited to show the footer. When that edit fails they are retired all the same:
+        the row holds the log for the next edit, and nothing would ever retire them later. A row
+        with buttons of another family is never taken over: the subject's own refuses the adoption
         (False, nothing changes), one of `replaces` is left alone."""
         try:
             async with self._lock:
@@ -326,8 +327,8 @@ class LiveMessages:
         self._store.save(row)
         for other in others:
             self._store.delete(chat_id, other.subject)
-        if render(row)[0] != row.parts[-1] and not await self._show(row):
-            return True
+        if render(row)[0] != row.parts[-1]:
+            await self._show(row)
         for old in taken:
             await self._retire(chat_id, [i for i in old.message_ids if i not in message_ids])
         return True

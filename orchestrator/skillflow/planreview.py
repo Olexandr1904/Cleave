@@ -18,11 +18,11 @@ MAX_FINDINGS = 5
 
 # The skills' closing line `Waiting for "ok"`, with any markup or kind of quote around the "ok".
 _STOP = re.compile(r"\bwaiting\s+for\b[\W_]*ok\b", re.IGNORECASE)
-_STATUS = re.compile(r"status\s*:\s*(pass|findings)", re.IGNORECASE)
+# Markup may sit between the parts of a line, not only around it: `**Status:** FINDINGS`, `**1: Fixed** - words`.
+_MARKUP = r"[\s`*_~]*"
+_STATUS = re.compile(rf"status{_MARKUP}:{_MARKUP}(pass|findings)", re.IGNORECASE)
 _FINDING = re.compile(r"^[ \t]*#{1,6}[ \t]+(\d+)[.):][ \t]+(\S.*?)[ \t]*$", re.MULTILINE)
 _RULE = re.compile(r"-{3,}")
-# Markup may sit anywhere between the parts of `**1: Fixed** - words`, not only around the line.
-_MARKUP = r"[\s`*_~]*"
 _ANSWER = re.compile(rf"(\d+){_MARKUP}[.):]{_MARKUP}(fixed|rejected)(?![^\W_]){_MARKUP}(?:[-–—:]{_MARKUP})?(.*)",
                      re.IGNORECASE)
 

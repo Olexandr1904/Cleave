@@ -93,6 +93,14 @@ def test_what_the_author_is_given_ends_with_the_fifth_finding():
     kept = parse_review(text).text
     assert kept.rstrip().endswith("body 5") and "Finding 6" not in kept
 
+@pytest.mark.parametrize("text, titles", [
+    ("**Status:** FINDINGS\n### 1. A", ("A",)),
+    ("Status: **FINDINGS**\n### 1. A", ("A",)),
+    ("**Status**: PASS", ()),
+])
+def test_the_status_line_may_carry_markup_between_its_parts(text, titles):
+    assert parse_review(text).titles == titles
+
 def test_a_pass_ignores_blocks_below_it():
     assert parse_review("Status: PASS\n### 1. A note").titles == ()
 

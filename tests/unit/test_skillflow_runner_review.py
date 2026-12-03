@@ -12,9 +12,10 @@ from integrations.llm.llm_interface import LLMResponse
 from orchestrator.skillflow.checkout import CheckoutError
 from orchestrator.skillflow.messages import WROTE_CODE
 from orchestrator.skillflow.planreview import PLAN_FILES, plan_hash
-from orchestrator.skillflow.prompts import CUT_PREFIX, review_answer_prompt
+from orchestrator.skillflow.prompts import CONTINUE, CUT_PREFIX, review_answer_prompt
+from orchestrator.skillflow.replies import SkillReplies
 from orchestrator.skillflow.runner import LOGIN_BACKOFF
-from tests.unit.skillflow_rig import NOW, Rig
+from tests.unit.skillflow_rig import CHAT_ID, NOW, Rig
 from tests.unit.test_skillflow_planreview import FINDINGS
 from tests.unit.test_skillflow_runner import IN_TWO_HOURS, LOGIN, TIMEOUT
 
@@ -339,9 +340,17 @@ async def test_findings_go_to_the_author_and_come_back_with_its_answers(tmp_path
     assert (rig.notes / "PLAN_REVIEW.md").read_text() == FINDINGS
 
 
-async def test_the_review_leaves_its_phase_in_the_one_save_of_the_operators_message(tmp_path):
-    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, FINDINGS, ANSWER])
+@pytest.mark.parametrize("answer, changed, left", [
+    (ANSWER, False, "work"),
+    (answered("ACME-1 | stopped: low-confidence | needs user: yes"), False, "work"),
+    (answered("ACME-1 | no app fix | needs user: no"), False, "work"),
+    (FIXED_ANSWER, True, "commit"),
+], ids=["waiting", "skills-stop", "no-change", "wrote-code"])
+async def test_the_review_leaves_its_phase_in_the_one_save_of_the_operators_message(tmp_path, answer, changed,
+                                                                                    left):     # guard
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, FINDINGS, answer])
     rig.plan("PLAN.md", "the fix")
+    rig.checkout.changed = changed
     saves, save = [], rig.store.save
 
     def spy(run, *args, **kwargs):
@@ -352,11 +361,12 @@ async def test_the_review_leaves_its_phase_in_the_one_save_of_the_operators_mess
     await rig.go()
     span = saves[next(i for i, (phase, _, _) in enumerate(saves) if phase == "review"):]    # from the hold on
     told = [one for one in span if any("Plan review: 2 findings" in entry["text"] for entry in one[2])]
-    assert len(told) == 1
+    assert len(told) == 1 and span[-1] is told[0]
     assert all((phase == "review" and review["held"]) or (phase, review, outbox) in told
                for phase, review, outbox in span)
     phase, review, _ = span[-1]
-    assert phase != "review" and review["held"] == ""
+    assert (phase, review["held"], review["stop_sent"]) == (left, "", True)
+    assert review["reviewed"] == plan_hash(rig.notes, "cleave:fix-this")
 
 
 async def test_the_plan_the_author_changed_is_not_read_again(tmp_path):
@@ -505,3 +515,88 @@ async def test_a_restart_while_the_answer_is_relayed_calls_no_session_again(tmp_
     run = await rig.go()
     assert len(rig.llm.calls) == 3 and run.state == "no_change"
     assert "Plan review: 2 findings" in rig.notifier.sent[-1].text
+
+
+# --- a tap or a reply while the review step is cut: the safety property end to end ---
+
+async def _restart(rig):
+    """The daemon stops inside the step and starts again: the run is interrupted, its message out."""
+    run = rig.runner.next_run()
+    with pytest.raises(asyncio.CancelledError):
+        await rig.runner.run_job(run)
+    await rig.runner.start()
+    await rig.runner.flush_outbox()
+    return rig.store.run(run.id)
+
+
+async def _failed(rig):
+    """A failure inside the step stops the run there."""
+    return await rig.go()
+
+
+async def _three_limits(rig):
+    """Three usage limits in a row inside the step stop the run there."""
+    for _ in range(3):
+        run = await rig.go()
+        rig.clock.advance(hours=2)
+    return run
+
+
+LIMIT = QuotaExhaustedError("limit", retry_at=None)
+# The point where the step is cut: the LLM's answers after the held stop up to the cut, the checkout's error, how it is
+# cut, the run's state then, and the answers the rest of the step needs.
+CUTS = [
+    ("reader", [asyncio.CancelledError()], None, _restart, "interrupted", [FINDINGS, ANSWER]),
+    ("reader", [LIMIT, LIMIT, LIMIT], None, _three_limits, "stopped", [FINDINGS, ANSWER]),
+    ("answer", [FINDINGS, asyncio.CancelledError()], None, _restart, "interrupted", [ANSWER]),
+    ("answer", [FINDINGS, RuntimeError("boom")], None, _failed, "stopped", [ANSWER]),
+    ("answer", [FINDINGS, LIMIT, LIMIT, LIMIT], None, _three_limits, "stopped", [ANSWER]),
+    ("relay", [FINDINGS, FIXED_ANSWER], asyncio.CancelledError(), _restart, "interrupted", []),
+    ("relay", [FINDINGS, FIXED_ANSWER], CheckoutError("git said no"), _failed, "stopped", []),
+]
+GOES_ON = "ACME-1 · The plan review continues; the stop before code comes next."
+NOT_PASSED = ("ACME-1 · The plan review continues; your reply was not passed to the session. Reply to the stop before"
+              " code when it comes.")
+
+
+async def _approve(replies, run, message_id):
+    await replies.handle_callback("sk_ok", run.id, CHAT_ID, message_id)
+
+
+async def _type(replies, run, message_id):
+    await replies.handle_reply(CHAT_ID, message_id, "use the other screen")
+
+
+@pytest.mark.parametrize("move, answer", [(_approve, GOES_ON), (_type, NOT_PASSED)], ids=["approve", "reply"])
+@pytest.mark.parametrize("point, before, change_error, cut, parked, after", CUTS, ids=[
+    "reader-restart", "reader-limits", "answer-restart", "answer-failed", "answer-limits", "relay-restart",
+    "relay-failed"])
+async def test_nothing_but_the_findings_reaches_the_author_before_the_operators_message(
+        tmp_path, move, answer, point, before, change_error, cut, parked, after):
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, *before])
+    rig.plan("PLAN.md", "the fix")
+    rig.checkout.change_error = change_error
+    out_at_call = []                                    # the messages gone out when each LLM call started
+    rig.llm.on_call = lambda: out_at_call.append(len(rig.notifier.sent))
+    run = await cut(rig)
+    asked = rig.notifier.sent[-1]
+    assert (run.state, run.phase) == (parked, "review") and asked.buttons
+    calls = len(rig.llm.calls)
+    replies = SkillReplies(rig.store, rig.chat, rig.runner.wake, now=rig.clock.now)
+    await move(replies, run, asked.message_id)
+    moved = rig.store.run(run.id)
+    assert (moved.state, moved.phase, moved.approved, moved.pending) == ("queued", "review", False, "")
+    assert rig.notifier.sent[-1].text == answer
+    rig.llm.items.extend(after)
+    rig.checkout.change_error, rig.checkout.changed = None, True    # a working checkout; the relayed result wrote code
+    run = await rig.go()
+    first, *later = rig.llm.calls
+    assert "--restricted" not in first["extra_args"] and first["prompt"].startswith("Run Cleave's skill")
+    assert all("--restricted" in call["extra_args"] or call["prompt"] in answer_prompts(rig) for call in later)
+    leaks = ("use the other screen", "The operator approved your last message", "The operator replies", CONTINUE)
+    assert not [leak for call in rig.llm.calls for leak in leaks if leak in call["prompt"]]
+    assert (run.approved, run.pending) == (False, "")
+    told = [i for i, sent in enumerate(rig.notifier.sent) if "Plan review:" in sent.text]
+    assert len(told) == 1 and told[0] >= out_at_call[-1]
+    if point == "relay":
+        assert len(rig.llm.calls) == calls

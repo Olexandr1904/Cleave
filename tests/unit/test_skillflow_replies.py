@@ -561,6 +561,48 @@ def test_is_anchor(rig, monkeypatch):
         rig.replies.is_anchor(CHAT, rig.message_id)
 
 
+# --- inside the plan review: the held stop has not reached the operator yet ---
+
+GOES_ON = "ACME-1 · The plan review continues; the stop before code comes next."
+NOT_PASSED = ("ACME-1 · The plan review continues; your reply was not passed to the session. Reply to the stop before"
+              " code when it comes.")
+IN_REVIEW = [("interrupted", "daemon restarted"), ("stopped", "session failed: boom")]
+
+
+@pytest.mark.parametrize("act, answer", [(_tap("sk_ok"), GOES_ON), (_say("ok"), GOES_ON),
+                                         (_say("use the other screen"), NOT_PASSED)],
+                         ids=["approve", "ok-word", "reply"])
+@pytest.mark.parametrize("state, reason", IN_REVIEW, ids=["interrupted", "stopped"])
+async def test_a_tap_or_a_reply_inside_the_plan_review_only_continues_it(rig, act, answer, state, reason):
+    # For Approve the stored fields are a guard (it already adds no approval there); its answer is new.
+    review = {"held": 'Problem\n\nWaiting for "ok"', "step": "answer"}
+    run = rig.parked(state, phase="review", reason=reason, deferrals=3, review=review)
+    await act(rig, run, rig.message_id)
+    got = rig.store.run(run.id)
+    assert (got.state, got.approved, got.pending, got.phase, got.deferrals) == ("queued", False, "", "review", 0)
+    assert got.review == review and rig.woken == 1
+    assert rig.answers[-1] == answer
+
+
+@pytest.mark.parametrize("state, reason", IN_REVIEW, ids=["interrupted", "stopped"])
+async def test_drop_inside_the_plan_review_ends_the_run(rig, state, reason):     # guard
+    run = rig.parked(state, phase="review", reason=reason)
+    await rig.replies.handle_callback("sk_drop", run.id, CHAT, rig.message_id)
+    assert rig.store.run(run.id).state == "dropped" and rig.answers[-1] == "ACME-1 · Dropped. Nothing was pushed."
+
+
+@pytest.mark.parametrize("act, pending, answer", [
+    (_tap("sk_ok"), "", "ACME-1 · Continuing from the work step."),
+    (_say("use the other screen"), "use the other screen", "ACME-1 · Got it — the session continues with your reply."),
+], ids=["approve", "reply"])
+async def test_a_run_interrupted_in_its_work_step_moves_as_before(rig, act, pending, answer):     # guard
+    run = rig.parked("interrupted", phase="work", reason="daemon restarted")
+    await act(rig, run, rig.message_id)
+    got = rig.store.run(run.id)
+    assert (got.state, got.approved, got.pending, got.phase) == ("queued", False, pending, "work")
+    assert rig.answers[-1] == answer
+
+
 # --- the language ---
 
 async def test_answers_follow_the_runs_language(tmp_path):

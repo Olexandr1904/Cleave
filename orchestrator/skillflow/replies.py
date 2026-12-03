@@ -3,7 +3,8 @@ the run.
 
 Approve (the button, or a reply that is an OK word) and Drop count only on the run's newest message that went out with
 buttons, and not while a newer one waits in its outbox: an approval binds to what was shown. Any other reply is new
-information for the session, taken on any message of the run. The runner alone saves run objects and sends outboxes: a
+information for the session, taken on any message of the run. Inside a plan review neither reaches the session: its
+stop before code has not reached the operator yet. The runner alone saves run objects and sends outboxes: a
 change here is one SkillStore.claim, so a second tap finds nothing to take, and every answer is one SkillChat.answer.
 An answer about no run is a dead end: a reply to it is answered here, never left to the intent parser. Answers are in
 the language of the run's project (language_of), an answer about no run in the chat's.
@@ -296,6 +297,13 @@ def _move(run: SkillRun, what: str, text: str) -> tuple[str, dict, str]:
         return "dropped", {"reason": "dropped by the operator"}, done
     # A fresh deferral count, on a reply as on Approve: a run stopped after its third deferral in a row would stop
     # again at the first new limit.
+    if run.phase == "review":
+        # The stop held for its plan review has not reached the operator: until its message, the author's session
+        # gets nothing but the reader's findings, so neither an approval nor a reply is kept for it.
+        if what == "text":
+            return "queued", {"deferrals": 0}, tr("The plan review continues; your reply was not passed to the session."
+                                                  " Reply to the stop before code when it comes.")
+        return "queued", {"deferrals": 0}, tr("The plan review continues; the stop before code comes next.")
     if what == "text":
         # Back to the work step: the publish steps never read `pending`, so a reply kept for a later step would be
         # lost; and the reply, not an earlier approval, is what the next turn says.

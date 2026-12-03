@@ -356,10 +356,12 @@ def _analyze_callback(
 
 def _reviewer_chat(
     notifier, global_config: GlobalConfig, projects: dict[str, LoadedProject], store=None, translator=None,
+    live=None,
 ) -> ReviewerChat | None:
     """The reviewer chat, else the operator chat; a failed send raises. With `store`, every message it
     sends is a reply anchor in it; with `translator`, the model-written text of its messages is
-    translated into the Telegram language.
+    translated into the Telegram language; with `live`, a job's message is the live message of its
+    kind on the PR.
 
     None when there is no target (no Telegram, or no chat id): then no line counts as delivered.
     """
@@ -368,7 +370,7 @@ def _reviewer_chat(
     chat_id = global_config.reviewer.telegram_chat_id or operator_chat_id(global_config, projects)
     if notifier is None or not chat_id:
         return None
-    return ReviewerChat(notifier, chat_id, store=store, translator=translator)
+    return ReviewerChat(notifier, chat_id, store=store, translator=translator, live=live)
 
 
 def _allowed_chat_ids(global_config: GlobalConfig, projects: dict[str, LoadedProject]) -> set[str]:
@@ -978,16 +980,27 @@ def main(argv: list[str] | None = None) -> int:
     # Reviewer: polls each repo with reviewer.enabled, runs its review jobs one at a time and its
     # edit and draft jobs one at a time; the replies to its messages are wired with the command
     # handler. Repos added by hot reload wait for a restart.
+    from integrations.telegram.telegram_adapter import TelegramAdapter
     from orchestrator.reviewer.service import ReviewerService
     from orchestrator.reviewer.store import ReviewerStore
+    from orchestrator.tg_live import LiveMessages, LiveStore
 
     reviewer_data = reviewer_db_path(global_config.reviewer).parent
     # The switches' database: with Telegram on, a reply to a reviewer message is answered from it
     # even with no repo to review.
-    reviewer_store = ReviewerStore(connect(reviewer_db_path(global_config.reviewer)))
+    reviewer_conn = connect(reviewer_db_path(global_config.reviewer))
+    reviewer_store = ReviewerStore(reviewer_conn)
+    # The daemon's one live messages' layer (with Telegram), on reviewer.db; settled at start, when
+    # no press still runs.
+    live = None
+    if isinstance(notifier, TelegramAdapter):
+        live = LiveMessages(notifier, LiveStore(reviewer_conn))
+        live.settle()
     reviewer_chat = _reviewer_chat(
-        notifier, global_config, projects, store=reviewer_store, translator=translator,
+        notifier, global_config, projects, store=reviewer_store, translator=translator, live=live,
     )
+    if reviewer_chat is not None and live is not None:
+        live.on_move("job", reviewer_chat.moved)
     # Build the chat-id allowlist from global + per-project configs so
     # the bot ignores commands from other chats. An empty set disables
     # the bot (fail-safe); None would disable the check entirely. The

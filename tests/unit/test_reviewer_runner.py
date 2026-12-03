@@ -36,6 +36,7 @@ from orchestrator.reviewer.session import (
 from orchestrator.reviewer.store import ReviewerStore
 from orchestrator.tg_i18n import fill
 from orchestrator.switches import Switches
+from tests.unit.live_rig import live_rig
 from tests.unit.test_reviewer_messages import REPLIES, TG, URL
 from tests.unit.test_reviewer_messages import review as task4_review
 from tests.unit.test_reviewer_report import HEAD, REPORT
@@ -109,6 +110,8 @@ class FakeChat:
         return {}
     async def localize(self, text):
         return fill(text, {})
+    async def card(self, job, message_ids, parts, buttons, short):  # without a live layer
+        pass
 
 class Rig:
     """A runner on a real store and switches, a fixed clock, a fake clone, chat and event bus; prepare and
@@ -2001,3 +2004,46 @@ async def test_a_review_message_offers_the_events_github_takes(tmp_path, monkeyp
     await rig.runner.run_job(job)
     assert rig.store.run(job.id).own_pr is (roles == ["author"])
     assert [b.label for b in rig.chat.buttons[-1]] == labels
+
+
+def with_live(rig, tmp_path):
+    """The runner's chat a real ReviewerChat over the live layer's fake notifier (live_rig); the
+    layer and the notifier."""
+    live, tg, _ = live_rig(tmp_path)
+    rig.runner._chat = ReviewerChat(tg, CHAT_ID, store=rig.store, now=lambda: rig.t, live=live)
+    return live, tg
+
+
+async def test_a_delivered_message_is_the_live_message_of_its_job(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, monkeypatch)
+    live, tg = with_live(rig, tmp_path)
+    job = rig.add_job()
+    await rig.runner.run_job(job)
+    run = rig.store.run(job.id)
+    row = live.row(CHAT_ID, f"{SCOPE}#1712/review")
+    assert run.message_sent and run.live
+    assert [text for _, text, _ in tg.sent] == row.parts == [task4_review()]
+    assert (row.owner, row.message_ids) == (f"job:{job.id}", run.message_ids)
+    assert row.buttons == review_buttons(job.id, "REQUEST_CHANGES")
+    title, counts = task4_review().split("\n")[:2]
+    assert row.short == f"{title}\n{counts}\n{URL}"
+
+
+async def test_a_message_not_all_out_is_adopted_once_the_retry_gets_it_out(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, monkeypatch)
+    rig.write = lambda paths: write_review(paths, report=LONG_REPORT, tg={})
+    live, tg = with_live(rig, tmp_path)
+    parts = long_parts()
+    tg.fail_send.add(parts[1])
+    job = rig.add_job()
+    await rig.runner.run_job(job)
+    run = rig.store.run(job.id)
+    assert run.message_ids == [1001] and not run.message_sent
+    assert live.row(CHAT_ID, f"{SCOPE}#1712/review") is None and not run.live
+    tg.fail_send.clear()
+    rig.t = T0 + timedelta(minutes=1)
+    await rig.runner.resend_unsent()
+    run = rig.store.run(job.id)
+    row = live.row(CHAT_ID, f"{SCOPE}#1712/review")
+    assert run.message_sent and run.live and row.parts == parts
+    assert row.message_ids == run.message_ids == list(range(1001, 1001 + len(parts)))

@@ -5,11 +5,15 @@ import logging
 import sqlite3
 from datetime import datetime, timezone
 
+import pytest
+
 from integrations.base.notifier import Button
 from orchestrator.reviewer.chat import ReviewerChat
 from orchestrator.reviewer.db import connect
+from orchestrator.reviewer.messages import short_message
 from orchestrator.reviewer.models import Anchor, JobRun
 from orchestrator.reviewer.store import ReviewerStore
+from tests.unit.live_rig import FakeNotifier, live_rig
 
 T0 = datetime(2026, 11, 20, 10, 0, tzinfo=timezone.utc)
 CHAT_ID = "-1001"
@@ -97,3 +101,149 @@ async def test_a_failed_anchor_write_is_tried_again(tmp_path, monkeypatch, caplo
     failures[:] = [sqlite3.OperationalError("database is locked")] * 3
     assert await chat.send("c", scope="acme/app", number=1712) == 503
     assert len(store.run(job.id).notes) == 2
+
+
+# --- The job's message as the live message of its kind on the PR ---
+
+LIVE_CHAT = "7"
+SHORT = "title\ncounts\nhttps://example.test/pr/12"
+
+
+def live_chat(tmp_path):
+    """A ReviewerChat in chat 7 over the live layer's fake notifier (live_rig), its store on the
+    layer's reviewer.db; the chat, the layer, the notifier and the store."""
+    live, tg, _ = live_rig(tmp_path)
+    store = ReviewerStore(connect(tmp_path / "reviewer.db"))
+    return ReviewerChat(tg, LIVE_CHAT, store=store, now=lambda: T0, live=live), live, tg, store
+
+
+def done_job(store, kind):
+    """A done job of the kind on acme/app#12, with a run."""
+    job = store.add_job("acme/app", 12, kind, "a" * 40, "a" * 40, T0.isoformat())
+    store.set_job_state(job.id, "done", "", T0.isoformat())
+    store.save_run(JobRun(job.id))
+    return store.job(job.id)
+
+
+async def test_card_adopts_under_the_jobs_subject(tmp_path):
+    chat, live, _, store = live_chat(tmp_path)
+    job = done_job(store, "address")
+    await chat.card(job, [1001, 1002], ["a", "b"], [Button("Push", f"rv_push:{job.id}")], SHORT)
+    row = live.row(LIVE_CHAT, "acme/app#12/address")
+    assert (row.owner, row.message_ids, row.short) == (f"job:{job.id}", [1001, 1002], SHORT)
+    assert row.buttons == [Button("Push", f"rv_push:{job.id}")]
+    assert store.run(job.id).live is True and await chat.is_live(job)
+
+
+async def test_a_card_never_replaces_another_kinds_message_that_waits(tmp_path):
+    chat, _, tg, store = live_chat(tmp_path)
+    review, recheck = done_job(store, "review"), done_job(store, "recheck")
+    await chat.card(review, [1001], ["review"], [Button("Approve", f"rv_approve:{review.id}")], "")
+    await chat.card(recheck, [1002], ["recheck"], [Button("Reply all", f"rv_post:{recheck.id}")],
+                    "")
+    assert tg.deleted == [] and await chat.is_live(review) and await chat.is_live(recheck)
+
+
+async def test_a_card_replaces_another_kinds_message_with_nothing_to_press(tmp_path):
+    chat, live, tg, store = live_chat(tmp_path)
+    review, recheck = done_job(store, "review"), done_job(store, "recheck")
+    await chat.card(review, [1001], ["review"], [], "")   # posted: no buttons
+    await chat.note(review, "APPROVE posted")
+    await chat.card(recheck, [1002], ["recheck"], [Button("Reply all", f"rv_post:{recheck.id}")],
+                    "")
+    assert tg.deleted == [1001]
+    assert tg.edits[-1][:2] == (1002, "recheck\n\n— 12:22 APPROVE posted")
+    assert live.row(LIVE_CHAT, "acme/app#12/review") is None and not await chat.is_live(review)
+
+    # Diff alone is nothing to press either: a threads fix pushed with every reply posted.
+    address, findings = done_job(store, "address"), done_job(store, "findings")
+    await chat.card(address, [1003], ["address"], [Button("Diff", f"rv_diff:{address.id}")], "")
+    await chat.card(findings, [1004], ["findings"], [Button("Push", f"rv_push:{findings.id}")], "")
+    assert tg.deleted == [1001, 1003] and not await chat.is_live(address)
+    assert await chat.is_live(findings) and await chat.is_live(recheck)   # its Reply all waits
+
+
+async def test_a_card_replaces_the_prs_own_message_and_an_older_job_of_its_kind(tmp_path):
+    chat, live, tg, store = live_chat(tmp_path)
+    j1, j2 = done_job(store, "address"), done_job(store, "address")
+
+    async def send(text):
+        return await tg.send_message(LIVE_CHAT, text)
+
+    await live.turn(LIVE_CHAT, "acme/app#12", "your turn — merge", "#12: merge", send)
+    await chat.card(j1, [1002], ["one"], [Button("Push", f"rv_push:{j1.id}")], "")
+    assert tg.deleted == [1001] and tg.edits[-1][:2] == (1002, "one\n\n→ your turn — merge")
+    await chat.card(j2, [1003], ["two"], [Button("Push", f"rv_push:{j2.id}")], "")
+    assert tg.deleted == [1001, 1002]
+    assert tg.edits[-1][:2] == (1003, "two\n\n→ your turn — merge")
+    assert live.row(LIVE_CHAT, "acme/app#12") is None
+    assert await chat.is_live(j2) and not await chat.is_live(j1)
+    assert store.run(j1.id).live and store.run(j2.id).live
+
+
+async def test_an_edit_keeps_the_keyboard_as_last_set(tmp_path):
+    chat, _, tg, store = live_chat(tmp_path)
+    job = done_job(store, "address")
+    diff = Button("Diff", f"rv_diff:{job.id}")
+    await chat.card(job, [1001], ["threads"], [Button("Push", f"rv_push:{job.id}"), diff], "")
+    await chat.set_buttons(job, 1001, [diff])
+    await chat.note(job, "🖥 Dashboard: push — done")
+    assert tg.edits[-1][2]["buttons"] == [diff] and tg.buttons_set == []
+
+
+async def test_a_press_goes_into_the_jobs_own_message(tmp_path):
+    chat, _, tg, store = live_chat(tmp_path)
+    job = done_job(store, "address")
+    await chat.card(job, [1001], ["threads"], [Button("Push", f"rv_push:{job.id}")], "")
+    press = await chat.press(job, "push")
+    assert press is not None and tg.edits[-1][:2] == (1001, "threads\n\n— 12:22 push → ⏳")
+    await press.add("pushed 5a6b7c8d9")
+    await press.end()
+    assert tg.edits[-1][:2] == (1001, "threads\n\n— 12:22 push → pushed 5a6b7c8d9")
+
+
+async def test_set_buttons_of_a_job_never_adopted_goes_to_the_message(tmp_path):
+    chat, _, tg, store = live_chat(tmp_path)
+    job = done_job(store, "address")
+    await chat.set_buttons(job, 555, None)
+    assert tg.buttons_set == [(555, None)]
+
+
+async def test_set_buttons_of_a_retired_message_does_nothing(tmp_path):
+    chat, _, tg, store = live_chat(tmp_path)
+    j1, j2 = done_job(store, "address"), done_job(store, "address")
+    await chat.card(j1, [1001], ["one"], [Button("Push", f"rv_push:{j1.id}")], "")
+    await chat.card(j2, [1002], ["two"], None, "")   # the same kind: j1's message is retired
+    await chat.set_buttons(j1, 1001, [Button("Push", f"rv_push:{j1.id}")])
+    assert tg.buttons_set == [] and not await chat.is_live(j1) and not await chat.note(j1, "x")
+    assert await chat.press(j1, "push") is None
+    await chat.collapse(j1)   # another owner's message: nothing
+    assert tg.deleted == [1001] and tg.edits == []
+
+
+async def test_without_a_live_layer_the_message_is_as_today(tmp_path):
+    tg, store = FakeNotifier(), store_at(tmp_path)
+    chat = ReviewerChat(tg, LIVE_CHAT, store=store, now=lambda: T0)
+    job = done_job(store, "address")
+    await chat.card(job, [1001], ["threads"], [Button("Push", f"rv_push:{job.id}")], SHORT)
+    await chat.collapse(job)
+    assert not await chat.is_live(job) and not await chat.note(job, "x")
+    assert await chat.press(job, "push") is None
+    await chat.set_buttons(job, 1001, [])
+    assert tg.buttons_set == [(1001, [])] and tg.edits == tg.deleted == []
+    assert not store.run(job.id).live
+
+
+async def test_moved_anchors_the_new_ids_and_keeps_them_on_the_run(tmp_path):
+    chat, _, _, store = live_chat(tmp_path)
+    job = done_job(store, "address")
+    chat.moved(LIVE_CHAT, f"job:{job.id}", [1001], [2001, 2002])
+    assert store.run(job.id).message_ids == [2001, 2002]
+    assert store.anchor(LIVE_CHAT, 2001).job_id == store.anchor(LIVE_CHAT, 2002).job_id == job.id
+    with pytest.raises(LookupError):   # the layer then undoes the move
+        chat.moved(LIVE_CHAT, "job:gone", [1003], [2003])
+    assert store.anchor(LIVE_CHAT, 2003) is None
+
+
+def test_short_message():
+    assert short_message("a\nb\nc\nd", "u") == "a\nb\nu" and short_message("a\nb\nc", "u") == ""

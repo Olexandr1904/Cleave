@@ -55,6 +55,7 @@ from orchestrator.reviewer.posting import Posting
 from orchestrator.reviewer.reply_llm import ReplyParser
 from orchestrator.reviewer.small_jobs import SmallRunnerConfig
 from orchestrator.reviewer.store import ReviewerStore
+from orchestrator.tg_live import LiveMessages
 from tests.unit.test_main_startup import _MINIMAL_GLOBAL_YAML
 
 
@@ -230,6 +231,13 @@ def test_reviewer_chat_carries_the_translator():
     translator = object()
     assert _reviewer_chat(_Notifier(), GlobalConfig(), {"acme": project}, translator=translator).translator is translator
     assert _reviewer_chat(_Notifier(), GlobalConfig(), {"acme": project}).translator is None
+
+
+def test_reviewer_chat_carries_the_live_layer():
+    project = LoadedProject(config=ProjectConfig(telegram=TelegramConfig(default_chat_id="7")))
+    live = object()
+    assert _reviewer_chat(_Notifier(), GlobalConfig(), {"acme": project}, live=live).live is live
+    assert _reviewer_chat(_Notifier(), GlobalConfig(), {"acme": project}).live is None
 
 
 IGNORED = "  Reviewer: replies are ignored — reviewer.telegram_chat_id is not an allowed chat\n"
@@ -562,6 +570,14 @@ def test_main_wires_replies_with_telegram(tmp_path, monkeypatch, capsys):
     # Interrupted posts are announced before any reply arrives; the tasks are cancelled while Telegram runs.
     assert events == ["replies.start", "start_polling", "replies.aclose", "stop_polling"]
     assert stopped == ["Credential health", "Reviewer", "Review jobs", "Review edits"]
+
+
+def test_main_gives_the_reviewer_chat_the_live_layer_with_telegram(tmp_path, monkeypatch):
+    """One live layer, and a job's message it moves is anchored again by the reviewer chat."""
+    contexts = [SimpleNamespace(scope="acme/app")]
+    _, built, _ = _run_main(tmp_path, monkeypatch, contexts, telegram_events=[])
+    chat = built["runner"].args[5]
+    assert isinstance(chat.live, LiveMessages) and chat.live._movers == {"job": chat.moved}
 
 
 def test_main_replies_off_without_reviewer_contexts(tmp_path, monkeypatch):

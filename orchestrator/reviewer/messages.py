@@ -234,6 +234,14 @@ def findings_message(
     return "\n".join(lines)
 
 
+def short_message(text: str, url: str) -> str:
+    """A job message collapsed once nothing is left to press on it: its first two lines (the
+    title and the counts) and the PR's `url`. "" for a text of fewer than four lines: it is short
+    already."""
+    lines = text.split("\n")
+    return "\n".join([*lines[:2], url]) if len(lines) >= 4 else ""
+
+
 def split_message(text: str, limit: int = 4096) -> list[str]:
     """Parts of at most `limit` UTF-16 code units (what Telegram counts: an emoji outside the BMP is 2),
     split at line ends (the newline at a split is dropped); a line longer than `limit` is cut between

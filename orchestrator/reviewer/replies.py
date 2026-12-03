@@ -19,7 +19,7 @@ from typing import Any
 from integrations.base.notifier import Button
 from orchestrator.reviewer.actions import _GONE, _MAX_PARTS, _PR_ACTIONS, LONG_ACTIONS, ReviewerActions
 from orchestrator.reviewer.actions import CONFIRM_TTL  # noqa: F401 (re-exported: the answer window of an echo)
-from orchestrator.reviewer.chat import ReviewerChat
+from orchestrator.reviewer.chat import ReviewerChat, nothing_to_press
 from orchestrator.reviewer.grammar import ReplyCommand, describe, parse_reply
 from orchestrator.reviewer.lines import interrupted_line
 from orchestrator.reviewer.messages import MESSAGE_LIMIT, fix_buttons, message_parts, run_review_buttons
@@ -340,7 +340,11 @@ class ReviewerReplies:
         """Put the job's message's buttons (its last part) as the job's state has them now: no Push once it is
         pushed, no "Reply all" once every reply is posted, none once the job is superseded or stale; a review
         message's event buttons only while the job is done (none once a review of it is posted). Never raises
-        (cancellation aside): a failure is logged."""
+        (cancellation aside): a failure is logged.
+
+        Then a live message collapses to its short text once the job takes no command, or once a
+        fix or a re-check has no button but Diff (pushed, every reply posted). A posted review
+        stays whole: it still takes "post 4", "text 4" and "fix"."""
         try:
             job = self._store.job(job_id)
             run = self._store.run(job_id)
@@ -360,7 +364,10 @@ class ReviewerReplies:
                         job.kind, job.id, run.replies, run.fix,
                         pushed=self._store.push_of(job) is not None,
                         unposted_replies=any(entry["n"] not in posted for entry in run.replies))
-            await self._chat.notifier.set_buttons(self._chat.chat_id, run.message_ids[-1], buttons)
+            await self._chat.set_buttons(job, run.message_ids[-1], buttons)
+            nothing_left = job.kind != "review" and nothing_to_press(buttons)
+            if job.state not in POSTABLE_STATES or nothing_left:
+                await self._chat.collapse(job)
         except Exception as e:
             logger.warning("Reviewer buttons not refreshed: %s", _where(e))
 

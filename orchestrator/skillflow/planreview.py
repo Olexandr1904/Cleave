@@ -22,9 +22,12 @@ _STOP = re.compile(r"\bwaiting\s+for\b[\W_]*ok\b", re.IGNORECASE)
 _MARKUP = r"[\s`*_~]*"
 _STATUS = re.compile(rf"status{_MARKUP}:{_MARKUP}(pass|findings)", re.IGNORECASE)
 _FINDING = re.compile(r"^[ \t]*#{1,6}[ \t]+(\d+)[.):][ \t]+(\S.*?)[ \t]*$", re.MULTILINE)
+# A line that opens or closes a fenced code block: after any indentation, three or more backticks or tildes.
+_FENCE_LINE = re.compile(r"[ \t]*(`{3,}|~{3,})")
 _RULE = re.compile(r"-{3,}")
-_ANSWER = re.compile(rf"(\d+){_MARKUP}[.):]{_MARKUP}(fixed|rejected)(?![^\W_]){_MARKUP}(?:[-–—:]{_MARKUP})?(.*)",
-                     re.IGNORECASE)
+# The line may sit behind a list marker: `- 2: rejected - not so`.
+_ANSWER = re.compile(rf"(?:[-+*][ \t]{_MARKUP})?(\d+){_MARKUP}[.):]{_MARKUP}(fixed|rejected)(?![^\W_]){_MARKUP}"
+                     rf"(?:[-–—:]{_MARKUP})?(.*)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -68,14 +71,14 @@ def parse_review(text: str) -> Review | None:
         return None
     if status[1].casefold() == "pass":
         return Review((), text)
-    blocks = list(_FINDING.finditer(text))
-    if not blocks or [int(b[1]) for b in blocks] != list(range(1, len(blocks) + 1)):
+    blocks = _headings(text)
+    if not blocks or [int(b[1]) for _, b in blocks] != list(range(1, len(blocks) + 1)):
         return None
     # The author answers every finding it is given, and the operator sees each with its answer: no more than
     # MAX_FINDINGS of either.
     if len(blocks) > MAX_FINDINGS:
-        text = text[:blocks[MAX_FINDINGS].start()]
-    return Review(tuple(b[2] for b in blocks[:MAX_FINDINGS]), text)
+        text = text[:blocks[MAX_FINDINGS][0]]
+    return Review(tuple(b[2] for _, b in blocks[:MAX_FINDINGS]), text)
 
 
 def split_answer(text: str) -> tuple[dict[int, Answer], str]:
@@ -96,6 +99,26 @@ def split_answer(text: str) -> tuple[dict[int, Answer], str]:
                 break
             return answers, message
     return {}, text
+
+
+def _headings(text: str) -> list[tuple[int, re.Match[str]]]:
+    """The finding headings of the reader's answer, each with the offset of its line. A line inside a fenced code
+    block is none: the evidence may quote code with a line like `# 1. build the key`. The fences count from the
+    status line on, so an answer wrapped whole in a fence reads as one that is not."""
+    headings, fence, status, offset = [], "", False, 0
+    for line in text.split("\n"):
+        if not status:
+            stripped = line.strip()
+            status = bool(stripped) and not _FENCE.fullmatch(stripped)
+        elif mark := _FENCE_LINE.match(line):
+            if not fence:
+                fence = mark[1]
+            elif mark[1][0] == fence[0] and len(mark[1]) >= len(fence):
+                fence = ""
+        elif not fence and (heading := _FINDING.match(line)):
+            headings.append((offset, heading))
+        offset += len(line) + 1
+    return headings
 
 
 def _read_plan(notes: Path, skill: str) -> list[tuple[str, bytes]]:

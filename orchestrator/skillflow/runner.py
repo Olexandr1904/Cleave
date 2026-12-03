@@ -2,7 +2,9 @@
 turns to how each turn ended, and sends every run's messages from its outbox. A change is committed by the session,
 checked, gated, pushed and opened as a PR (the steps in publish.py); a dropped or released run's worktree is
 removed. A run parks where the operator moves it on, is deferred over a usage limit or a failing login, and is
-interrupted by a restart. Every message it builds is in the language of the run's project (language_of)."""
+interrupted by a restart. A manual run's stop before code of a Cleave skill is held for its plan review: a reader
+reads the plan before the operator gets the stop. Every message it builds is in the language of the run's project
+(language_of)."""
 from __future__ import annotations
 
 import asyncio
@@ -15,12 +17,14 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from config.schemas import RepoConfig
+from config.schemas import RepoConfig, is_cleave_skill
 from integrations.base.tracker import TrackerInterface
 from orchestrator.reviewer.service import _where, utcnow
 from orchestrator.skillflow.chat import SendError, SkillChat
 from orchestrator.skillflow.checkout import CheckoutError, SkillCheckout
 from orchestrator.skillflow.messages import (
+    READER_FAILED,
+    READER_UNREADABLE,
     cleave_stop_message,
     deferred_line,
     failed_line,
@@ -28,14 +32,34 @@ from orchestrator.skillflow.messages import (
     no_change_message,
     parked_buttons,
     result_note,
+    review_already,
+    review_none,
+    review_not_made,
+    review_passed,
     stop_message,
     waiting_message,
     worktree_left_line,
 )
 from orchestrator.skillflow.models import ENDED_STATES, SkillRun
+from orchestrator.skillflow.planreview import (
+    REVIEW_FILE,
+    Review,
+    is_plan_stop,
+    parse_review,
+    plan_files,
+    plan_hash,
+)
 from orchestrator.skillflow.plugin import PLUGIN_SOURCE, assemble, plugin_dir
-from orchestrator.skillflow.prompts import CONTINUE, CUT_PREFIX, HostFacts, first_prompt, resume_prompt
+from orchestrator.skillflow.prompts import (
+    CONTINUE,
+    CUT_PREFIX,
+    HostFacts,
+    first_prompt,
+    reader_prompt,
+    resume_prompt,
+)
 from orchestrator.skillflow.publish import PublishSteps
+from orchestrator.skillflow.reader import run_reader
 from orchestrator.skillflow.session import MissingBuildVariable, TurnOutcome, run_turn, skill_env
 from orchestrator.skillflow.status import read_turn_end
 from orchestrator.skillflow.steps import Deferred, Stop, fill, session_failed
@@ -219,6 +243,8 @@ class SkillRunner(PublishSteps):
         try:
             if run.phase == "work":
                 await self._work(repo, run)
+            elif run.phase == "review":
+                await self._review(repo, run)
             else:
                 await self._publish(repo, run)
         except Stop as e:
@@ -382,8 +408,10 @@ class SkillRunner(PublishSteps):
             )
         # The CLI's total_cost_usd counts from the session's start, its resumed turns included; a failed turn
         # reports none. A run has one session that reports a cost: the cold start replaces only a session none of
-        # whose turns ended ok.
-        run.cost_usd = max(run.cost_usd, outcome.cost_usd)
+        # whose turns ended ok. The readers' cost is kept apart; a run stored before that has its author's in
+        # cost_usd alone.
+        run.session_cost_usd = max(run.session_cost_usd, run.cost_usd - run.reader_cost_usd, outcome.cost_usd)
+        run.cost_usd = run.session_cost_usd + run.reader_cost_usd
         run.turns += outcome.turns
         run.tokens_in += outcome.tokens_in
         run.tokens_out += outcome.tokens_out
@@ -417,13 +445,30 @@ class SkillRunner(PublishSteps):
                          retry_at=retry_at.isoformat())
         raise Deferred
 
-    async def _read_turn(self, repo: SkillRepo, run: SkillRun, text: str) -> None:
+    async def _read_turn(self, repo: SkillRepo, run: SkillRun, text: str, *, review: str | None = None) -> None:
         """What the turn's end means: a question parks the run as waiting, the skill's stop as stopped; a result
-        without a change ends it as no_change, one with a change goes on to the commit."""
+        without a change ends it as no_change, one with a change goes on to the commit. On a reviewable run the
+        stop before code of a plan not yet reviewed is held for its review instead. `review`: None for an ordinary
+        turn."""
         end = read_turn_end(text, run.ticket_id)
         notes = repo.checkout.path / self._notes_rel(repo, run)
         if end.kind == "waiting":
-            await self._park(run, "waiting", "", lambda r: waiting_message(r, text, notes), buttons=True)
+            block = ""
+            if review is None and self._reviewable(repo, run):
+                if not is_plan_stop(text):
+                    # Until the first stop before code has gone out: a stop the review missed is told as such.
+                    block = "" if run.review.get("stop_sent") else review_none()
+                elif (digest := plan_hash(notes, run.skill)) != run.review.get("reviewed"):
+                    run.review = {**run.review, "held": text, "hash": digest, "step": "read", "attempts": 0,
+                                  "titles": [], "text": "", "answer": ""}
+                    run.phase = "review"
+                    self._save(run)
+                    await self._review(repo, run)
+                    return
+                else:
+                    block = review_already()
+                    run.review = {**run.review, "stop_sent": True}
+            await self._park(run, "waiting", "", lambda r: waiting_message(r, text, notes, block), buttons=True)
             return
         run.outcome, run.status_line, run.needs_user = end.status.outcome, end.status.line, end.status.needs_user
         if end.kind == "stop":
@@ -445,6 +490,73 @@ class SkillRunner(PublishSteps):
         run.phase = "commit"
         self._save(run)
         await self._publish(repo, run)
+
+    def _reviewable(self, repo: SkillRepo, run: SkillRun) -> bool:
+        """Whether the run's stop before code is read by a reader before the operator gets it."""
+        return is_cleave_skill(run.skill) and not run.unattended and repo.cfg.skill_flow.plan_review
+
+    async def _review(self, repo: SkillRepo, run: SkillRun) -> None:
+        """The plan review of the held stop, from its step on. Until the park that sends the operator its message
+        the run stays in the phase review with that message held, and the author's session gets nothing."""
+        notes = repo.checkout.path / self._notes_rel(repo, run)
+        if run.review.get("step", "read") == "read":
+            found = await self._reader(repo, run, notes)
+            if isinstance(found, Review) and found.titles:
+                run.review = {**run.review, "titles": list(found.titles), "text": found.text, "step": "answer"}
+                self._save(run)
+            else:
+                held = run.review["held"]
+                block = review_passed() if isinstance(found, Review) else review_not_made(found)
+                # A review not made marks no plan reviewed: the same plan is read again at its next stop.
+                reviewed = {"reviewed": run.review["hash"]} if isinstance(found, Review) else {}
+                # On the object only: the park's one save carries the phase, the review state and the message.
+                run.review = {**run.review, "held": "", "stop_sent": True, **reviewed}
+                run.phase = "work"
+                await self._park(run, "waiting", "", lambda r: waiting_message(r, held, notes, block), buttons=True)
+                return
+        raise NotImplementedError("the author's answer to the plan review's findings")
+
+    async def _reader(self, repo: SkillRepo, run: SkillRun, notes: Path) -> Review | str:
+        """The reader's review of the held stop, its answer written to the notes. A reader that fails, or whose
+        answer cannot be read or kept, runs once more; then the reason none was had. A usage limit or a failing
+        login defers the run (Deferred) in its review step. Outside the build slot: the reader builds nothing."""
+        # The run's own copy of the repo's environment file: a run prepared before the copy existed has none.
+        environment = plugin_dir(self._runs_dir, run) / "skills" / "fix-this" / "environment.md"
+        found_env = environment.is_file()
+        prompt = reader_prompt(run, notes_rel=self._notes_rel(repo, run), files=plan_files(notes, run.skill),
+                               base_branch=repo.checkout.base_branch, environment=environment if found_env else None,
+                               stop=run.review["held"])
+        while True:
+            # Saved before the session starts: each reader has its own stream file, a restart's next one too.
+            run.review = {**run.review, "readers": run.review.get("readers", 0) + 1}
+            self._save(run)
+            outcome = await run_reader(
+                self._llm, checkout_dir=repo.checkout.path, session_dir=self._runs_dir / run.id / "reader",
+                prompt=prompt, model=run.model, effort=repo.cfg.skill_flow.effort, secret_paths=self._secret_paths,
+                environ=self._environ, plugin_source=self._plugin_source,
+                add_dirs=[environment.parent] if found_env else [], number=run.review["readers"],
+            )
+            run.reader_cost_usd += outcome.cost_usd
+            run.cost_usd = run.session_cost_usd + run.reader_cost_usd
+            run.turns += outcome.turns
+            run.tokens_in += outcome.tokens_in
+            run.tokens_out += outcome.tokens_out
+            if outcome.kind in ("quota", "login"):
+                await self._defer(run, outcome)
+            found = parse_review(outcome.text) if outcome.kind == "ok" else None
+            reason = READER_UNREADABLE if outcome.kind == "ok" else READER_FAILED
+            if found is not None:
+                run.deferrals = 0
+                self._from_deferred = False     # as after an ok turn: a new deferral in this job is told
+                try:
+                    (notes / REVIEW_FILE).write_text(found.text, encoding="utf-8")
+                    return found
+                except OSError:
+                    reason = READER_FAILED
+            run.review = {**run.review, "attempts": run.review.get("attempts", 0) + 1}
+            self._save(run)
+            if run.review["attempts"] >= 2:
+                return reason
 
     def _change(self, run: SkillRun, state: str, reason: str, retry_at: str = "",
                 message: Callable[[SkillRun], str] | None = None, buttons: bool = False) -> None:

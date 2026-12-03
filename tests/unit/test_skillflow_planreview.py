@@ -128,6 +128,19 @@ def test_an_answer_wrapped_whole_in_a_fence_reads_as_before():         # guard
     assert parse_review("```\nStatus: FINDINGS\n### 1. A\n### 2. B\n```\n").titles == ("A", "B")
 
 
+@pytest.mark.parametrize("text", [
+    "```\nStatus: FINDINGS\n```\n\n### 1. A\nbody\n\n### 2. B\nbody\n",                # the status line alone
+    "Status: FINDINGS\n\n```\n### 1. A\nbody\n```\n\n```\n### 2. B\nbody\n```\n",        # each finding
+    "```\nStatus: FINDINGS\n```\n```\n### 1. A\nbody\n```\n```\n### 2. B\nbody\n```\n",   # both
+    "Status: FINDINGS\n\n~~~markdown\n### 1. A\nbody\n### 2. B\nbody\n~~~\n",            # the findings together
+])
+def test_a_fence_that_wraps_the_status_line_or_a_finding_hides_nothing(text):
+    assert parse_review(text) == Review(("A", "B"), text)
+
+def test_a_fenced_finding_still_quotes_code_in_a_fence_of_its_own():
+    text = "Status: FINDINGS\n\n```\n### 1. A\n~~~\n# 2. build the key\n~~~\n```\n\n```\n### 2. B\n```\n"
+    assert parse_review(text) == Review(("A", "B"), text)
+
 def test_the_answer_splits_into_lines_and_the_message():
     answers, message = split_answer(
         "1: fixed — the key now holds the user id\n2: rejected — B.kt:3 imports another class\n---\n"

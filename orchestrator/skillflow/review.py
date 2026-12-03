@@ -1,5 +1,6 @@
-"""The skill runner's plan review step: a manual run's stop before code of a Cleave skill is held, and a reader reads
-the plan before the operator gets the stop."""
+"""The skill runner's plan review step: a manual run's stop before code of a Cleave skill is held, a reader reads the
+plan, and its findings go to the plan's author once; then the operator gets the stop with the findings and the
+author's answers."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,31 +10,42 @@ from config.schemas import is_cleave_skill
 from orchestrator.skillflow.messages import (
     READER_FAILED,
     READER_UNREADABLE,
+    review_findings,
     review_not_made,
     review_passed,
     waiting_message,
 )
 from orchestrator.skillflow.models import SkillRun
-from orchestrator.skillflow.planreview import REVIEW_FILE, Review, parse_review, plan_files
+from orchestrator.skillflow.planreview import (
+    PLAN_FILES,
+    REVIEW_FILE,
+    Review,
+    parse_review,
+    plan_files,
+    plan_hash,
+    split_answer,
+)
 from orchestrator.skillflow.plugin import plugin_dir
-from orchestrator.skillflow.prompts import reader_prompt
+from orchestrator.skillflow.prompts import CUT_PREFIX, reader_prompt, review_answer_prompt
 from orchestrator.skillflow.reader import run_reader
+from orchestrator.skillflow.steps import session_failed
 
 if TYPE_CHECKING:
     from orchestrator.skillflow.runner import SkillRepo
 
 
 class ReviewSteps:
-    """The plan review step of SkillRunner (a mixin): it uses the host's _save, _park, _defer, _notes_rel, _llm,
-    _runs_dir, _secret_paths, _environ, _plugin_source and _from_deferred."""
+    """The plan review step of SkillRunner (a mixin): it uses the host's _turn, _read_turn, _save, _park, _defer,
+    _notes_rel, _llm, _runs_dir, _secret_paths, _environ, _plugin_source and _from_deferred."""
 
     def _reviewable(self, repo: SkillRepo, run: SkillRun) -> bool:
         """Whether the run's stop before code is read by a reader before the operator gets it."""
         return is_cleave_skill(run.skill) and not run.unattended and repo.cfg.skill_flow.plan_review
 
     async def _review(self, repo: SkillRepo, run: SkillRun) -> None:
-        """The plan review of the held stop, from its step on. Until the park that sends the operator its message
-        the run stays in the phase review with that message held, and the author's session gets nothing."""
+        """The plan review of the held stop, from its step on: the reader, the author's answer to its findings, and
+        that answer read as the turn's end. Until the park that sends the operator its message the run stays in the
+        phase review with that message held, and the author's session gets nothing but the findings."""
         notes = repo.checkout.path / self._notes_rel(repo, run)
         if run.review.get("step", "read") == "read":
             found = await self._reader(repo, run, notes)
@@ -47,10 +59,35 @@ class ReviewSteps:
                 reviewed = {"reviewed": run.review["hash"]} if isinstance(found, Review) else {}
                 # On the object only: the park's one save carries the phase, the review state and the message.
                 run.review = {**run.review, "held": "", "stop_sent": True, **reviewed}
-                run.phase = "work"
+                # The deferrals in a row count from naught again: a reader's limit and the author's next one are not
+                # in a row.
+                run.phase, run.deferrals = "work", 0
                 await self._park(run, "waiting", "", lambda r: waiting_message(r, held, notes, block), buttons=True)
                 return
-        raise NotImplementedError("the author's answer to the plan review's findings")
+        if run.review["step"] == "answer":
+            await self._answer(repo, run)
+        # No session call from here on: a failure or a restart while the answer is read reads the stored one again.
+        answers, message = split_answer(run.review["answer"])
+        block = review_findings(run.review["titles"], answers, notes / REVIEW_FILE)
+        await self._read_turn(repo, run, message, review=block)
+
+    async def _answer(self, repo: SkillRepo, run: SkillRun) -> None:
+        """The author's answer to the reader's findings: one turn of its session, resumed, in the build slot. A
+        failed turn stops the run in this step; the answer is kept, still in the phase review, before it is read."""
+        prompt = review_answer_prompt(run.review["text"], self._notes_rel(repo, run), PLAN_FILES[run.skill])
+        outcome = await self._turn(repo, run, CUT_PREFIX + prompt if run.cut else prompt, resume=True)
+        if outcome.kind == "failed":
+            raise session_failed(repo.checkout, outcome)
+        # A restart before this save repeats the turn: the author answers the same findings again, which is harmless.
+        run.review = {**run.review, "answer": outcome.text, "step": "relay"}
+        self._save(run)
+
+    def _review_relayed(self, run: SkillRun, notes: Path, phase: str) -> None:
+        """The review's end once the author's answer is read, on the run object only: the park that follows saves it
+        with the operator's message, in one save. The plan as the author left it counts as reviewed."""
+        run.review = {**run.review, "held": "", "answer": "", "stop_sent": True,
+                      "reviewed": plan_hash(notes, run.skill)}
+        run.phase, run.deferrals = phase, 0
 
     async def _reader(self, repo: SkillRepo, run: SkillRun, notes: Path) -> Review | str:
         """The reader's review of the held stop, its answer written to the notes. A reader that fails, or whose

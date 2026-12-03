@@ -2,14 +2,20 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 
 import pytest
 
 from integrations.llm.claude_code_adapter import QuotaExhaustedError
-from orchestrator.skillflow.planreview import plan_hash
+from integrations.llm.llm_interface import LLMResponse
+from orchestrator.skillflow.checkout import CheckoutError
+from orchestrator.skillflow.messages import WROTE_CODE
+from orchestrator.skillflow.planreview import PLAN_FILES, plan_hash
+from orchestrator.skillflow.prompts import CUT_PREFIX, review_answer_prompt
 from orchestrator.skillflow.runner import LOGIN_BACKOFF
 from tests.unit.skillflow_rig import NOW, Rig
+from tests.unit.test_skillflow_planreview import FINDINGS
 from tests.unit.test_skillflow_runner import IN_TWO_HOURS, LOGIN, TIMEOUT
 
 STOP = 'Problem\nthe cause\n\nWaiting for "ok"'
@@ -255,14 +261,15 @@ async def test_a_restart_during_the_reader_starts_the_reader_again(tmp_path):
 
 
 async def test_the_readers_cost_is_added_to_the_runs(tmp_path):
-    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, PASS, "Which module?"])
+    later = LLMResponse("Which module?", input_tokens=1000, output_tokens=200, cost_usd=0.8, num_turns=3)
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, PASS, later])
     rig.plan("PLAN.md", "the fix")
     run = await rig.go()
     assert (run.cost_usd, run.session_cost_usd, run.reader_cost_usd) == (1.0, 0.5, 0.5)
     assert (run.tokens_in, run.tokens_out, run.turns) == (2000, 400, 6)
     reply(rig, run)
-    run = await rig.go()                        # the author's session reports its cumulative 0.5 again
-    assert (run.cost_usd, run.tokens_in) == (1.0, 3000)
+    run = await rig.go()                        # the author's session reports its cumulative cost, grown to 0.8
+    assert (run.cost_usd, run.tokens_in) == (1.3, 3000)
 
 
 async def test_a_stored_runs_cost_is_kept(tmp_path):        # guard
@@ -281,3 +288,220 @@ async def test_a_run_stored_before_this_change_is_reviewed(tmp_path):
     assert author["resume"] is True and "--restricted" in reader["extra_args"]
     assert (run.state, run.phase) == ("waiting", "work") and "Plan review: no findings." in rig.notifier.sent[-1].text
     assert run.review["reviewed"] == plan_hash(rig.notes, "cleave:fix-this")
+
+
+# --- the author's answer to the reader's findings ---
+
+def answered(end):
+    """The author's answer turn: its answer lines, the separator, then `end`, the session's message."""
+    return f"1: fixed — the key holds the user id\n2: rejected — B.kt:3 imports another class\n---\n{end}"
+
+
+ANSWER = answered('Problem v2\n\nWaiting for "ok"')
+FIXED_ANSWER = answered("ACME-1 | fixed | needs user: no\nthe report")
+
+
+def answer_prompts(rig):
+    """The two prompts an answer turn may carry: its own, and the same after a turn that was cut."""
+    prompt = review_answer_prompt(FINDINGS, "ai_instructions/ACME-1", PLAN_FILES["cleave:fix-this"])
+    return prompt, CUT_PREFIX + prompt
+
+
+@pytest.mark.parametrize("after", [[PASS], [RuntimeError("boom"), RuntimeError("boom")], [FINDINGS, ANSWER]],
+                         ids=["no-findings", "not-made", "findings"])
+async def test_a_finished_review_counts_the_deferrals_in_a_row_again(tmp_path, after):
+    rig = Rig(tmp_path, mode="manual", cleave=True,
+              texts=[STOP, QuotaExhaustedError("limit", retry_at=IN_TWO_HOURS), *after])
+    rig.plan("PLAN.md", "the fix")
+    run = await rig.go()
+    assert (run.state, run.deferrals) == ("deferred", 1)
+    rig.clock.advance(hours=3)
+    run = await rig.go()
+    assert (run.state, run.deferrals) == ("waiting", 0)
+
+
+async def test_findings_go_to_the_author_and_come_back_with_its_answers(tmp_path):
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, FINDINGS, ANSWER])
+    rig.plan("PLAN.md", "the fix")
+    rig.llm.after_call[2] = lambda: rig.plan("PLAN.md", "the fix, with the user id in the key")
+    run = await rig.go()
+    author, reader, answer = rig.llm.calls
+    assert answer["resume"] is True and answer["session_id"] == author["session_id"]
+    assert answer["prompt"] == answer_prompts(rig)[0]
+    text = rig.notifier.sent[-1].text
+    assert len(rig.notifier.sent) == 1 and rig.notifier.sent[-1].buttons
+    assert "Plan review: 2 findings" in text
+    assert "1. The cache key drops the user → fixed: the key holds the user id" in text
+    assert "2. The deleted file is still imported → rejected: B.kt:3 imports another class" in text
+    assert "Problem v2" in text and "1: fixed" not in text.split("Problem v2")[1]
+    assert (run.state, run.phase, run.review["held"], run.review["answer"]) == ("waiting", "work", "", "")
+    assert run.review["reviewed"] == plan_hash(rig.notes, "cleave:fix-this")      # the plan as the author left it
+    assert (rig.notes / "PLAN_REVIEW.md").read_text() == FINDINGS
+
+
+async def test_the_review_leaves_its_phase_in_the_one_save_of_the_operators_message(tmp_path):
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, FINDINGS, ANSWER])
+    rig.plan("PLAN.md", "the fix")
+    saves, save = [], rig.store.save
+
+    def spy(run, *args, **kwargs):
+        saves.append(copy.deepcopy((run.phase, run.review, run.outbox)))
+        return save(run, *args, **kwargs)
+
+    rig.store.save = spy
+    await rig.go()
+    span = saves[next(i for i, (phase, _, _) in enumerate(saves) if phase == "review"):]    # from the hold on
+    told = [one for one in span if any("Plan review: 2 findings" in entry["text"] for entry in one[2])]
+    assert len(told) == 1
+    assert all((phase == "review" and review["held"]) or (phase, review, outbox) in told
+               for phase, review, outbox in span)
+    phase, review, _ = span[-1]
+    assert phase != "review" and review["held"] == ""
+
+
+async def test_the_plan_the_author_changed_is_not_read_again(tmp_path):
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, FINDINGS, ANSWER, STOP])
+    rig.plan("PLAN.md", "the fix")
+    rig.llm.after_call[2] = lambda: rig.plan("PLAN.md", "the fix, with the user id in the key")
+    run = await rig.go()
+    reply(rig, run)
+    run = await rig.go()
+    assert len(rig.llm.calls) == 4 and len(readers(rig)) == 1 and run.state == "waiting"
+    assert "Plan review: this plan was already reviewed." in rig.notifier.sent[-1].text
+
+
+async def test_a_finding_the_author_did_not_answer_says_so(tmp_path):
+    answer = '1: fixed — the key holds the user id\n---\nProblem v2\n\nWaiting for "ok"'
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, FINDINGS, answer])
+    rig.plan("PLAN.md", "the fix")
+    await rig.go()
+    lines = rig.notifier.sent[-1].text.splitlines()
+    first = next(i for i, line in enumerate(lines) if line.startswith("Plan review: 2 findings"))
+    assert lines[first + 1] == "1. The cache key drops the user → fixed: the key holds the user id"
+    assert lines[first + 2].endswith("→ no answer from the session")
+
+
+async def test_an_answer_without_a_separator_is_relayed_whole(tmp_path):
+    answer = ANSWER.replace("---\n", "")
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, FINDINGS, answer])
+    rig.plan("PLAN.md", "the fix")
+    run = await rig.go()
+    text = rig.notifier.sent[-1].text
+    assert "1. The cache key drops the user → no answer from the session" in text
+    assert "2. The deleted file is still imported → no answer from the session" in text
+    assert answer in text and run.state == "waiting"
+
+
+async def test_the_answer_turn_may_end_as_the_skills_stop(tmp_path):
+    rig = Rig(tmp_path, mode="manual", cleave=True,
+              texts=[STOP, FINDINGS, answered("ACME-1 | stopped: low-confidence | needs user: yes\nwhy")])
+    rig.plan("PLAN.md", "the fix")
+    run = await rig.go()
+    assert (run.state, run.phase, run.outcome) == ("stopped", "work", "stopped: low-confidence")
+    assert (run.review["held"], run.review["answer"]) == ("", "")
+    text = rig.notifier.sent[-1].text
+    assert len(rig.notifier.sent) == 1 and "Plan review: 2 findings" in text and "why" in text
+
+
+async def test_the_answer_turn_may_end_without_a_change(tmp_path):
+    rig = Rig(tmp_path, mode="manual", cleave=True,
+              texts=[STOP, FINDINGS, answered("ACME-1 | no app fix | needs user: no")])
+    rig.plan("PLAN.md", "the fix")
+    run = await rig.go()
+    assert (run.state, run.phase, run.review["held"]) == ("no_change", "work", "")
+    text = rig.notifier.sent[-1].text
+    assert len(rig.notifier.sent) == 1 and "Plan review: 2 findings" in text and "no app fix (no change)" in text
+
+
+@pytest.mark.parametrize("needs_user", ["no", "yes"])
+async def test_code_written_during_the_answer_turn_is_not_published(tmp_path, needs_user):
+    rig = Rig(tmp_path, mode="manual", cleave=True,
+              texts=[STOP, FINDINGS, answered(f"ACME-1 | fixed | needs user: {needs_user}\nthe report"),
+                     "Committed."])
+    rig.plan("PLAN.md", "the fix")
+    rig.checkout.changed = True
+    run = await rig.go()
+    assert (run.state, run.phase, run.reason) == ("stopped", "commit", WROTE_CODE)
+    assert (run.outcome, run.needs_user, run.review["held"]) == ("fixed", needs_user == "yes", "")
+    assert len(rig.llm.calls) == 3 and rig.checkout.pushed_shas == [] and len(rig.notifier.sent) == 1
+    sent = rig.notifier.sent[-1]
+    assert sent.buttons and "Plan review: 2 findings" in sent.text and "the report" in sent.text
+    assert sent.text.endswith("Approve publishes the change as it is; a reply goes to the session; Drop ends the run.")
+    assert "Cleave publishes it now" not in sent.text
+    rig.checkout.states = [("ACME-1-fix", "")]
+    rig.write_description("d")
+    rig.store.claim(run.id, ("stopped",), NOW, "queued", deferrals=0)        # as Approve moves it
+    run = await rig.go()
+    assert rig.llm.calls[3]["prompt"].startswith("Cleave will now publish") and run.state == "pr_open"
+
+
+async def test_a_failed_answer_turn_stops_the_run_in_its_review_step(tmp_path):
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, FINDINGS, RuntimeError("boom"), ANSWER])
+    rig.plan("PLAN.md", "the fix")
+    run = await rig.go()
+    assert (run.state, run.phase) == ("stopped", "review")
+    assert (run.review["step"], run.review["held"]) == ("answer", STOP)
+    assert rig.notifier.sent[-1].text.endswith("Approve or a reply continues the plan review (a reply is not passed to"
+                                               " the session); Drop ends the run.")
+    rig.store.claim(run.id, ("stopped",), NOW, "queued", deferrals=0)
+    run = await rig.go()
+    assert rig.llm.calls[3]["prompt"] == answer_prompts(rig)[1] and len(readers(rig)) == 1
+    assert run.state == "waiting" and "Plan review: 2 findings" in rig.notifier.sent[-1].text
+
+
+async def test_a_usage_limit_during_the_answer_turn_defers_in_the_review_step(tmp_path):
+    rig = Rig(tmp_path, mode="manual", cleave=True,
+              texts=[STOP, FINDINGS, QuotaExhaustedError("limit", retry_at=IN_TWO_HOURS), ANSWER])
+    rig.plan("PLAN.md", "the fix")
+    run = await rig.go()
+    assert (run.state, run.phase, run.review["step"]) == ("deferred", "review", "answer")
+    rig.clock.advance(hours=3)
+    run = await rig.go()
+    assert rig.llm.calls[3]["prompt"] in answer_prompts(rig) and len(readers(rig)) == 1
+    assert run.state == "waiting" and "Plan review: 2 findings" in rig.notifier.sent[-1].text
+
+
+async def test_a_restart_during_the_answer_turn_continues_the_answer(tmp_path):
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, FINDINGS, asyncio.CancelledError(), ANSWER])
+    rig.plan("PLAN.md", "the fix")
+    run = rig.runner.next_run()
+    with pytest.raises(asyncio.CancelledError):          # the daemon stops while the author answers
+        await rig.runner.run_job(run)
+    await rig.runner.start()
+    assert rig.store.run(run.id).state == "interrupted"
+    rig.store.claim(run.id, ("interrupted",), NOW, "queued", deferrals=0)
+    run = await rig.go()
+    assert rig.llm.calls[3]["prompt"] == answer_prompts(rig)[1] and len(readers(rig)) == 1
+    assert run.state == "waiting" and "Plan review: 2 findings" in rig.notifier.sent[-1].text
+
+
+async def test_a_worktree_that_cannot_be_read_keeps_the_answer_for_the_next_try(tmp_path):
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, FINDINGS, FIXED_ANSWER])
+    rig.plan("PLAN.md", "the fix")
+    rig.checkout.change_error = CheckoutError("git said no")
+    run = await rig.go()
+    assert (run.state, run.phase, run.review["step"]) == ("stopped", "review", "relay")
+    assert (run.review["answer"], run.review["held"]) == (FIXED_ANSWER, STOP) and len(rig.llm.calls) == 3
+    rig.checkout.change_error, rig.checkout.changed = None, True
+    rig.store.claim(run.id, ("stopped",), NOW, "queued", deferrals=0)
+    run = await rig.go()
+    assert len(rig.llm.calls) == 3 and (run.state, run.phase, run.reason) == ("stopped", "commit", WROTE_CODE)
+    assert "Plan review: 2 findings" in rig.notifier.sent[-1].text
+
+
+async def test_a_restart_while_the_answer_is_relayed_calls_no_session_again(tmp_path):
+    rig = Rig(tmp_path, mode="manual", cleave=True, texts=[STOP, FINDINGS, FIXED_ANSWER])
+    rig.plan("PLAN.md", "the fix")
+    rig.checkout.change_error = asyncio.CancelledError()
+    run = rig.runner.next_run()
+    with pytest.raises(asyncio.CancelledError):          # the daemon stops while the answer is read
+        await rig.runner.run_job(run)
+    await rig.runner.start()
+    left = rig.store.run(run.id)
+    assert (left.state, left.phase, left.review["step"], left.review["answer"]) == (
+        "interrupted", "review", "relay", FIXED_ANSWER)
+    rig.checkout.change_error = None
+    rig.store.claim(run.id, ("interrupted",), NOW, "queued", deferrals=0)
+    run = await rig.go()
+    assert len(rig.llm.calls) == 3 and run.state == "no_change"
+    assert "Plan review: 2 findings" in rig.notifier.sent[-1].text

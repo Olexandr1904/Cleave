@@ -230,3 +230,25 @@ def test_a_cleave_skill_config_is_refused(tmp_path, change, field, message):
 def test_a_staged_repo_is_not_checked(tmp_path):
     repo = load_repo(tmp_path, {"skill_flow": {**CLEAVE, "environment_file": "missing.md"}})   # flow is staged
     assert repo.skill_flow.environment_path == ""
+
+def test_plan_review_is_on_by_default(tmp_path):
+    assert load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": VALID}).skill_flow.plan_review is True
+
+def test_plan_review_can_be_turned_off(tmp_path):
+    flow = load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": {**VALID, "plan_review": False}}).skill_flow
+    assert flow.plan_review is False
+
+@pytest.mark.parametrize("value, shown", [("no", "'no'"), (1, "1")])
+def test_plan_review_must_be_true_or_false(tmp_path, value, shown):
+    with pytest.raises(ConfigError) as e:
+        load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": {**VALID, "plan_review": value}})
+    assert str(e.value).startswith(f"skill_flow.plan_review must be true or false (got {shown})")
+    assert e.value.field == "skill_flow.plan_review"
+
+@pytest.mark.parametrize("name", ["bug_skill", "task_skill"])
+def test_the_readers_skill_is_no_ticket_skill(tmp_path, name):                  # guard
+    environment(tmp_path)
+    with pytest.raises(ConfigError) as e:
+        load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": {**CLEAVE, name: "cleave:review-plan"}})
+    assert str(e.value).startswith(f"skill_flow.{name}: Cleave has no skill 'cleave:review-plan'")
+    assert e.value.field == f"skill_flow.{name}"

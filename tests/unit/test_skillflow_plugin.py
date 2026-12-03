@@ -2,7 +2,7 @@
 from __future__ import annotations
 import hashlib, json
 import pytest
-from config.schemas import CLEAVE_SKILLS, is_cleave_skill
+from config.schemas import CLEAVE_SKILLS, REVIEW_SKILL, is_cleave_skill
 from orchestrator.skillflow.plugin import PLUGIN_SOURCE, assemble
 
 SHA = {"fix-this": "d4fe8f51615a43503b3c87244947c8da227e944ace2bcd4f69f7bae922fa3d77",
@@ -11,9 +11,17 @@ SHA = {"fix-this": "d4fe8f51615a43503b3c87244947c8da227e944ace2bcd4f69f7bae922fa
 def test_the_plugin_is_named_cleave():
     assert json.loads((PLUGIN_SOURCE / ".claude-plugin" / "plugin.json").read_text())["name"] == "cleave"
 
-def test_cleaves_skills_are_the_plugins_skills():
+def test_cleaves_skills_are_the_plugins_skills():          # the plugin holds the reader's skill too
     found = sorted(f"cleave:{d.name}" for d in (PLUGIN_SOURCE / "skills").iterdir() if (d / "SKILL.md").is_file())
-    assert found == sorted(CLEAVE_SKILLS)
+    assert found == sorted([*CLEAVE_SKILLS, REVIEW_SKILL])
+
+def test_the_readers_skill_is_no_ticket_skill():
+    assert REVIEW_SKILL == "cleave:review-plan" and REVIEW_SKILL not in CLEAVE_SKILLS
+
+def test_the_readers_skill_names_its_answer_format():
+    text = (PLUGIN_SOURCE / "skills" / "review-plan" / "SKILL.md").read_text()
+    assert text.startswith("---\nname: review-plan\n")
+    assert "Status: PASS" in text and "Status: FINDINGS" in text and "### 1. " in text
 
 @pytest.mark.parametrize("skill", sorted(SHA))
 def test_a_skills_text_is_the_one_that_was_moved(skill):
@@ -73,3 +81,10 @@ def test_the_real_plugin_assembles(tmp_path):
     env = tmp_path / "e.md"; env.write_text("x\n")
     assemble(env, tmp_path / "plugin")
     assert (tmp_path / "plugin" / "skills" / "fix-this" / "SKILL.md").read_bytes() == (PLUGIN_SOURCE / "skills" / "fix-this" / "SKILL.md").read_bytes()
+
+def test_a_runs_copy_of_the_plugin_has_no_readers_skill(tmp_path):
+    env = tmp_path / "app.environment.md"; env.write_text("base branch: main\n")
+    assemble(env, tmp_path / "run" / "plugin")                 # the real plugin
+    skills = sorted(d.name for d in (tmp_path / "run" / "plugin" / "skills").iterdir())
+    assert skills == ["fix-this", "implement-this"]
+    assert (PLUGIN_SOURCE / "skills" / "review-plan" / "SKILL.md").is_file()     # the source keeps it

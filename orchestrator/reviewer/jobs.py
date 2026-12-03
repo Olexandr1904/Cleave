@@ -1,15 +1,15 @@
 """From a board update: the review, re-check and address jobs to queue or retire, the findings jobs to retire (only
-the operator queues one), and the lines to send."""
+the operator queues one), and the turns and lines to send."""
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from config.schemas import ReviewerConfig
 from orchestrator.pr_creation import COMPARED_MARKS
-from orchestrator.reviewer.board import ADDRESS_ACTIONS, FIX_KINDS, BoardUpdate, job_kind
-from orchestrator.reviewer.lines import large_line, turn_line
+from orchestrator.reviewer.board import ADDRESS_ACTIONS, FIX_KINDS, BoardUpdate, _changes, job_kind
+from orchestrator.reviewer.lines import large_line, turn_line, turn_state
 from orchestrator.reviewer.models import BoardRow, Job
 
 _GONE_STATES = {"queued": "cancelled", "deferred": "cancelled", "done": "stale"}
@@ -30,12 +30,24 @@ class Notice:
     text: str
 
 
+@dataclass(frozen=True)
+class Turn:
+    """A PR whose line turns changed: the state of those that stand, their lines, and whether one
+    is new (else the change is quiet: one went, others stand)."""
+    number: int
+    state: str
+    line: str
+    new: bool
+
+
 @dataclass
 class Plan:
     queue: list[tuple[int, str, str, str]]  # (number, kind, head_sha, key)
     states: list[tuple[str, str, str]]  # (job_id, state, reason)
     lines: list[str]
     notices: list[Notice]
+    turns: list[Turn] = field(default_factory=list)
+    cleared: list[int] = field(default_factory=list)  # the PRs whose last line turn went
 
 
 def _blocked(same: list[Job]) -> bool:
@@ -83,7 +95,7 @@ def plan_jobs(
     pushed_from: Callable[[Job], str] = lambda job: "",
 ) -> Plan:
     """Rules in order: review (new head, turn back), re-check (turn back, new threads), address (turn back, new
-    threads or head), findings (new head: never queued here), gone turns, turn lines.
+    threads or head), findings (new head: never queued here), gone turns, line turns (_line_turns).
 
     A job matched by more than one rule gets one state change: the first rule in that order wins. A job in
     `posting` (the ids of the jobs with a Post `posting`) is left to its post by the gone-turn rule: the post
@@ -187,14 +199,29 @@ def plan_jobs(
             states.setdefault(j.id, (state, reason))
     plan.states = [(job_id, state, reason) for job_id, (state, reason) in states.items()]
     if not first_poll:
-        for change in update.new_turns:
-            row = update.rows.get(change.number)
-            if row is None:
-                continue
-            # An address turn the rule above does not take (a ticket workspace holds the row, it is held, or the
-            # PR is not mine) keeps its line, as in a repo without address_doc.
-            address = (bool(cfg.process.address_doc) and not row.pipeline and "author" in row.roles
-                       and change.number not in held)
-            if job_kind(change.action, address) is None:
-                plan.lines.append(turn_line(scope, row, change))
+        _line_turns(plan, scope, update, cfg, held)
     return plan
+
+
+def _line_turns(plan: Plan, scope: str, update: BoardUpdate, cfg: ReviewerConfig,
+                held: frozenset[int]) -> None:
+    """A PR's line turns are my turns on it, one per action, that get no job. A PR on the board
+    with a new one, or with a gone turn while some stand, gets a Turn of all that stand; one
+    whose last went is cleared."""
+    new: dict[int, set[str]] = {}
+    for change in update.new_turns:
+        new.setdefault(change.number, set()).add(change.action)
+    gone = {change.number for change in update.gone_turns}
+    for number, row in update.rows.items():
+        # An address turn the address rule does not take (a ticket workspace holds the row, it is
+        # held, or the PR is not mine) keeps its line, as in a repo without address_doc.
+        address = (bool(cfg.process.address_doc) and not row.pipeline and "author" in row.roles
+                   and number not in held)
+        standing = [c for c in _changes(number, row.my_turns, set())
+                    if job_kind(c.action, address) is None]
+        is_new = any(c.action in new.get(number, ()) for c in standing)
+        if is_new or (standing and number in gone):
+            plan.turns.append(Turn(number, " · ".join(map(turn_state, standing)),
+                                   "\n".join(turn_line(scope, row, c) for c in standing), is_new))
+        elif number in gone:
+            plan.cleared.append(number)

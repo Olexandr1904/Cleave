@@ -4,7 +4,7 @@ import dataclasses
 from datetime import datetime, timezone
 from config.schemas import ProcessPartConfig, ReviewerConfig
 from orchestrator.reviewer.board import BoardUpdate, TurnChange
-from orchestrator.reviewer.jobs import Notice, held_prs, plan_jobs
+from orchestrator.reviewer.jobs import Notice, Turn, held_prs, plan_jobs
 from orchestrator.reviewer.lines import doc_missing_line, poll_failed_line, readiness_failed_line
 from orchestrator.reviewer.models import BoardRow, Job
 
@@ -64,20 +64,61 @@ def test_gone_turn_on_a_pr_still_on_the_board():
              gone=[TurnChange(1, "review", ())])
     assert sorted(p.states) == [("d", "stale", "turn gone"), ("q", "cancelled", "turn gone")]
 
+URL1 = "https://github.com/acme-org/acme-app/pull/1"
+MERGE1 = Turn(1, "your turn — merge", f"[acme/app] #1: your turn — merge · {URL1}", True)
+
 def test_turn_lines_and_first_poll_baseline():
     r = row(actions=(("merge", ()), ("answer_threads", ("T1", "T2", "T3"))))
     new = [TurnChange(1, "merge", ()), TurnChange(1, "answer_threads", ("T1", "T2", "T3"))]
-    assert plan([r], new=new).lines == [
-        "[acme/app] #1: your turn — merge · https://github.com/acme-org/acme-app/pull/1",
-        "[acme/app] #1: replies in 3 thread(s) — handle them locally · https://github.com/acme-org/acme-app/pull/1"]
-    assert plan([r], new=new, first=True).lines == []
-    assert plan([row(actions=(("merge", ()),), pipeline=True)], new=new[:1]).lines == [
-        "[acme/app] #1: your turn — merge · https://github.com/acme-org/acme-app/pull/1"]
+    assert plan([r], new=new).turns == [Turn(
+        1, "your turn — merge · replies in 3 thread(s) — handle them locally",
+        f"[acme/app] #1: your turn — merge · {URL1}\n"
+        f"[acme/app] #1: replies in 3 thread(s) — handle them locally · {URL1}",
+        True)]
+    assert plan([r], new=new, first=True).turns == []
+    assert plan([row(actions=(("merge", ()),), pipeline=True)], new=new[:1]).turns == [MERGE1]
 
 def test_first_poll_baseline():
     p = plan([row(), row(2, actions=(("merge", ()),))], new=[TurnChange(1, "review", ()), TurnChange(2, "merge", ())],
              first=True)
-    assert p.queue == [(1, "review", A, A)] and p.lines == []
+    assert p.queue == [(1, "review", A, A)] and p.turns == []
+
+def mine(*actions):
+    """My PR #2 with turns of `actions`, its URL u2."""
+    return dataclasses.replace(row(2, actions=tuple((a, ()) for a in actions)), url="u2")
+
+def test_a_new_line_turn_is_the_prs_turn():
+    p = plan([mine("merge")], new=[TurnChange(2, "merge", ())])
+    assert p.turns == [Turn(2, "your turn — merge", "[acme/app] #2: your turn — merge · u2", True)]
+    assert p.lines == [] and p.cleared == []
+
+def test_two_new_line_turns_are_one_turn():
+    p = plan([mine("merge", "resolve_conflicts")],
+             new=[TurnChange(2, "merge", ()), TurnChange(2, "resolve_conflicts", ())])
+    assert p.turns == [Turn(2, "your turn — merge · your turn — resolve_conflicts",
+                            "[acme/app] #2: your turn — merge · u2\n"
+                            "[acme/app] #2: your turn — resolve_conflicts · u2", True)]
+
+def test_a_gone_turn_while_another_stands_is_quiet():
+    p = plan([mine("resolve_conflicts")], gone=[TurnChange(2, "merge", ())])
+    assert p.turns == [Turn(2, "your turn — resolve_conflicts",
+                            "[acme/app] #2: your turn — resolve_conflicts · u2", False)]
+    assert p.cleared == []
+
+def test_the_last_line_turn_gone_clears_the_pr():
+    p = plan([mine()], gone=[TurnChange(2, "merge", ())])
+    assert p.turns == [] and p.cleared == [2]
+
+def test_a_replies_turn_without_address_doc_says_how_many_threads():
+    r = dataclasses.replace(row(2, actions=(("answer_threads", ("T1", "T2", "T3")),)), url="u2")
+    p = plan([r], new=[TurnChange(2, "answer_threads", ("T1", "T2", "T3"))])
+    assert [t.state for t in p.turns] == ["replies in 3 thread(s) — handle them locally"]
+
+def test_the_first_poll_gives_no_turn_and_clears_nothing():
+    p = plan([mine("resolve_conflicts")], new=[TurnChange(2, "resolve_conflicts", ())],
+             gone=[TurnChange(2, "merge", ())], first=True)
+    assert p.turns == [] and p.cleared == []
+    assert plan([mine()], gone=[TurnChange(2, "merge", ())], first=True).cleared == []
 
 
 def test_one_state_change_per_job_first_rule_wins():
@@ -268,14 +309,14 @@ def author_row(actions=(("answer_threads", ("T2", "T1")),), **kw):
 def test_address_waits_while_a_ticket_workspace_holds_the_pr():
     held = author_row(pipeline=True)
     p = plan([held], cfg=ADDR, new=[TurnChange(1, "answer_threads", ("T1", "T2"))])
-    assert p.queue == [] and len(p.lines) == 1                       # no job; the turn line is sent
+    assert p.queue == [] and len(p.turns) == 1                       # no job; the turn line is sent
     done = job("address", key=f"{A}:T1,T2", state="done")
     assert plan([held], {1: [done]}, cfg=ADDR).states == []          # a job that ran before stays as it is
     assert plan([author_row()], cfg=ADDR).queue == [(1, "address", A, f"{A}:T1,T2")]   # the flag dropped
 
 def test_address_skips_a_held_pr_and_sends_its_turn_line():      # one side of a comparison with the skill flow
     p = plan([author_row()], cfg=ADDR, held=frozenset({1}), new=[TurnChange(1, "answer_threads", ("T1", "T2"))])
-    assert p.queue == [] and len(p.lines) == 1
+    assert p.queue == [] and len(p.turns) == 1
 
 def test_address_queued_for_the_author_after_the_quiet_window():
     assert plan([author_row()], cfg=ADDR).queue == [(1, "address", A, f"{A}:T1,T2")]
@@ -343,12 +384,12 @@ def test_gone_address_turn_cancels_and_stales():
 def test_address_actions_send_no_turn_line_where_address_is_on():
     r = author_row(actions=(("merge", ()), ("answer_threads", ("T1",))))
     new = [TurnChange(1, "merge", ()), TurnChange(1, "answer_threads", ("T1",))]
-    assert plan([r], new=new, cfg=ADDR).lines == [
-        "[acme/app] #1: your turn — merge · https://github.com/acme-org/acme-app/pull/1"]
-    assert len(plan([r], new=new).lines) == 2
-    assert len(plan([dataclasses.replace(r, pipeline=True)], new=new, cfg=ADDR).lines) == 2
+    assert plan([r], new=new, cfg=ADDR).turns == [MERGE1]
+    def lines(p): return [line for t in p.turns for line in t.line.split("\n")]
+    assert len(lines(plan([r], new=new))) == 2
+    assert len(lines(plan([dataclasses.replace(r, pipeline=True)], new=new, cfg=ADDR))) == 2
     not_mine = dataclasses.replace(r, roles=["reviewer"])     # no address job for it: the line is its notice
-    assert len(plan([not_mine], new=new, cfg=ADDR).lines) == 2
+    assert len(lines(plan([not_mine], new=new, cfg=ADDR))) == 2
 
 
 # --- Findings jobs ---

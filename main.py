@@ -1034,6 +1034,7 @@ def main(argv: list[str] | None = None) -> int:
             event_bus=event_bus, language_of=_language_of,
             # Read on each poll: the comparison store is attached to the orchestrator further down.
             compared_tickets=orchestrator.compared_tickets,
+            chat=reviewer_chat,
         )
         jobs = global_config.reviewer.jobs
         review_jobs = JobRunner(

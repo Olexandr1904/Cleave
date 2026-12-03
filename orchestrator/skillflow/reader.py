@@ -68,7 +68,8 @@ async def run_reader(
     passes). `plugin_source`: Cleave's own plugin, the only one that holds the review-plan skill. `number`: which of
     the run's reader sessions this is; it names the stream file. --strict-mcp-config without --mcp-config: no MCP
     server configured on the host loads."""
-    for directory in (checkout_dir, checkout_dir.resolve(), *add_dirs):
+    # Each directory as given and as resolved: the settings' denyWrite is built from the resolved paths.
+    for directory in (checkout_dir, checkout_dir.resolve(), *add_dirs, *(d.resolve() for d in add_dirs)):
         if any(c in str(directory) for c in _GLOB_CHARS):
             return TurnOutcome("failed", error=(
                 f"working directory {directory} holds *, ? or [: the session's permission rules would read it "

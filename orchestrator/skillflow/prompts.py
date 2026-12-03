@@ -1,5 +1,6 @@
-"""What Cleave says to the skill session: the first prompt with its host notes, the resumes, the commit and the
-gate fix. A prompt names the skill, its arguments and the host's facts; how to do the work is the skill's own."""
+"""What Cleave says to the skill session: the first prompt with its host notes, the resumes, the answer to a plan
+review's findings, the commit and the gate fix. A prompt names the skill, its arguments and the host's facts; how to
+do the work is the skill's own."""
 from __future__ import annotations
 
 import re
@@ -10,6 +11,7 @@ from config.schemas import REVIEW_SKILL, SkillFlowConfig, is_cleave_skill
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.gates import FAKE_TESTS
 from orchestrator.skillflow.models import SkillRun
+from orchestrator.skillflow.planreview import REVIEW_FILE
 
 DESCRIPTION_FILE = "PR_DESCRIPTION.md"
 # Seen live: a session took the bare "Continue where you stopped." as consent and went past its stop before code.
@@ -93,6 +95,30 @@ def reader_prompt(run: SkillRun, *, notes_rel: str, files: list[str], base_branc
         "\n".join(notes),
         "The author's message, which the operator is about to be asked to approve:",
         _fenced(stop),
+    ])
+
+
+def review_answer_prompt(review_text: str, notes_rel: str, files: tuple[str, ...]) -> str:
+    """The author's answer turn to the reader's findings, `review_text`. `files`: the names of the skill's plan
+    files."""
+    named = ", ".join(f"`{name}`" for name in files)
+    return "\n\n".join([
+        "Before the operator sees your plan, an independent reader checked it against the ticket and the code.\n"
+        "This message is Cleave's, not the operator's: it answers nothing and approves nothing. Write no code and make "
+        "no branch and no worktree.",
+        f"The reader's findings (also in `{notes_rel}/{REVIEW_FILE}`):",
+        _fenced(review_text),
+        "For each finding, try to refute it from the code first (`file:line`). A finding that stands: change the plan "
+        f"in the notes directory ({named} in `{notes_rel}/`) so that it no longer holds. A plan that lives in the repo "
+        "is not edited: record the change in the notes. A finding you refute: leave the plan as it is. Write nothing "
+        "outside the notes directory.",
+        "Then make your final message exactly this, and nothing else:\n"
+        "1. One line per finding, in the reader's numbering: `<n>: fixed — <what you changed in the plan>` or "
+        "`<n>: rejected — <the reason, with file:line>`.\n"
+        "2. A line that holds only `---`.\n"
+        "3. The skill's message of its stop before code again, in full, for the plan as it now is, ending with the "
+        "skill's line `Waiting for \"ok\"`. If a finding ends the work instead, put here what the skill says for that "
+        "end, its status line first.",
     ])
 
 

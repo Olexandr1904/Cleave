@@ -6,7 +6,8 @@ from config.schemas import SkillFlowConfig
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.prompts import (CONTINUE, CUT_PREFIX, DESCRIPTION_FILE, END_RULE, STOP_LINE, HostFacts,
-                                            commit_prompt, first_prompt, fix_prompt, reader_prompt, resume_prompt)
+                                            commit_prompt, first_prompt, fix_prompt, reader_prompt, resume_prompt,
+                                            review_answer_prompt)
 
 NOW = "2026-11-16T10:00:00+00:00"
 
@@ -196,3 +197,39 @@ def test_the_reader_is_given_the_runs_skill_without_its_prefix():
 
 def test_a_fence_in_the_authors_message_does_not_close_the_block():
     assert reader(stop="before\n```\nafter").endswith("approve:\n\n````\nbefore\n```\nafter\n````")
+
+ANSWER_PROMPT = (
+    "Before the operator sees your plan, an independent reader checked it against the ticket and the code.\n"
+    "This message is Cleave's, not the operator's: it answers nothing and approves nothing. Write no code and make "
+    "no branch and no worktree.\n"
+    "\n"
+    "The reader's findings (also in `ai_instructions/ACME-1/PLAN_REVIEW.md`):\n"
+    "\n"
+    "```\n"
+    "Status: FINDINGS\n"
+    "### 1. X\n"
+    "```\n"
+    "\n"
+    "For each finding, try to refute it from the code first (`file:line`). A finding that stands: change the plan in "
+    "the notes directory (`INVESTIGATION.md`, `PLAN.md` in `ai_instructions/ACME-1/`) so that it no longer holds. A "
+    "plan that lives in the repo is not edited: record the change in the notes. A finding you refute: leave the plan "
+    "as it is. Write nothing outside the notes directory.\n"
+    "\n"
+    "Then make your final message exactly this, and nothing else:\n"
+    "1. One line per finding, in the reader's numbering: `<n>: fixed — <what you changed in the plan>` or "
+    "`<n>: rejected — <the reason, with file:line>`.\n"
+    "2. A line that holds only `---`.\n"
+    "3. The skill's message of its stop before code again, in full, for the plan as it now is, ending with the "
+    "skill's line `Waiting for \"ok\"`. If a finding ends the work instead, put here what the skill says for that "
+    "end, its status line first.")
+
+def answer_prompt(files=("INVESTIGATION.md", "PLAN.md")):
+    return review_answer_prompt("Status: FINDINGS\n### 1. X", "ai_instructions/ACME-1", files)
+
+def test_the_answer_prompt_passes_the_findings_and_approves_nothing():
+    prompt = answer_prompt()
+    assert prompt == ANSWER_PROMPT
+    assert "approves nothing" in prompt and not prompt.lower().startswith("ok")
+
+def test_the_answer_prompt_names_the_skills_plan_files():
+    assert "(`PLAN_CHECK.md`, `PLAN.md` in `ai_instructions/ACME-1/`)" in answer_prompt(("PLAN_CHECK.md", "PLAN.md"))

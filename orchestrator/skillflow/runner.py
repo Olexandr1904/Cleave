@@ -23,6 +23,7 @@ from orchestrator.reviewer.service import _where, utcnow
 from orchestrator.skillflow.chat import SendError, SkillChat
 from orchestrator.skillflow.checkout import CheckoutError, SkillCheckout
 from orchestrator.skillflow.messages import (
+    WROTE_CODE,
     cleave_stop_message,
     deferred_line,
     failed_line,
@@ -35,6 +36,7 @@ from orchestrator.skillflow.messages import (
     stop_message,
     waiting_message,
     worktree_left_line,
+    wrote_code_message,
 )
 from orchestrator.skillflow.models import ENDED_STATES, SkillRun
 from orchestrator.skillflow.planreview import is_plan_stop, plan_hash
@@ -431,12 +433,17 @@ class SkillRunner(PublishSteps, ReviewSteps):
         """What the turn's end means: a question parks the run as waiting, the skill's stop as stopped; a result
         without a change ends it as no_change, one with a change goes on to the commit. On a reviewable run the
         stop before code of a plan not yet reviewed is held for its review instead. `review`: None for an ordinary
-        turn."""
+        turn; for the message of the author's answer to a plan review, the review's block, which the operator's
+        message carries. The review then ends with the park, and a change stops the run instead of going on to the
+        commit: the session wrote code before the plan was approved."""
         end = read_turn_end(text, run.ticket_id)
         notes = repo.checkout.path / self._notes_rel(repo, run)
         if end.kind == "waiting":
             block = ""
-            if review is None and self._reviewable(repo, run):
+            if review is not None:
+                block = review
+                self._review_relayed(run, notes, "work")
+            elif self._reviewable(repo, run):
                 if not is_plan_stop(text):
                     # Until the first stop before code has gone out: a stop the review missed is told as such.
                     block = "" if run.review.get("stop_sent") else review_none()
@@ -454,7 +461,9 @@ class SkillRunner(PublishSteps, ReviewSteps):
             return
         run.outcome, run.status_line, run.needs_user = end.status.outcome, end.status.line, end.status.needs_user
         if end.kind == "stop":
-            await self._park(run, "stopped", "", lambda r: stop_message(r, text, notes), buttons=True)
+            if review is not None:
+                self._review_relayed(run, notes, "work")
+            await self._park(run, "stopped", "", lambda r: stop_message(r, text, notes, review or ""), buttons=True)
             return
         try:
             worktree = self._worktree(repo, run)
@@ -464,8 +473,18 @@ class SkillRunner(PublishSteps, ReviewSteps):
         if not changed:
             # A worktree_dir that is not where the skill makes its worktree reads as no change: the message says so.
             missing = None if worktree.is_dir() else worktree
+            if review is not None:
+                self._review_relayed(run, notes, "work")
             # No buttons: only a reply moves a run that found nothing to change.
-            await self._park(run, "no_change", "", lambda r: no_change_message(r, text, notes, missing))
+            await self._park(run, "no_change", "", lambda r: no_change_message(r, text, notes, missing,
+                                                                                review=review or ""))
+            return
+        if review is not None:
+            # Nothing is published and no note says it will be: Approve publishes the change from the commit step,
+            # a reply takes it back to the session.
+            self._review_relayed(run, notes, "commit")
+            await self._park(run, "stopped", WROTE_CODE, lambda r: wrote_code_message(r, text, notes, review),
+                             buttons=True)
             return
         if run.needs_user:
             await self._say(run, result_note(run, text, notes))

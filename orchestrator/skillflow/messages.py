@@ -14,13 +14,20 @@ from pathlib import Path
 from integrations.base.notifier import Button
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.models import SkillRun
+from orchestrator.skillflow.planreview import Answer
 from orchestrator.skillflow.status import split_status_line
-from orchestrator.tg_i18n import N_, model_text, tr
+from orchestrator.tg_i18n import N_, count, model_text, tr
 
 # Characters of the skill's text a message relays: a long report would otherwise take many Telegram parts, and the
 # session's own files are in the notes directory.
 RELAY_LIMIT = 9000
 _CUT = N_("… (cut: see the notes directory for the session's files)")
+# The review block is one line a finding: the reader's whole answer is in the report file the block names.
+TITLE_LIMIT = 200       # characters of a finding's title in a message
+ANSWER_LIMIT = 300      # characters of the author's answer line in a message
+WROTE_CODE = "the session wrote code before the plan was approved"     # a stop reason: plain English
+READER_FAILED = N_("the reader's session failed")
+READER_UNREADABLE = N_("the reader's answer could not be read")
 # The leading "stopped" as the status reader finds it, with the markup and the colon around it.
 _STOPPED = re.compile(r"^[\W_]*stopped(?![^\W_])[\s`*_~\])]*:?[\s`*_~]*", re.IGNORECASE)
 
@@ -43,23 +50,73 @@ def parked_buttons(run_id: str) -> list[Button]:
     return [Button(tr("Approve"), f"sk_ok:{run_id}"), Button(tr("Drop"), f"sk_drop:{run_id}")]
 
 
-def waiting_message(run: SkillRun, text: str, notes: Path) -> str:
+def review_findings(titles: list[str], answers: dict[int, Answer], report: Path) -> str:
+    """The reader's findings, each with the author's answer to it (`answers` by finding number); `report` holds the
+    reader's whole answer."""
+    lines = [tr("Plan review: {findings} (full text: {path})", findings=count(len(titles), "finding"), path=report)]
+    for n, title in enumerate(titles, 1):
+        title = model_text(_cut(title, TITLE_LIMIT))
+        answer = answers.get(n)
+        if answer is None:
+            lines.append(tr("{n}. {title} → no answer from the session", n=n, title=title))
+            continue
+        words = model_text(_cut(answer.text, ANSWER_LIMIT))
+        if answer.verdict == "fixed":
+            lines.append(tr("{n}. {title} → fixed: {answer}", n=n, title=title, answer=words) if words
+                         else tr("{n}. {title} → fixed", n=n, title=title))
+        else:
+            lines.append(tr("{n}. {title} → rejected: {answer}", n=n, title=title, answer=words) if words
+                         else tr("{n}. {title} → rejected", n=n, title=title))
+    return "\n".join(lines)
+
+
+def review_passed() -> str:
+    return tr("Plan review: no findings.")
+
+
+def review_not_made(reason: str) -> str:
+    """`reason`: READER_FAILED or READER_UNREADABLE."""
+    return tr("Plan review: not made — {reason}. This plan was not checked by a reader.", reason=tr(reason))
+
+
+def review_already() -> str:
+    return tr("Plan review: this plan was already reviewed.")
+
+
+def review_none() -> str:
+    return tr("Plan review: none — this message is not the skill's stop before code.")
+
+
+def waiting_message(run: SkillRun, text: str, notes: Path, review: str = "") -> str:
+    """`review`: a block from one of the review_* functions; empty, the message has none."""
     return _relaying(run, tr("{header} — waiting for your answer: reply or tap below", header=header(run)), text,
-                     notes, tr("Reply to answer, or tap Approve to say ok; Drop ends the run."))
+                     notes, tr("Reply to answer, or tap Approve to say ok; Drop ends the run."), review)
 
 
-def stop_message(run: SkillRun, text: str, notes: Path) -> str:
+def stop_message(run: SkillRun, text: str, notes: Path, review: str = "") -> str:
     """The skill's own stop: its outcome, "stopped: <condition>", gives the condition. Approve says ok to it, as to a
     question (prompts.resume_prompt)."""
     condition = _STOPPED.sub("", run.outcome, count=1).strip()
     return _relaying(run, _stopped(run, condition), text, notes,
-                     tr("Reply to answer, or tap Approve to say ok; Drop ends the run."))
+                     tr("Reply to answer, or tap Approve to say ok; Drop ends the run."), review)
+
+
+def wrote_code_message(run: SkillRun, text: str, notes: Path, review: str) -> str:
+    """The session wrote code at its stop before code (run.reason is WROTE_CODE): Approve publishes what it wrote."""
+    return _relaying(run, _stopped(run, run.reason), text, notes,
+                     tr("Approve publishes the change as it is; a reply goes to the session; Drop ends the run."),
+                     review)
 
 
 def cleave_stop_message(run: SkillRun, detail: str = "") -> str:
     """Cleave stopped the run; run.reason says why and `detail` (a gate's output, say) shows it."""
     first = _stopped(run, run.reason)
-    closing = tr("Approve tries this step again; a reply goes to the session; Drop ends the run.")
+    if run.phase == "review":
+        # Until the operator's message for the held stop, the author's session gets nothing but the reader's findings.
+        closing = tr("Approve or a reply continues the plan review (a reply is not passed to the session); Drop ends"
+                     " the run.")
+    else:
+        closing = tr("Approve tries this step again; a reply goes to the session; Drop ends the run.")
     return f"{first}\n\n{detail}\n\n{closing}" if detail else f"{first}\n{closing}"
 
 
@@ -79,16 +136,17 @@ def result_note(run: SkillRun, text: str, notes: Path) -> str:
                         " Next: the draft PR message, then the comparison message with the verdict buttons."))
 
 
-def no_change_message(run: SkillRun, text: str, notes: Path, missing_worktree: Path | None = None) -> str:
+def no_change_message(run: SkillRun, text: str, notes: Path, missing_worktree: Path | None = None,
+                      review: str = "") -> str:
     """`missing_worktree`: the worktree path Cleave looked in and found nothing at, which is why it saw no change."""
     first = tr("{header} — {outcome} (no change): nothing to publish, nothing to do now", header=header(run),
                outcome=run.outcome)
     if missing_worktree is not None:
         first = f"{first}\n{tr('No worktree at {path}.', path=missing_worktree)}"
     if run.standalone:
-        return _relaying(run, first, text, notes, tr("A reply resumes the session with what you add."))
+        return _relaying(run, first, text, notes, tr("A reply resumes the session with what you add."), review)
     return _relaying(run, first, text, notes, tr("A reply resumes the session; otherwise the comparison message"
-                                                 " comes once the staged side is at rest."))
+                                                 " comes once the staged side is at rest."), review)
 
 
 def pr_message(run: SkillRun, gates: list[GateResult], *, tracker: list[str] | None = None, cut: bool = False,
@@ -165,10 +223,15 @@ def _stopped(run: SkillRun, why: str) -> str:
     return tr("{header} — stopped, waiting for you: {why}", header=header(run), why=why)
 
 
-def _relaying(run: SkillRun, first: str, text: str, notes: Path, closing: str) -> str:
-    # An empty text (a turn that ended saying nothing) leaves out its block rather than a run of blank lines.
-    return "\n\n".join(block for block in (first, relay(text, run.ticket_id),
+def _relaying(run: SkillRun, first: str, text: str, notes: Path, closing: str, review: str = "") -> str:
+    # An empty text (a turn that ended saying nothing) or review leaves out its block rather than a run of blank lines.
+    return "\n\n".join(block for block in (first, review, relay(text, run.ticket_id),
                                            f"{tr('Notes: {path}', path=notes)}\n{closing}") if block)
+
+
+def _cut(text: str, limit: int) -> str:
+    # The "…" keeps a cut text from reading as whole.
+    return text if len(text) <= limit else text[:limit] + "…"
 
 
 def _utc(iso: str) -> datetime:

@@ -71,6 +71,27 @@ TEXTS: dict[str, str] = {
         "Cleave більше не пробуватиме: видаліть його вручну, коли його зміни стануть непотрібні.",
     "Notes: {path}": "Нотатки: {path}",
 
+    # The plan review: its block in a run's message, and the closing lines of the review step
+    "Plan review: {findings} (full text: {path})": "Рев'ю плану: {findings} (повний текст: {path})",
+    "{n}. {title} → fixed: {answer}": "{n}. {title} → виправлено: {answer}",
+    "{n}. {title} → fixed": "{n}. {title} → виправлено",
+    "{n}. {title} → rejected: {answer}": "{n}. {title} → відхилено: {answer}",
+    "{n}. {title} → rejected": "{n}. {title} → відхилено",
+    "{n}. {title} → no answer from the session": "{n}. {title} → сесія не відповіла",
+    "Plan review: no findings.": "Рев'ю плану: зауважень немає.",
+    "Plan review: not made — {reason}. This plan was not checked by a reader.":
+        "Рев'ю плану: не відбулося — {reason}. Цей план не перевіряв читач.",
+    "Plan review: this plan was already reviewed.": "Рев'ю плану: цей план уже перевірено.",
+    "Plan review: none — this message is not the skill's stop before code.":
+        "Рев'ю плану: не було — це повідомлення не є стопом skill перед кодом.",
+    "the reader's session failed": "сесія читача завершилася помилкою",
+    "the reader's answer could not be read": "відповідь читача не вдалося прочитати",
+    "Approve publishes the change as it is; a reply goes to the session; Drop ends the run.":
+        "«Схвалити» публікує зміну як є; відповідь іде в сесію; «Скасувати» завершує запуск.",
+    "Approve or a reply continues the plan review (a reply is not passed to the session); Drop ends the run.":
+        "«Схвалити» або відповідь продовжує рев'ю плану (відповідь у сесію не передається); «Скасувати» завершує"
+        " запуск.",
+
     # Answers to a reply or a tap on a run's message
     "This skill run is not known; nothing was done.": "Цей запуск skill невідомий; нічого не зроблено.",
     "This skill run cannot be read; nothing was done.":

@@ -83,7 +83,7 @@ TEXTS: dict[str, str] = {
         "Рев'ю плану: не відбулося — {reason}. Цей план не перевіряв читач.",
     "Plan review: this plan was already reviewed.": "Рев'ю плану: цей план уже перевірено.",
     "Plan review: none — this message is not the skill's stop before code.":
-        "Рев'ю плану: не було — це повідомлення не є стопом skill перед кодом.",
+        "Рев'ю плану: не було — це не зупинка skill перед кодом.",
     "the reader's session failed": "сесія читача завершилася помилкою",
     "the reader's answer could not be read": "відповідь читача не вдалося прочитати",
     "Approve publishes the change as it is; a reply goes to the session; Drop ends the run.":
@@ -112,6 +112,12 @@ TEXTS: dict[str, str] = {
         "Скасовано. Пуш {branch} було розпочато, і він міг дійти до GitHub; Cleave більше нічого не пушить.",
     "Dropped. Nothing was pushed.": "Скасовано. Нічого не запушено.",
     "Got it — the session continues with your reply.": "Прийнято — сесія продовжується з вашою відповіддю.",
+    "The plan review continues; the stop before code comes next.":
+        "Рев'ю плану триває; далі прийде повідомлення про зупинку перед кодом.",
+    "The plan review continues; your reply was not passed to the session. Reply to the stop before code when it"
+    " comes.":
+        "Рев'ю плану триває; вашу відповідь у сесію не передано. Дайте відповідь на повідомлення про зупинку перед"
+        " кодом, коли воно прийде.",
     "Approved — the session goes on.": "Схвалено — сесія продовжується.",
     "Continuing from the {phase} step.": "Продовжую з кроку {phase}.",
     "The run is finished ({state}); nothing was done.": "Запуск завершено ({state}); нічого не зроблено.",

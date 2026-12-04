@@ -1,12 +1,23 @@
 # tests/unit/test_skillflow_plugin.py
 from __future__ import annotations
-import hashlib, json
+import json
+import re
 import pytest
 from config.schemas import CLEAVE_SKILLS, REVIEW_SKILL, is_cleave_skill
+from orchestrator.skillflow.planreview import PLAN_FILES
 from orchestrator.skillflow.plugin import PLUGIN_SOURCE, assemble
 
-SHA = {"fix-this": "d4fe8f51615a43503b3c87244947c8da227e944ace2bcd4f69f7bae922fa3d77",
-       "implement-this": "7d4e9e6c3b8b024dafd1f05de07bbae35356e87970746d9e586e3be284eb370b"}
+SKILLS = PLUGIN_SOURCE / "skills"
+TEMPLATE = SKILLS / "fix-this" / "environment.example.md"
+PLAN_FILES_OF = {"fix-this": ("INVESTIGATION.md", "PLAN.md"), "implement-this": ("PLAN_CHECK.md", "PLAN.md")}
+STATUS_LINE = {
+    "fix-this": "<KEY> | fixed / no app fix / stopped: <condition> | tested: full/partial/none | "
+                "review: <levels of all passes>, <N> findings | needs user: yes/no",
+    "implement-this": "<KEY> | done / stopped: <condition> | gates: N/M | tested: full/partial/none | "
+                      "review: <levels of all passes>, <N> findings | needs user: yes/no",
+}
+_REPO_WORDS = re.compile(r"\b(develop|goldens?|instrumented|gradle|android|emulator|devices?)\b|copilot-instructions|@Ignore",
+                         re.IGNORECASE)
 
 def test_the_plugin_is_named_cleave():
     assert json.loads((PLUGIN_SOURCE / ".claude-plugin" / "plugin.json").read_text())["name"] == "cleave"
@@ -23,9 +34,32 @@ def test_the_readers_skill_names_its_answer_format():
     assert text.startswith("---\nname: review-plan\n")
     assert "Status: PASS" in text and "Status: FINDINGS" in text and "### 1. " in text
 
-@pytest.mark.parametrize("skill", sorted(SHA))
-def test_a_skills_text_is_the_one_that_was_moved(skill):
-    assert hashlib.sha256((PLUGIN_SOURCE / "skills" / skill / "SKILL.md").read_bytes()).hexdigest() == SHA[skill]
+@pytest.mark.parametrize("skill", ["fix-this", "implement-this", "review-plan"])
+def test_a_skill_holds_no_fact_of_a_repo(skill):
+    assert [m.group(0) for m in _REPO_WORDS.finditer((SKILLS / skill / "SKILL.md").read_text())] == []
+
+@pytest.mark.parametrize("skill", sorted(STATUS_LINE))
+def test_a_ticket_skill_keeps_what_cleave_reads(skill):
+    text = (SKILLS / skill / "SKILL.md").read_text()
+    assert STATUS_LINE[skill] in text
+    for kept in ('Waiting for "ok"', "stopped: no-environment", "ai_instructions/<KEY>/REPORT.md",
+                 *(f"ai_instructions/<KEY>/{name}" for name in PLAN_FILES_OF[skill])):
+        assert kept in text, kept
+
+def test_the_guards_plan_files_are_the_ones_the_plan_review_reads():
+    assert {f"cleave:{skill}": names for skill, names in PLAN_FILES_OF.items()} == PLAN_FILES
+
+def test_every_section_a_skill_names_is_a_heading_of_the_template():
+    headings = {line.rstrip() for line in TEMPLATE.read_text().splitlines() if line.startswith("## ")}
+    named = {m for skill in STATUS_LINE
+             for m in re.findall(r"\(`environment\.md` → ([^)]+)\)", (SKILLS / skill / "SKILL.md").read_text())}
+    assert named == {"What this repo owns", "Shared base layer"}
+    assert {f"## {name}" for name in named} <= headings
+
+def test_the_template_is_marked_where_it_is_to_be_filled():
+    text = TEMPLATE.read_text()
+    assert text.count("<<FILL:") >= 10 and text.count("<<FILL:") == text.count(">>")
+    assert not re.search(r"gradle|android|detekt|installGitHook", text, re.IGNORECASE)
 
 def test_the_plugin_carries_an_example_and_no_environment_file():
     assert (PLUGIN_SOURCE / "skills" / "fix-this" / "environment.example.md").is_file()

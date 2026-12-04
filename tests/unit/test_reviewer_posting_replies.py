@@ -542,9 +542,9 @@ async def test_landed_entry_reported(tmp_path):
     rig = Rig(tmp_path, dry=(steps(REPLY_1, RESOLVE_1),),
               confirm=(json.dumps([{"n": 1, "replied": REPLIED}, {"n": 1, "resolved": True}]),),
               snapshots=(snapshot([THREAD_1, THREAD_2], ANSWERED), snapshot([THREAD_2], ANSWERED)))
+    # No brief: "replies 1 3 posted" would say #3 was posted now.
     assert await rig.post() == PostOutcome(
-        "posted", f"Posted replies on #1712:\n1: replied {REPLIED}{RESOLVED}\n3: already posted",
-        replies_posted_brief({1: REPLIED}, [1, 3]))
+        "posted", f"Posted replies on #1712:\n1: replied {REPLIED}{RESOLVED}\n3: already posted")
     [post] = rig.posts()
     assert [(item["n"], item["where"]) for item in post.landed] == [(1, "reply"), (1, "resolve")]
 
@@ -710,8 +710,7 @@ async def test_an_earlier_identical_reply_does_not_agree_it_is_posted(tmp_path):
     rig = Rig(tmp_path / "new", plan=PLAN_2, prepared=PREPARED_2, dry=(dry,), confirm=(confirm,),
               snapshots=(NEW_FIXED, snapshot(NEW_FIXED["threads"], ANSWERED)))
     assert await rig.post() == PostOutcome(
-        "posted", f"Posted replies on #1712:\n1: already posted\n3: answered {COMMENTED}",
-        replies_posted_brief({3: COMMENTED}, [1, 3]))
+        "posted", f"Posted replies on #1712:\n1: already posted\n3: answered {COMMENTED}")
 
 
 @pytest.mark.parametrize("where, snapshots, out", [

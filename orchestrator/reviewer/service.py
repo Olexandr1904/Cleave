@@ -61,12 +61,13 @@ def _interval(cfg: ReviewerConfig) -> int:
 
 
 async def _chat_call(call: Awaitable[Any]) -> None:
-    """A call on the reviewer's chat: one that raises is logged like a failed line and stops
+    """A call on the reviewer's chat: one that raises is logged with the call's name and stops
     nothing."""
     try:
         await call
     except Exception as e:
-        logger.warning("Reviewer line not sent: %s", type(e).__name__)
+        logger.warning("Reviewer chat %s failed: %s", getattr(call, "__name__", "call"),
+                       type(e).__name__)
 
 
 async def _acquire(lock: asyncio.Lock) -> bool:
@@ -480,7 +481,22 @@ class ReviewerService:
             shown = {turns.number for turns in plan.turns}
             cleared += [number for number in update.rows
                         if number not in previous and number not in shown]
+        if self._chat is not None and self._chat.live is not None:
+            # Off the board is not always for good (a review request removed and made again, a
+            # listing that skipped a PR): only a PR closed on the forge has its messages closed.
+            gone, closed = closed, []
+            for number in gone:
+                (closed if await self._closed_on_forge(ctx, number) else cleared).append(number)
         return _Outcome(next_at, events, notices + plan.notices, plan.turns, cleared, closed)
+
+    async def _closed_on_forge(self, ctx: RepoContext, number: int) -> bool:
+        """Whether a PR that left the board is closed on the forge; False when it is still open or
+        its state cannot be read: its job may come back, and its message must keep its buttons."""
+        try:
+            return (await ctx.forge.pr_full(number)).state != "open"
+        except Exception as e:
+            logger.warning("State of %s #%d not read: %s", ctx.scope, number, type(e).__name__)
+            return False
 
     async def _no_checks(self, ctx: RepoContext, row: BoardRow) -> bool:
         """Whether Re-run CI applies to my merge row (merge_block.no_checks); never on a head Cleave pushed (its

@@ -1,5 +1,6 @@
 # tests/unit/test_tg_live_render.py
 from __future__ import annotations
+import dataclasses
 from integrations.base.notifier import Button
 from orchestrator.reviewer.db import connect
 from orchestrator.tg_live import (
@@ -68,6 +69,9 @@ def test_store_round_trip(tmp_path):
     assert store.get("7", "acme/app#12") == r
     store.settle()
     assert store.get("7", "acme/app#12").log[0].pending is False
+    store.prune("2026-12-04T00:00:00+00:00")
+    assert store.get("7", "acme/app#12") is not None                  # its buttons still act
+    store.save(dataclasses.replace(r, buttons=[]))
     store.prune("2026-12-04T00:00:00+00:00")
     assert store.get("7", "acme/app#12") is None
 

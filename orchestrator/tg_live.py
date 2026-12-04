@@ -143,9 +143,13 @@ class LiveStore:
                     self._write(row)
 
     def prune(self, before: str) -> None:
-        """Remove the rows untouched since `before`."""
+        """Remove the rows untouched since `before`, but none with buttons: they still act, and
+        the row is what keeps them right."""
         with self._lock:
-            self._conn.execute("DELETE FROM live_messages WHERE touched_at < ?", (before,))
+            self._conn.execute(
+                "DELETE FROM live_messages WHERE touched_at < ? "
+                "AND json_array_length(data, '$.buttons') = 0", (before,)
+            )
 
     def _write(self, row: LiveRow) -> None:
         # The caller holds the lock.
@@ -532,7 +536,7 @@ class LiveMessages:
 
     def settle(self) -> None:
         """At start: no press still runs (its ⏳ goes with the message's next edit), and the rows
-        untouched for KEEP are removed. Never raises."""
+        untouched for KEEP and without buttons are removed. Never raises."""
         try:
             self._store.settle()
             self._store.prune((self._now() - KEEP).isoformat())
@@ -585,14 +589,15 @@ class LiveMessages:
 
     async def _show(self, row: LiveRow) -> bool:
         """Edit the last part to show the row; whether it worked. A message Telegram no longer
-        finds (the operator deleted it) loses its row."""
+        finds (the operator deleted it) loses its row; any other error, "chat not found" too,
+        keeps it."""
         text, links = render(row)
         try:
             await self._notifier.edit_message(row.chat_id, row.message_ids[-1], text,
                                               buttons=row.buttons, links=links)
             return True
         except Exception as e:
-            if "not found" in str(e).lower():
+            if "message to edit not found" in str(e).lower():
                 self._store.delete(row.chat_id, row.subject)
             logger.warning("Live message %s not edited: %s", row.subject, type(e).__name__)
             return False

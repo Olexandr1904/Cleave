@@ -231,6 +231,16 @@ async def test_set_buttons_of_a_job_never_adopted_goes_to_the_message(tmp_path):
     assert tg.buttons_set == [(555, None)]
 
 
+async def test_set_buttons_of_a_message_whose_row_is_gone_goes_to_the_message(tmp_path):
+    """The row pruned or unreadable, the message is still there: its Push must not stay on it."""
+    chat, live, tg, store = live_chat(tmp_path)
+    job = done_job(store, "address")
+    await chat.card(job, [1001], ["threads"], [Button("Push", f"rv_push:{job.id}")], "")
+    live._store.delete(LIVE_CHAT, "acme/app#12/address")
+    await chat.set_buttons(job, 1001, [Button("Diff", f"rv_diff:{job.id}")])
+    assert tg.buttons_set == [(1001, [Button("Diff", f"rv_diff:{job.id}")])]
+
+
 async def test_set_buttons_of_a_retired_message_does_nothing(tmp_path):
     chat, _, tg, store = live_chat(tmp_path)
     j1, j2 = done_job(store, "address"), done_job(store, "address")
@@ -305,6 +315,19 @@ async def test_a_turn_goes_to_the_newest_job_message_and_leaves_the_other_withou
         (1001, "review"),
         (1002, "threads\n\n→ your turn — merge · your turn — resolve_conflicts")]
     assert tg.sent == []
+
+
+async def test_a_turn_never_moves_a_superseded_jobs_message(tmp_path):
+    """Its Push no longer acts: sent again at the bottom it would ask for a dead press."""
+    chat, live, tg, store, clock = clocked_chat(tmp_path)
+    job = done_job(store, "address")
+    await chat.card(job, [1001], ["threads"], [Button("Push", f"rv_push:{job.id}")], "")
+    store.set_job_state(job.id, "superseded", "", T0.isoformat())
+    clock.advance(minutes=11)
+    await chat.turn("acme/app", 12, "your turn — merge", MERGE_LINE)
+    assert [text for _, text, _ in tg.sent] == [MERGE_LINE]
+    assert live.row(LIVE_CHAT, "acme/app#12").owner == "line"
+    assert live.row(LIVE_CHAT, "acme/app#12/address").message_ids == [1001]
 
 
 async def test_a_turn_never_goes_with_a_message_another_card_takes_over(tmp_path):

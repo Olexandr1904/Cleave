@@ -321,27 +321,27 @@ class ReviewerReplies:
         await self._start(job, checked, to)
 
     async def _start(self, job: Job, cmd: ReplyCommand, to: _To) -> None:
-        """Run a checked command. A post or a push is a press on the job's message when that is the
-        live one (its log entry takes the results), else it answers its progress line first; it and
-        a text (whose translation may take a model turn) run in a tracked task."""
-        press = None
-        if cmd.action in _POSTING and self._chat is not None:
-            press = await self._chat.press(job, describe(cmd, job.head_sha))
+        """Run a checked command. A post or a push and a text (whose translation may take a model
+        turn) run in a tracked task, its press included: the Telegram handler never waits on the
+        live layer's lock. One not started at shutdown answers its progress line and runs
+        nothing."""
         if cmd.action in LONG_ACTIONS:
-            if cmd.action != "text" and press is None:
+            if not self._track(to, self._run_and_refresh(job, cmd, to)) and cmd.action != "text":
                 await self._answer(to, self.actions.progress_line(job, cmd))
-            started = self._track(to, self._run_and_refresh(job, cmd, to, press))
-            if not started and press is not None:
-                await press.add(tr("not run: the daemon is shutting down"))
-                await press.end()
         else:
             await self._run_and_refresh(job, cmd, to)
 
-    async def _run_and_refresh(self, job: Job, cmd: ReplyCommand, to: _To,
-                               press: Press | None = None) -> None:
-        """`actions.run`, its texts answered (with a press, through _told), then, after a post or a
-        push that was not refused, the fix message's buttons. The press ends once the command has
-        run, whatever it did or raised; one that shutdown cut says so."""
+    async def _run_and_refresh(self, job: Job, cmd: ReplyCommand, to: _To) -> None:
+        """A post or a push is first a press on the job's message when that is the live one (its
+        log entry takes the results), else it answers its progress line. Then `actions.run`, its
+        texts answered (with a press, through _told), then, after a post or a push that was not
+        refused, the fix message's buttons. The press ends once the command has run, whatever it
+        did or raised; one that shutdown cut says so."""
+        press: Press | None = None
+        if cmd.action in _POSTING and self._chat is not None:
+            press = await self._chat.press(job, describe(cmd, job.head_sha))
+        if cmd.action in LONG_ACTIONS and cmd.action != "text" and press is None:
+            await self._answer(to, self.actions.progress_line(job, cmd))
         try:
             if press is None:
                 result = await self.actions.run(job, cmd, say=functools.partial(self._answer, to))

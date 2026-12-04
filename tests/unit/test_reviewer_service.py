@@ -6,6 +6,7 @@ import json
 import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 import pytest
 from config.schemas import ProcessPartConfig, ReviewerConfig
 from dashboard.events import EventBus
@@ -49,8 +50,14 @@ class FakeReadiness:
         return self.snapshot
 
 class FakeForge:
-    def __init__(self, details): self.d = details
+    """`states`: a PR's state on GitHub ("open" when not given), or the error reading it raises."""
+    def __init__(self, details): self.d, self.states, self.read = details, {}, []
     async def open_prs(self): return {n: "t" for n in self.d}
+    async def pr_full(self, n):
+        self.read.append(n)
+        state = self.states.get(n, "open")
+        if isinstance(state, Exception): raise state
+        return SimpleNamespace(state=state)
     async def details(self, n, u): return self.d[n]
     async def reviewed_by(self, n, login, u): return False
     async def merge_state(self, n): return CLEAN
@@ -560,16 +567,30 @@ async def test_a_gone_turn_is_quiet_while_one_stands_and_the_last_one_clears(tmp
                           ("clear_turn", "acme/app", 2)]
     assert rig.lines == []
 
-async def test_a_pr_gone_from_the_board_is_closed(tmp_path):
+async def test_a_pr_gone_from_the_board_and_closed_on_github_is_closed(tmp_path):
     rig, c, r, chat = await turn_rig(tmp_path, "merge")
     assert chat.calls == []
+    c.forge.states = {2: "closed"}
     r.snapshot = snap()
     await rig.service.poll(c)
     assert chat.calls == [("close", "acme/app", 2, "the PR is no longer on the board")]
 
+@pytest.mark.parametrize("state", ["open", ForgeError("GitHub 502")])
+async def test_a_pr_gone_from_the_board_but_maybe_open_only_loses_its_turn(tmp_path, state):
+    """The review request removed for a while, a listing that skipped it: its job can come back,
+    so its message keeps its buttons; a failed read stops nothing."""
+    rig, c, r, chat = await turn_rig(tmp_path, "merge", numbers=(2, 3))
+    c.forge.states = {2: state, 3: "closed"}
+    r.snapshot = snap()
+    await rig.service.poll(c)
+    assert chat.calls == [("clear_turn", "acme/app", 2),
+                          ("close", "acme/app", 3, "the PR is no longer on the board")]
+    assert rig.state().status == "ok"
+
 async def test_a_pr_back_on_the_board_without_a_line_turn_is_cleared(tmp_path):
     """Its message closed when it left must not keep saying so."""
     rig, c, r, chat = await turn_rig(tmp_path, "merge")
+    c.forge.states = {2: "closed"}
     r.snapshot = snap()
     await rig.service.poll(c)
     r.snapshot = my_prs(2)
@@ -600,6 +621,19 @@ async def test_a_chat_that_raises_stops_nothing(tmp_path, caplog):
     assert [call[:3] for call in chat.calls] == [("turn", "acme/app", 2), ("turn", "acme/app", 3)]
     assert rig.state().status == "ok" and rig.lines == []
     assert "RuntimeError" in caplog.text and "12345" not in caplog.text
+    assert "Reviewer chat turn failed: RuntimeError" in caplog.text
+
+class ClosingFails(FakeChat):
+    async def close(self, scope, number, state): raise OSError("chat 12345 unreachable")
+
+async def test_a_failed_close_is_logged_as_what_it_is(tmp_path, caplog):
+    rig, c, r, _ = await turn_rig(tmp_path, chat=ClosingFails())
+    c.forge.states = {2: "closed"}
+    r.snapshot = snap()
+    with caplog.at_level(logging.WARNING):
+        await rig.service.poll(c)
+    assert "Reviewer chat close failed: OSError" in caplog.text
+    assert "line not sent" not in caplog.text
 
 def line_rig(tmp_path, with_chat):
     """A rig whose lines go to a ReviewerChat without a live layer, given to the service as its chat

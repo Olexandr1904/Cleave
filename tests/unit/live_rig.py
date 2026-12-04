@@ -26,7 +26,7 @@ class FakeNotifier:
     """Records what is done to Telegram; sent messages get the ids 1001, 1002, … A message id in
     `fail_delete` or `fail_edit`, or a text in `fail_send`, makes that call raise an error whose
     text holds a token; an id in `gone` makes its edit raise as Telegram does for a deleted
-    message."""
+    message, and one in `edit_errors` raises the text it maps to."""
 
     def __init__(self):
         self.sent: list[tuple[str, str, dict]] = []
@@ -37,6 +37,7 @@ class FakeNotifier:
         self.fail_edit: set[int] = set()
         self.fail_send: set[str] = set()
         self.gone: set[int] = set()
+        self.edit_errors: dict[int, str] = {}
         self._next_id = 1001
 
     async def send_message(self, chat_id, text, buttons=None, reply_to_message_id=None,
@@ -51,6 +52,8 @@ class FakeNotifier:
     async def edit_message(self, chat_id, message_id, text, buttons=None, links=None):
         if message_id in self.gone:
             raise RuntimeError("Message to edit not found")
+        if message_id in self.edit_errors:
+            raise RuntimeError(self.edit_errors[message_id])
         if message_id in self.fail_edit:
             raise RuntimeError("token 123")
         self.edits.append(

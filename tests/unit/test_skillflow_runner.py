@@ -18,7 +18,7 @@ from orchestrator.skillflow.checkout import CheckoutError
 from orchestrator.skillflow.messages import parked_buttons
 from orchestrator.skillflow.prompts import CONTINUE, CUT_PREFIX
 from orchestrator.skillflow.runner import LOGIN_BACKOFF
-from tests.unit.skillflow_rig import NOW, T0, TOKEN, Rig
+from tests.unit.skillflow_rig import CHAT_ID, NOW, PR_URL, T0, TOKEN, Rig
 
 IN_TWO_HOURS = T0 + timedelta(hours=2)
 RESULT = "ACME-1 | no app fix | needs user: no"
@@ -846,3 +846,65 @@ async def test_approve_after_the_file_is_back_prepares_again(tmp_path):
     assert call["resume"] is False
     plugin = rig.runs_dir / run.id / "plugin"
     assert (plugin / "skills" / "fix-this" / "environment.md").read_text() == "base branch: main\n"
+
+
+# --- the live message ---
+
+async def test_a_waiting_runs_message_is_adopted_with_its_buttons(tmp_path):
+    rig = Rig(tmp_path, mode="manual", texts=["Which screen?"], live=True)
+    run = await rig.go()
+    [sent] = rig.notifier.sent
+    row = rig.live.row(CHAT_ID, "acme/app:ACME-1")
+    assert (row.owner, row.message_ids) == (f"run:{run.id}", [sent.message_id])
+    assert row.parts == [sent.text]
+    assert row.buttons == parked_buttons(run.id)
+
+async def test_the_result_note_is_not_adopted_and_the_pr_message_is(tmp_path):
+    result = "ACME-1 | fixed | needs user: yes\nCheck the copy on the login screen."
+    rig = Rig(tmp_path, texts=[result, "Committed."], live=True)
+    rig.checkout.changed, rig.checkout.states = True, [("ACME-1-fix", "")]
+    rig.write_description("d")
+    run = await rig.go()
+    note, pr = rig.notifier.sent
+    assert run.state == "pr_open" and "Check the copy on the login screen." in note.text
+    # The note stays an ordinary message: the PR message that follows does not delete it unread.
+    assert rig.live.row(CHAT_ID, "acme/app:ACME-1") is None and rig.notifier.deleted == []
+    row = rig.live.row(CHAT_ID, "acme/app#5")
+    assert (row.owner, row.message_ids) == (f"run:{run.id}", [pr.message_id])
+
+async def test_a_worktree_left_line_after_the_pr_message_leaves_it_live(tmp_path):
+    rig = Rig(tmp_path, live=True)
+    [run] = rig.store.in_states(("queued",))
+    run.state, run.pr_number, run.pr_url, run.released = "pr_open", 5, PR_URL, True
+    run.outbox = [{"text": "ACME-1 · draft PR opened", "buttons": False}]
+    rig.store.save(run, NOW)
+    await rig.runner.flush_outbox()
+    rig.checkout.remove_answer = "contains modified or untracked files"
+    await rig.runner.sweep_dropped(); await rig.runner.flush_outbox()
+    pr, line = rig.notifier.sent
+    assert "worktree left at" in line.text and rig.notifier.deleted == []
+    assert rig.live.row(CHAT_ID, "acme/app#5").message_ids == [pr.message_id]
+
+async def test_a_message_in_three_parts_is_adopted_once_after_the_third(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, mode="manual", texts=["Plan.\n" * 1400], live=True)   # three parts
+    adopted, real, failures = [], rig.live.adopt, []
+
+    async def adopt(chat_id, subject, message_ids, parts, buttons, **kwargs):
+        adopted.append(list(message_ids))
+        return await real(chat_id, subject, message_ids, parts, buttons, **kwargs)
+
+    def part_two_fails_once():
+        rig.notifier.fail = len(rig.notifier.sent) == 1 and not failures
+        if rig.notifier.fail:
+            failures.append(1)
+
+    monkeypatch.setattr(rig.live, "adopt", adopt)
+    rig.notifier.during = part_two_fails_once
+    run = await rig.go()
+    assert len(rig.notifier.sent) == 1 and adopted == []
+    assert rig.live.row(CHAT_ID, "acme/app:ACME-1") is None
+    await rig.runner.flush_outbox()
+    assert adopted == [[500, 501, 502]]
+    row = rig.live.row(CHAT_ID, "acme/app:ACME-1")
+    assert row.message_ids == [500, 501, 502] and row.parts == [m.text for m in rig.notifier.sent]
+    assert row.buttons == parked_buttons(run.id)

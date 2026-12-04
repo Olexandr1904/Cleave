@@ -7,11 +7,12 @@ from datetime import datetime, timezone
 import pytest
 from orchestrator.reviewer.db import connect
 from orchestrator.reviewer.messages import MESSAGE_LIMIT, split_message
-from orchestrator.skillflow.chat import SendError, SkillChat
+from orchestrator.skillflow.chat import SendError, SkillChat, run_subject
 from orchestrator.skillflow.messages import parked_buttons
 from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.tg_i18n import model_text, telegram_language
+from tests.unit.live_rig import live_rig
 
 T0 = datetime(2026, 11, 16, 10, 0, tzinfo=timezone.utc)
 TOKEN_TEXT = "Unauthorized: bot0000:not-a-real-token"
@@ -257,3 +258,115 @@ async def test_without_a_translator_the_marks_are_dropped(rig):
     with telegram_language("uk"):
         await rig.chat.send(rig.run, f"head\n\n{model_text('plan')}")
     assert rig.notifier.sent[0].text == "head\n\nplan"
+
+
+# --- the live message ---
+
+def run(**data) -> SkillRun:
+    """A run of ACME-512 on acme/app in chat 7."""
+    stamp = T0.isoformat()
+    return SkillRun("r1", "acme/app", "ACME-512", "waiting", "", stamp, stamp, chat_id="7", **data)
+
+
+def test_run_subject():
+    assert run_subject(run(pr_url="")) == "acme/app:ACME-512"
+    github = "https://github.com/acme-org/acme-app/pull/412"
+    gitlab = "https://gitlab.example.test/acme/app/-/merge_requests/7/"
+    assert run_subject(run(pr_url=github)) == "acme/app#412"
+    assert run_subject(run(pr_url=gitlab)) == "acme/app#7"
+
+
+@dataclass
+class LiveRig:
+    chat: SkillChat
+    live: object
+    tg: object
+    store: SkillStore
+    run: SkillRun
+
+
+@pytest.fixture
+def lrig(tmp_path):
+    """A SkillChat with the live layer over its fake notifier; a run of ACME-512 in chat 7."""
+    live, tg, _ = live_rig(tmp_path)
+    store = SkillStore(connect(tmp_path / "reviewer.db"))
+    stored = store.add_run("acme/app", "ACME-512", T0.isoformat(), skill="fix-this", chat_id="7")
+    return LiveRig(SkillChat(tg, store, now=lambda: T0, live=live), live, tg, store, stored)
+
+
+async def test_a_runs_question_then_its_pr_message_are_one_chain(lrig):
+    chat, live, tg, run = lrig.chat, lrig.live, lrig.tg, lrig.run
+    await chat.adopt(run, [1001], "question", parked_buttons(run.id))
+    assert await chat.note(run, "Approved — the session goes on.")
+    run.pr_url = "https://github.com/acme-org/acme-app/pull/412"
+    await chat.adopt(run, [1002], "PR opened", None)
+    assert tg.deleted == [1001]
+    assert tg.edits[-1][:2] == (1002, "PR opened\n\n— 12:22 Approved — the session goes on.")
+    assert live.row("7", "acme/app:ACME-512") is None
+    assert live.row("7", "acme/app#412").owner == f"run:{run.id}"
+
+
+async def test_a_message_is_adopted_in_the_parts_send_sends(lrig):
+    ids = await lrig.chat.send(lrig.run, THREE_PARTS, parked_buttons(lrig.run.id))
+    await lrig.chat.adopt(lrig.run, ids, THREE_PARTS, parked_buttons(lrig.run.id))
+    row = lrig.live.row("7", "acme/app:ACME-512")
+    assert row.parts == [text for _, text, _ in lrig.tg.sent] and row.message_ids == ids
+    assert row.buttons == parked_buttons(lrig.run.id) and lrig.tg.edits == []
+
+
+async def test_a_note_with_a_line_break_or_too_long_is_refused(lrig):
+    chat, run = lrig.chat, lrig.run
+    await chat.adopt(run, [1001], "question", parked_buttons(run.id))
+    assert not await chat.note(run, "Dropped.\nNothing was pushed.")
+    assert not await chat.note(run, "x" * 201)
+    assert lrig.tg.edits == [] and lrig.live.row("7", "acme/app:ACME-512").log == []
+    assert await chat.note(run, "x" * 200)
+
+
+async def test_a_note_never_lands_in_a_jobs_message(lrig):
+    await lrig.live.adopt("7", "acme/app#412", [900], ["review"], None, owner="job:j1")
+    lrig.run.pr_url = "https://github.com/acme-org/acme-app/pull/412"
+    assert not await lrig.chat.note(lrig.run, "Approved — the session goes on.")
+    assert lrig.tg.edits == [] and lrig.live.row("7", "acme/app#412").log == []
+
+
+async def test_settle_removes_the_buttons(lrig):
+    chat, run = lrig.chat, lrig.run
+    await chat.adopt(run, [1001], "question", parked_buttons(run.id))
+    other = lrig.store.add_run("acme/app", "ACME-512", T0.isoformat(), chat_id="7")
+    await chat.settle(other)                     # another run's: the live message is not its own
+    assert lrig.tg.edits == []
+    await chat.settle(run)
+    assert lrig.live.row("7", "acme/app:ACME-512").buttons == []
+    assert lrig.tg.edits[-1] == (1001, "question", {"buttons": None, "links": []})
+
+
+async def test_without_a_layer_nothing_is_live(lrig):
+    chat = SkillChat(lrig.tg, lrig.store, now=lambda: T0)
+    await chat.adopt(lrig.run, [1001], "question", parked_buttons(lrig.run.id))
+    assert not await chat.note(lrig.run, "Approved — the session goes on.")
+    await chat.settle(lrig.run)
+    assert lrig.live.row("7", "acme/app:ACME-512") is None and lrig.tg.edits == []
+
+
+async def test_moved_keeps_the_asking_message(lrig):
+    run, store = lrig.run, lrig.store
+    store.drop_sent(run.id, 0, T0.isoformat(), ask_message_ids=[1001])
+    lrig.chat.moved("7", f"run:{run.id}", [1001], [2001])
+    assert store.run(run.id).ask_message_ids == [2001] and store.anchor("7", 2001) == run.id
+
+
+async def test_moved_of_a_message_that_did_not_ask_leaves_the_ask_ids(lrig):
+    run, store = lrig.run, lrig.store
+    store.drop_sent(run.id, 0, T0.isoformat(), ask_message_ids=[1001])
+    lrig.chat.moved("7", f"run:{run.id}", [1005, 1006], [2005, 2006])
+    assert store.run(run.id).ask_message_ids == [1001]
+    assert store.anchor("7", 2005) == store.anchor("7", 2006) == run.id
+
+
+def test_moved_raises_for_a_run_that_is_gone_or_an_anchor_not_written(lrig, monkeypatch):
+    with pytest.raises(LookupError):
+        lrig.chat.moved("7", "run:gone", [1001], [2001])
+    monkeypatch.setattr(lrig.store, "add_anchor", boom)
+    with pytest.raises(sqlite3.OperationalError):
+        lrig.chat.moved("7", f"run:{lrig.run.id}", [1001], [2001])

@@ -10,8 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from integrations.base.notifier import Button
 from orchestrator.reviewer.db import connect
-from orchestrator.skillflow.chat import SkillChat
+from orchestrator.skillflow.chat import SkillChat, run_subject
 from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.messages import (
     cleave_stop_message, interrupted_message, no_change_message, parked_buttons, stop_message, waiting_message,
@@ -631,18 +632,19 @@ async def test_a_too_old_reply_is_answered_in_the_runs_language(tmp_path):
 
 class LiveRig:
     """The real SkillReplies, store, comparisons and chat with the live layer over its fake
-    notifier: a waiting run of ACME-1 whose question, message 900, is anchored and the one that
-    asks; ask() makes it the ticket's live message."""
+    notifier, the chat its move handler: a run of ACME-1 in `state` (with `data`) whose question,
+    message 900, is anchored and the one that asks; ask() makes it the run's live message."""
 
-    def __init__(self, tmp_path):
-        self.live, self.tg, _ = live_rig(tmp_path)
+    def __init__(self, tmp_path, state="waiting", **data):
+        self.live, self.tg, self.clock = live_rig(tmp_path)
         conn = connect(tmp_path / "reviewer.db")
         self.store, self.comparisons = SkillStore(conn), ComparisonStore(conn)
         self.chat = SkillChat(self.tg, self.store, now=lambda: T0, live=self.live)
+        self.live.on_move("run", self.chat.moved)
         self.replies = SkillReplies(self.store, self.chat, lambda: None, now=lambda: T0,
                                     comparisons=self.comparisons)
-        run = self.store.add_run("acme/app", "ACME-1", NOW, skill="fix-this", chat_id=CHAT)
-        run.state = "waiting"
+        run = self.store.add_run("acme/app", "ACME-1", NOW, skill="fix-this", chat_id=CHAT, **data)
+        run.state = state
         self.store.save(run, NOW)
         self.store.add_anchor(CHAT, 900, run.id, NOW)
         self.store.drop_sent(run.id, 0, NOW, ask_message_ids=[900])
@@ -653,22 +655,46 @@ class LiveRig:
 
     @property
     def row(self):
-        return self.live.row(CHAT, "acme/app:ACME-1")
+        return self.live.row(CHAT, run_subject(self.run))
 
     @property
     def replies_sent(self) -> list[tuple[int, str]]:
         return [(kw["reply_to_message_id"], text) for _, text, kw in self.tg.sent]
 
 
-async def test_approve_on_a_live_question_is_answered_in_it(tmp_path):
+async def test_approve_on_a_live_question_is_answered_in_it_and_drop_stays(tmp_path):
     rig = LiveRig(tmp_path)
     await rig.ask()
     await rig.replies.handle_callback("sk_ok", rig.run.id, CHAT, 900)
+    drop = [Button("Drop", f"sk_drop:{rig.run.id}")]
     assert rig.store.run(rig.run.id).state == "queued" and rig.tg.sent == []      # no reply
     assert [entry.label.text for entry in rig.row.log] == ["Approved — the session goes on."]
-    assert rig.row.buttons == []
+    assert rig.row.buttons == drop
     assert rig.tg.edits[-1] == (900, "question\n\n— 12:22 Approved — the session goes on.",
-                                {"buttons": None, "links": []})
+                                {"buttons": drop, "links": []})
+    await rig.replies.handle_callback("sk_drop", rig.run.id, CHAT, 900)     # the queued run
+    assert rig.store.run(rig.run.id).state == "dropped" and rig.tg.sent == []
+    assert [entry.label.text for entry in rig.row.log] == [
+        "Approved — the session goes on.", "Dropped. Nothing was pushed."]
+    assert rig.row.buttons == [] and rig.tg.edits[-1][2]["buttons"] is None
+
+
+async def test_approve_counts_on_a_stop_a_turn_moved(tmp_path):
+    rig = LiveRig(tmp_path, "stopped", pr_url="https://github.com/acme-org/acme-app/pull/12")
+    await rig.ask()
+
+    async def no_line(text):
+        raise AssertionError("a run's message is moved, no line is sent")
+
+    rig.clock.advance(minutes=11)
+    await rig.live.turn(CHAT, "acme/app#12", "your turn — merge", "line", no_line)
+    assert len(rig.tg.sent) == 1 and rig.tg.deleted == [900] and rig.row.message_ids == [1001]
+    assert rig.store.run(rig.run.id).ask_message_ids == [1001]
+    await rig.replies.handle_callback("sk_ok", rig.run.id, CHAT, 900)
+    assert rig.store.run(rig.run.id).state == "stopped"
+    assert rig.row.log[-1].label.text == NOT_LATEST.removeprefix("ACME-1 · ")
+    await rig.replies.handle_callback("sk_ok", rig.run.id, CHAT, 1001)
+    assert rig.store.run(rig.run.id).state == "queued" and len(rig.tg.sent) == 1   # no reply
 
 
 async def test_a_run_whose_message_is_not_live_is_answered_by_a_reply(tmp_path):

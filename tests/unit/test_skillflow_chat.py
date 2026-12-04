@@ -5,6 +5,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import pytest
+from integrations.base.notifier import Button
 from orchestrator.reviewer.db import connect
 from orchestrator.reviewer.messages import MESSAGE_LIMIT, split_message
 from orchestrator.skillflow.chat import SendError, SkillChat, run_subject
@@ -330,15 +331,31 @@ async def test_a_note_never_lands_in_a_jobs_message(lrig):
     assert lrig.tg.edits == [] and lrig.live.row("7", "acme/app#412").log == []
 
 
-async def test_settle_removes_the_buttons(lrig):
+async def test_settle_keeps_drop_alone_until_the_run_cannot_be_dropped(lrig):
     chat, run = lrig.chat, lrig.run
+    run.ask_message_ids = [1001]
     await chat.adopt(run, [1001], "question", parked_buttons(run.id))
     other = lrig.store.add_run("acme/app", "ACME-512", T0.isoformat(), chat_id="7")
     await chat.settle(other)                     # another run's: the live message is not its own
     assert lrig.tg.edits == []
+    run.state = "queued"                         # approved or replied to
+    await chat.settle(run)
+    drop = [Button("Drop", f"sk_drop:{run.id}")]
+    assert lrig.live.row("7", "acme/app:ACME-512").buttons == drop
+    assert lrig.tg.edits[-1] == (1001, "question", {"buttons": drop, "links": []})
+    run.state = "dropped"
     await chat.settle(run)
     assert lrig.live.row("7", "acme/app:ACME-512").buttons == []
     assert lrig.tg.edits[-1] == (1001, "question", {"buttons": None, "links": []})
+
+
+async def test_settle_gives_no_button_to_a_message_that_did_not_ask(lrig):
+    """A Drop there would be refused: Drop counts only on the message that asked."""
+    run = lrig.run
+    run.ask_message_ids, run.state = [1001], "queued"
+    await lrig.chat.adopt(run, [1002], "no change", None)
+    await lrig.chat.settle(run)
+    assert lrig.live.row("7", "acme/app:ACME-512").buttons == [] and lrig.tg.edits == []
 
 
 async def test_without_a_layer_nothing_is_live(lrig):

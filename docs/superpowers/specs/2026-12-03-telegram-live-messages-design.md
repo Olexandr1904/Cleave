@@ -148,8 +148,9 @@ row before it calls Telegram, never raises (it logs the exception's class), and 
 - `begin`, `add` and `note` say whether the message shows the entry now. When the edit failed they say no, and
   the caller sends today's message instead: an answer never vanishes. An edit Telegram refuses because the
   message is gone (the operator deleted it) removes the row.
-- **`set_buttons(chat_id, subject, owner, buttons)`** — only when the row is that owner's; the keyboard and the
-  stored buttons change together.
+- **`set_buttons(chat_id, subject, owner, buttons, ids=None)`** — only when the row is that owner's; the keyboard
+  and the stored buttons change together. With `ids`, only while the live message is the one of those ids: a
+  newer message of the same owner keeps its own buttons.
 - **`collapse(chat_id, subject, owner)`** — the body becomes `short`: every part but the last is deleted, the
   last is edited. Nothing when `short` is empty or the row is another owner's.
 - **`turn(chat_id, subject, state, line, send, quiet=False)`** — the PR's turns changed. `send(line)` sends the
@@ -165,9 +166,10 @@ row before it calls Telegram, never raises (it logs the exception's class), and 
     edited in place, a line's text is edited in place.
 - **`clear_turn(chat_id, subject)`** — the turn is gone: a `line` is deleted with its row; a job's or run's
   message loses its state line, silently.
-- **`close(chat_id, subject, state)`** — the PR left the board: a `line` is deleted with its row; a job's or
-  run's message gets `state` as its state line, loses its buttons for good (a later `set_buttons` on the closed
-  row does nothing) and collapses.
+- **`close(chat_id, subject, state, family="")`** — the PR left the board: a `line` is deleted with its row; a
+  job's or run's message gets `state` as its state line, loses its buttons for good (a later `set_buttons` on the
+  closed row does nothing) and collapses. With `family`, a message of another family is left as it is: the
+  reviewer closes job messages only, never a run's.
 - **`line(chat_id, subject, text, send)`** — send a line and adopt it as a `line` (the repo's poll lines).
 
 **Rendering.** The last part of a message is its text, then, when there is a state or a log:
@@ -264,13 +266,16 @@ message shows it without them. Rows untouched for 30 days are removed.
 - The result note ("Cleave publishes it now …", sent while the run goes on, `SkillRunner._say`) is not adopted:
   it relays the skill's report with what a person must do, and the PR message that follows within minutes would
   delete it unread. It stays an ordinary message. (My call.) Neither is the "worktree left at …" line: it comes
-  after the PR message and would delete the PR's link and the tracker writes left to the operator.
+  after the PR message and would delete the PR's link and the tracker writes left to the operator; nor the
+  "deferred until …" line: it would replace the question the operator may still want to drop.
 - **Moves.** The `run` family's handler anchors every new id to the run and, when the moved message was the one
   that asked (`ask_message_ids` are its ids), sets `ask_message_ids` to the new ids.
 - **A tap or a reply.** `SkillReplies._answer` for a run becomes a `note` on the run's live message, without the
   ticket prefix; a reply as today when the text has a line break, is longer than 200 characters, or the run's
-  own message is not the live one. When the run was taken (approve, drop, a reply), the message's buttons are
-  removed.
+  own message is not the live one. When the run was taken (approve, a reply), the message keeps Drop while the
+  run can still be dropped; once it is dropped or has ended the buttons are removed. This acts only on the
+  message that asked, through `set_buttons` with its ids: a newer message of the run keeps its own buttons, and
+  a message that did not ask gets no Drop, which would be refused there.
 - The comparison's messages and the answers about no run are sent as today.
 
 ### What the operator sees

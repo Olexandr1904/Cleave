@@ -422,6 +422,30 @@ async def test_close_of_a_line_of_a_message_without_short_and_of_nothing(tmp_pat
     assert await live.close("7", SUBJECT, "gone")
     assert tg.deleted == [1001] and tg.edits[-1][:2] == (101, "b\n\n→ gone")
 
+async def test_close_with_a_family_leaves_another_familys_message(tmp_path):
+    """The reviewer closes job messages only: a run's question on the PR keeps its buttons."""
+    live, tg, _ = live_rig(tmp_path)
+    ask = [Button("Approve", "sk_ok:r1"), Button("Drop", "sk_drop:r1")]
+    await live.adopt("7", SUBJECT, [100], ["ask"], ask, owner="run:r1")
+    assert not await live.close("7", SUBJECT, "gone", family="job")
+    row = live.row("7", SUBJECT)
+    assert (row.buttons, row.state, row.closed) == (ask, "", False) and tg.edits == []
+    await live.adopt("7", SUBJECT + "/review", [101], ["card"], [Button("Push", "rv_push:j1")],
+                     owner="job:j1")
+    assert await live.close("7", SUBJECT + "/review", "gone", family="job")
+    assert live.row("7", SUBJECT + "/review").closed
+    await live.turn("7", "acme/app#13", "s", "line", sender(tg))
+    assert await live.close("7", "acme/app#13", "gone", family="job")
+    assert live.row("7", "acme/app#13") is None
+
+async def test_set_buttons_with_ids_acts_only_on_that_message(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    await live.adopt("7", SUBJECT, [100], ["ask"], [Button("Drop", "sk_drop:r1")], owner="run:r1")
+    assert not await live.set_buttons("7", SUBJECT, "run:r1", None, ids=[99])
+    assert live.row("7", SUBJECT).buttons == [Button("Drop", "sk_drop:r1")] and tg.edits == []
+    assert await live.set_buttons("7", SUBJECT, "run:r1", None, ids=[100])
+    assert live.row("7", SUBJECT).buttons == [] and tg.edits[-1][0] == 100
+
 async def test_take_is_asked_about_the_replaces_rows_only(tmp_path):
     live, tg, _ = live_rig(tmp_path)
     await live.adopt("7", "acme/app#12/review", [100], ["review"], None, owner="job:r1")

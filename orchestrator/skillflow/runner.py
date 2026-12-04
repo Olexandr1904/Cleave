@@ -430,8 +430,9 @@ class SkillRunner(PublishSteps, ReviewSteps):
         run.deferrals += 1
         if run.deferrals >= MAX_DEFERRALS:
             raise Stop(_DEFERRED_TOO_OFTEN)
+        # No live message: it would replace the question the operator may still want to drop.
         await self._park(run, "deferred", reason, None if self._from_deferred else deferred_line,
-                         retry_at=retry_at.isoformat())
+                         retry_at=retry_at.isoformat(), live=False)
         raise Deferred
 
     async def _read_turn(self, repo: SkillRepo, run: SkillRun, text: str, *, review: str | None = None) -> None:
@@ -503,21 +504,23 @@ class SkillRunner(PublishSteps, ReviewSteps):
         await self._publish(repo, run)
 
     def _change(self, run: SkillRun, state: str, reason: str, retry_at: str = "",
-                message: Callable[[SkillRun], str] | None = None, buttons: bool = False) -> None:
+                message: Callable[[SkillRun], str] | None = None, buttons: bool = False,
+                live: bool = True) -> None:
         """Move the run to `state`, its message (built from the run as it now is) in its outbox, saved together;
-        and the event."""
+        and the event. A message not `live` is sent and not adopted as the run's live message."""
         run.state, run.reason, run.retry_at = state, reason, retry_at
         run.updated_at = self._stamp()  # deferred_line reads it
         if message is not None:
-            run.outbox.append({"text": message(run), "buttons": buttons})
+            entry = {"text": message(run), "buttons": buttons}
+            run.outbox.append(entry if live else {**entry, "live": False})
         self._store.save(run, run.updated_at)
         self._emit(run)
 
     async def _park(self, run: SkillRun, state: str, reason: str, message: Callable[[SkillRun], str] | None = None,
-                    *, buttons: bool = False, retry_at: str = "") -> None:
+                    *, buttons: bool = False, retry_at: str = "", live: bool = True) -> None:
         """Move the run out of running (parked, deferred or ended) and send its message. This is the object's last
         save: a reply may take the run from here on."""
-        self._change(run, state, reason, retry_at, message, buttons)
+        self._change(run, state, reason, retry_at, message, buttons, live)
         await self._flush(run)
 
     async def _say(self, run: SkillRun, text: str) -> None:

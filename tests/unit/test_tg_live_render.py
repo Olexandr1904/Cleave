@@ -3,7 +3,8 @@ from __future__ import annotations
 from integrations.base.notifier import Button
 from orchestrator.reviewer.db import connect
 from orchestrator.tg_live import (
-    LIMIT, Entry, Linked, LiveRow, LiveStore, linked, poll_subject, pr_subject, render, ticket_subject, units,
+    LIMIT, Entry, Linked, LiveRow, LiveStore, linked, poll_subject, pr_subject, render, shows, ticket_subject,
+    units,
 )
 
 def row(part="body", **kw):
@@ -51,6 +52,13 @@ def test_render_fits_the_limit():
 def test_one_entry_too_long_is_cut():
     text, links = render(row(part="x" * 3900, log=[entry(1, "y" * 400)]))
     assert units(text) == LIMIT and text.endswith("…") and links == []
+
+def test_shows_tells_an_entry_shown_whole():
+    r = row(part="x" * 3900, log=[entry(1, "y" * 150), entry(2, "z" * 150)])
+    assert (shows(r, 1), shows(r, 2)) == (False, True)                # left out, whole
+    assert not shows(row(part="x" * 3900, log=[entry(1, "y" * 400)]), 1)               # cut
+    assert not shows(row(part="x" * 3900, state="s" * 400, log=[entry(1, "push")]), 1)
+    assert shows(row(log=[entry(1, "push")]), 1)
 
 def test_store_round_trip(tmp_path):
     store = LiveStore(connect(tmp_path / "reviewer.db"))

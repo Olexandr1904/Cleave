@@ -14,6 +14,7 @@ from orchestrator.reviewer.db import connect
 from orchestrator.reviewer.messages import short_message
 from orchestrator.reviewer.models import Anchor, JobRun
 from orchestrator.reviewer.store import ReviewerStore
+from orchestrator.tg_i18n import model_text, telegram_language
 from tests.unit.live_rig import FakeNotifier, live_rig
 
 T0 = datetime(2026, 11, 20, 10, 0, tzinfo=timezone.utc)
@@ -300,7 +301,31 @@ async def test_a_turn_goes_to_the_newest_job_message_and_leaves_the_other_withou
     assert live.row(LIVE_CHAT, "acme/app#12/address").state == (
         "your turn — merge · your turn — resolve_conflicts")
     assert live.row(LIVE_CHAT, "acme/app#12/review").state == ""
-    assert tg.edits[-1][:2] == (1001, "review") and tg.sent == []
+    assert [edit[:2] for edit in tg.edits[-2:]] == [
+        (1001, "review"),
+        (1002, "threads\n\n→ your turn — merge · your turn — resolve_conflicts")]
+    assert tg.sent == []
+
+
+async def test_a_turn_never_goes_with_a_message_another_card_takes_over(tmp_path):
+    """The turn is started while the layer's lock is held and a card of another kind waits for it
+    too: the card takes the posted review over, and the turn is still shown somewhere."""
+    chat, live, tg, store = live_chat(tmp_path)
+    review, recheck = done_job(store, "review"), done_job(store, "recheck")
+    await chat.card(review, [901], ["posted"], [], "")   # nothing to press: any card takes it
+    async with live._lock:
+        turn = asyncio.create_task(chat.turn("acme/app", 12, "your turn — merge", MERGE_LINE))
+        for _ in range(3):
+            await asyncio.sleep(0)
+        card = asyncio.create_task(chat.card(recheck, [902], ["recheck"],
+                                             [Button("Reply all", f"rv_post:{recheck.id}")], ""))
+        for _ in range(3):
+            await asyncio.sleep(0)
+    await asyncio.gather(turn, card)
+    states = [row.state for kind in ("", "/review", "/recheck")
+              if (row := live.row(LIVE_CHAT, "acme/app#12" + kind)) is not None
+              and row.family != "line"]
+    assert "your turn — merge" in states or MERGE_LINE in [text for _, text, _ in tg.sent]
 
 
 async def test_a_turn_without_a_message_is_a_line_that_a_job_message_takes_over(tmp_path):
@@ -337,6 +362,19 @@ async def test_close_leaves_a_runs_question_on_the_pr_as_it_is(tmp_path):
     assert tg.edits == tg.deleted == []
 
 
+async def test_close_takes_the_turn_off_a_runs_message(tmp_path):
+    """No turn stands on a PR that left the board: a run's message does not keep "merge"."""
+    chat, live, tg, _ = live_chat(tmp_path)
+    ask = [Button("Drop", "sk_drop:r1")]
+    await live.adopt(LIVE_CHAT, "acme/app#12", [900], ["PR opened"], ask, owner="run:r1")
+    await chat.turn("acme/app", 12, "your turn — merge", MERGE_LINE)
+    assert tg.edits[-1][:2] == (900, "PR opened\n\n→ your turn — merge")
+    await chat.close("acme/app", 12, "the PR is no longer on the board")
+    row = live.row(LIVE_CHAT, "acme/app#12")
+    assert (row.buttons, row.parts, row.state, row.closed) == (ask, ["PR opened"], "", False)
+    assert tg.edits[-1] == (900, "PR opened", {"buttons": ask, "links": []})
+
+
 async def test_a_poll_line_replaces_the_last_one(tmp_path):
     chat, _, tg, store = live_chat(tmp_path)
     lines = ["[acme/app] poll failed: a", "[acme/app] poll failed: b"]
@@ -344,6 +382,37 @@ async def test_a_poll_line_replaces_the_last_one(tmp_path):
         await chat.poll_line("acme/app", line)
     assert [text for _, text, _ in tg.sent] == lines
     assert tg.deleted == [1001] and store.anchor(LIVE_CHAT, 1002) == Anchor("", "acme/app", 0)
+
+
+class UkTranslator:
+    async def translations(self, texts, language):
+        return {text: f"{language}:{text}" for text in texts}
+
+
+async def test_a_poll_line_is_translated_before_the_layer_takes_it(tmp_path):
+    chat, live, tg, _ = live_chat(tmp_path)
+    chat.translator = UkTranslator()
+    with telegram_language("uk"):
+        await chat.poll_line("acme/app", "[acme/app] poll failed: " + model_text("rate limited"))
+    assert live.row(LIVE_CHAT, "acme/app!poll").parts == ["[acme/app] poll failed: uk:rate limited"]
+    assert [text for _, text, _ in tg.sent] == ["[acme/app] poll failed: uk:rate limited"]
+
+
+async def test_a_poll_line_the_layer_cannot_take_is_sent_once(tmp_path, monkeypatch):
+    chat, live, tg, store = live_chat(tmp_path)
+
+    def broken(*args):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(live._store, "get", broken)   # before the line is sent
+    await chat.poll_line("acme/app", "[acme/app] poll failed: a")
+    assert [text for _, text, _ in tg.sent] == ["[acme/app] poll failed: a"]
+    assert store.anchor(LIVE_CHAT, 1001) == Anchor("", "acme/app", 0)
+    monkeypatch.undo()
+    monkeypatch.setattr(live._store, "save", broken)  # after it is sent
+    await chat.poll_line("acme/app", "[acme/app] poll failed: b")
+    assert [text for _, text, _ in tg.sent] == ["[acme/app] poll failed: a",
+                                                "[acme/app] poll failed: b"]
 
 
 async def test_a_turn_the_live_message_cannot_show_is_sent_as_a_line(tmp_path):

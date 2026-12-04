@@ -6,9 +6,10 @@ buttons, and not while a newer one waits in its outbox: an approval binds to wha
 information for the session, taken on any message of the run. Inside a plan review neither reaches the session: its
 stop before code has not reached the operator yet. The runner alone saves run objects and sends outboxes: a
 change here is one SkillStore.claim, so a second tap finds nothing to take, and every answer is one SkillChat.answer,
-or a line of the run's live message (SkillChat.note), whose buttons a run taken loses. An answer about no run is a
-dead end: a reply to it is answered here, never left to the intent parser. Answers are in the language of the run's
-project (language_of), an answer about no run in the chat's.
+or a line of the run's live message (SkillChat.note). A run taken keeps Drop alone on the live message that asked
+while it can be dropped, and no button after (SkillChat.settle). An answer about no run is a dead end: a reply to it
+is answered here, never left to the intent parser. Answers are in the language of the run's project (language_of),
+an answer about no run in the chat's.
 
 A comparison's messages are anchored like a run's, to its id. A reply to one is kept as the verdict's note; a tap on
 Staged, Skill or Neither (or Retry on a stuck verdict) counts only on its newest message, and its claim expects that

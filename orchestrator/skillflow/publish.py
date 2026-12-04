@@ -144,8 +144,11 @@ class PublishSteps:
         tracker, cut = await self._tracker_writes(repo, run)
         # No comparison keeps the worktree: the sweep removes it.
         run.released = True
+        # Writes left to the operator make it no live message: the reviewer's first message for the
+        # PR would delete their only notice.
         await self._park(run, "pr_open", "", lambda r: pr_message(r, gates, tracker=tracker, cut=cut,
-                                                                  reviewed=repo.reviewed))
+                                                                  reviewed=repo.reviewed),
+                         live=not (tracker or cut))
 
     async def _tracker_writes(self, repo: SkillRepo, run: SkillRun) -> tuple[list[str] | None, bool]:
         """A standalone run's tracker writes for its PR, made once: pr_message's `tracker` lines and `cut`. They are

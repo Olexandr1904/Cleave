@@ -1245,7 +1245,9 @@ async def test_a_press_cut_by_shutdown_is_not_left_pending(tmp_path):
     await started.wait()
     await rig.replies.aclose()
     [entry] = live_row(rig).log
-    assert entry.pending is False and new_texts(rig) == []  # cancelled: no internal error
+    assert (entry.pieces, entry.pending) == (
+        [Linked("interrupted: the daemon is shutting down")], False)
+    assert new_texts(rig) == []  # cancelled: no internal error
 
     await rig.tap("rv_push", rig.job.id, CARD)  # after shutdown: the command never runs
     entry = live_row(rig).log[-1]

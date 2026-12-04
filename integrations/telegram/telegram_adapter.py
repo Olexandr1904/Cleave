@@ -148,6 +148,7 @@ class TelegramAdapter(NotifierInterface):
             kwargs["entities"] = self._entities(links)
         fields: dict[str, Any] = {
             "chat_id": chat_id, "message_id": message_id,
+            "buttons": {b.label: b.action for b in buttons} if buttons else None,
             "links": len(links) if links else None, "text": text,
         }
         try:

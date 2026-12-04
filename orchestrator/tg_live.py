@@ -190,27 +190,44 @@ def render(row: LiveRow) -> tuple[str, list[tuple[int, int, str]]]:
     line is its own state. Over LIMIT, the oldest entries are left out of the text (they stay in the
     row), and a single entry that still does not fit is cut. When the state line leaves no room for
     an entry, the log is left out and the state line is cut to fit: the turn always shows."""
+    text, _ = _render(row)
+    return text.text, [
+        (units(text.text[:start]), units(text.text[start:start + length]), url)
+        for start, length, url in text.links
+    ]
+
+
+def shows(row: LiveRow, entry_id: int) -> bool:
+    """Whether render's text shows the log entry `entry_id` whole: one left out or cut is not read
+    as it is, and its caller sends it as before."""
+    return entry_id in _render(row)[1]
+
+
+def _render(row: LiveRow) -> tuple[Linked, list[int]]:
+    """render's text, its links counted in characters, and the ids of the log entries it shows
+    whole."""
     state = [] if row.owner == "line" or not row.state else [Linked(f"→ {row.state}")]
     entries = [_entry_line(entry) for entry in row.log]
+    ids = [entry.id for entry in row.log]
     if not state and not entries:
-        return row.parts[-1], []
+        return Linked(row.parts[-1]), []
     text = _footed(row.parts[-1], state + entries)
     while units(text.text) > LIMIT and len(entries) > 1:
         del entries[0]
+        del ids[0]
         text = _footed(row.parts[-1], state + entries)
     over = units(text.text) - LIMIT
     if over > 0 and entries:
         entries[-1] = _cut(entries[-1], units(entries[-1].text) - over - units("…"))
+        ids.pop()
         text = _footed(row.parts[-1], state + entries)
     if units(text.text) > LIMIT and state:
         over = units(_footed(row.parts[-1], state).text) - LIMIT
         if over > 0:
             state = [_cut(state[0], units(state[0].text) - over - units("…"))]
         text = _footed(row.parts[-1], state)
-    return text.text, [
-        (units(text.text[:start]), units(text.text[start:start + length]), url)
-        for start, length, url in text.links
-    ]
+        ids = []
+    return text, ids
 
 
 def _entry_line(entry: Entry) -> Linked:
@@ -350,7 +367,8 @@ class LiveMessages:
                     owner: str = "") -> Press | None:
         """A press's entry `— 13:50 <label> → ⏳` in the subject's live message, returned as the
         handle its results go through; with `owner`, only in that owner's message. None without
-        such a message, or when the message could not show the entry (it is taken back out)."""
+        such a message, or when the message could not show the entry whole (it is taken back
+        out: nothing would end it)."""
         try:
             async with self._lock:
                 row = self._read(chat_id, subject)
@@ -359,30 +377,32 @@ class LiveMessages:
                 log = list(row.log)
                 entry = self._append(row, label, pending=True)
                 self._store.save(row)
-                if await self._show(row):
+                shown = await self._show(row)
+                if shown and shows(row, entry.id):
                     return Press(self, chat_id, subject, entry.id)
                 if self._read(chat_id, subject) is not None:  # the message is not gone
                     row.log = log
                     self._store.save(row)
+                    if shown:  # it shows the entry cut
+                        await self._show(row)
                 return None
         except Exception as e:
             _failed("begin", subject, e)
             return None
 
     async def note(self, chat_id: str, subject: str, text: Linked | str, *,
-                   family: str = "", owner: str = "") -> bool:
-        """A one-line entry `— 13:50 <text>` in the subject's live message; with `family`, only in
-        a row of that family, with `owner`, only in that owner's. Whether the message shows it
-        now: when not, the entry stays in the row for the next edit."""
+                   owner: str = "") -> bool:
+        """A one-line entry `— 13:50 <text>` in the subject's live message; with `owner`, only in
+        that owner's. Whether the message shows it now, whole: when not, the entry stays in the
+        row for the next edit."""
         try:
             async with self._lock:
                 row = self._read(chat_id, subject)
-                if (row is None or (family and row.family != family)
-                        or (owner and row.owner != owner)):
+                if row is None or (owner and row.owner != owner):
                     return False
-                self._append(row, text)
+                entry = self._append(row, text)
                 self._store.save(row)
-                return await self._show(row)
+                return await self._show(row) and shows(row, entry.id)
         except Exception as e:
             _failed("note", subject, e)
             return False
@@ -528,7 +548,7 @@ class LiveMessages:
                 entry.pieces.append(_as_linked(piece))
                 row.touched_at = self._stamp()
                 self._store.save(row)
-                return await self._show(row)
+                return await self._show(row) and shows(row, entry.id)
         except Exception as e:
             _failed("add", subject, e)
             return False
@@ -682,7 +702,8 @@ class Press:
         self._id = entry_id
 
     async def add(self, piece: Linked | str) -> bool:
-        """A result of the press, after the entry's others; whether the message shows it now."""
+        """A result of the press, after the entry's others; whether the message shows it now, the
+        entry whole."""
         return await self._live._add(self._chat_id, self._subject, self._id, piece)
 
     async def end(self) -> None:

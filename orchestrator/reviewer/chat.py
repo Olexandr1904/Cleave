@@ -182,10 +182,12 @@ class ReviewerChat:
                    if (row := self.live.row(self.chat_id, subject)) is not None
                    and row.family != "line"]
         target = max(touched)[1] if touched else pr_subject(scope, number)
-        shown = await self.live.turn(self.chat_id, target, state, line, send, quiet=quiet)
+        # The others first: a card adopted meanwhile carries the target's state, and a clear after
+        # the turn would take it from there.
         for subject in subjects:
             if subject != target:
                 await self.live.clear_turn(self.chat_id, subject)
+        shown = await self.live.turn(self.chat_id, target, state, line, send, quiet=quiet)
         if not (shown or quiet or sent):
             await send(line)
 
@@ -198,22 +200,31 @@ class ReviewerChat:
 
     async def close(self, scope: str, number: int, state: str) -> None:
         """The PR left the board: its line goes, each of its job messages shows `state`, loses its
-        buttons for good and collapses. A run's message is left as it is: its Approve and Drop
-        still act on the run."""
+        buttons for good and collapses. A run's message keeps its text and buttons (its Approve
+        and Drop still act on the run) and loses its turn: none stands on a PR off the board."""
         if self.live is not None:
             for subject in _pr_subjects(scope, number):
                 await self.live.close(self.chat_id, subject, state, family="job")
+            await self.live.clear_turn(self.chat_id, pr_subject(scope, number))
 
     async def poll_line(self, scope: str, line: str) -> None:
         """A poll-failed or readiness-failed line of the repo, anchored to it: with a live layer it
-        replaces the repo's last such line, so a line never repeats."""
+        replaces the repo's last such line, so a line never repeats. It is translated first, out of
+        the layer's lock (a translation can take a model turn), and the row keeps the text sent. A
+        line the layer did not send is sent as without it."""
+        sent = False
+
         async def send(text: str) -> int:
+            nonlocal sent
+            sent = True
             return await self.send(text, scope=scope)
 
         if self.live is None:
             await send(line)
             return
-        await self.live.line(self.chat_id, poll_subject(scope), line, send)
+        line = await self.localize(line)
+        if not await self.live.line(self.chat_id, poll_subject(scope), line, send) and not sent:
+            await send(line)
 
     def moved(self, chat_id: str, owner: str, old_ids: list[int], new_ids: list[int]) -> None:
         """The job family's move handler (LiveMessages.on_move): the job's message was sent again

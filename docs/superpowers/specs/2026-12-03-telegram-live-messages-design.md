@@ -144,12 +144,14 @@ row before it calls Telegram, never raises (it logs the exception's class), and 
 - **`begin(chat_id, subject, label, owner="")`** — a log entry `— 13:50 <label> → ⏳`, returned as a handle
   with `add(piece)` (a result piece, a text with or without links:
   `— 13:50 <label> → pushed 5a6b7c8d9 · replies 1 2 posted`) and `end()` (drops the ⏳). None when the subject
-  has no live message (with `owner`, none of that owner's), or when the entry could not be shown.
-- **`note(chat_id, subject, text, family="", owner="")`** — a log entry that is one line: `— 13:50 <text>`, the
-  text with or without links. With `family`, only in a row of that family; with `owner`, only in that owner's.
-- `begin`, `add` and `note` say whether the message shows the entry now. When the edit failed they say no, and
-  the caller sends today's message instead: an answer never vanishes. An edit Telegram refuses because the
-  message is gone (the operator deleted it) removes the row.
+  has no live message (with `owner`, none of that owner's), or when the entry could not be shown whole (it is
+  taken back out: nothing would end it).
+- **`note(chat_id, subject, text, owner="")`** — a log entry that is one line: `— 13:50 <text>`, the text with
+  or without links. With `owner`, only in that owner's.
+- `begin`, `add` and `note` say whether the message shows the entry now, whole. When the edit failed, or the
+  entry is left out of the text or cut to fit the limit, they say no, and the caller sends today's message
+  instead: an answer never vanishes. A note or a piece they say no to stays in the row for the next edit. An edit
+  Telegram refuses because the message is gone (the operator deleted it) removes the row.
 - **`set_buttons(chat_id, subject, owner, buttons, ids=None)`** — only when the row is that owner's; the keyboard
   and the stored buttons change together. With `ids`, only while the live message is the one of those ids: a
   newer message of the same owner keeps its own buttons.
@@ -171,7 +173,8 @@ row before it calls Telegram, never raises (it logs the exception's class), and 
 - **`close(chat_id, subject, state, family="")`** — the PR left the board: a `line` is deleted with its row; a
   job's or run's message gets `state` as its state line, loses its buttons for good (a later `set_buttons` on the
   closed row does nothing) and collapses. With `family`, a message of another family is left as it is: the
-  reviewer closes job messages only, never a run's.
+  reviewer closes job messages only, never a run's, and then takes the turn off a run's message on the PR
+  (`clear_turn`): no turn stands on a PR that left the board.
 - **`line(chat_id, subject, text, send)`** — send a line and adopt it as a `line` (the repo's poll lines).
 
 **Rendering.** The last part of a message is its text, then, when there is a state or a log:
@@ -230,7 +233,8 @@ message shows it without them. Rows untouched for 30 days are removed.
   `ReviewerReplies` puts an outcome's `brief` into the entry; an outcome without one whose text is one line of
   at most 200 characters goes in whole; any other outcome is sent as today's reply and the entry gets the
   outcome's word ("partly done", "failed", "not verified", "refused"). A progress line only keeps the ⏳.
-  The entry ends when the command has run. A text is translated before it is measured or logged: the log holds
+  The entry ends when the command has run; one that shutdown cuts gets `interrupted: the daemon is shutting
+  down` first. A text is translated before it is measured or logged: the log holds
   final text only. Without a live message of the job's own everything is sent as today.
 - **Briefs.** `PostOutcome` gains `brief`, set only on a clean `posted` whose text says nothing more than the
   brief: `pushed <sha>` (the hash links the commit), `replies <numbers> posted` (each number links its reply),
@@ -251,14 +255,17 @@ message shows it without them. Rows untouched for 30 days are removed.
   of all its turns that stand (`your turn — merge · your turn — resolve_conflicts`;
   `replies in 3 thread(s) — handle them locally`), their lines joined, and the lines of its new turns (none:
   the change is `quiet`). `ReviewerService._finish` sends each through `ReviewerChat.turn`, which picks the PR's
-  message to carry it: the most recently touched job or run message of the PR, else the PR subject's line. A
-  turn the layer could not show (its message was deleted, the store failed), its line not sent, is sent as a
+  message to carry it: the most recently touched job or run message of the PR, else the PR subject's line. The
+  PR's other messages lose their state first, then that message gets it: a card adopted in between carries
+  the turn on instead of having it cleared after. A turn the layer could not show (its message was deleted, the store failed), its line not sent, is sent as a
   line: no later poll sees it new again. A PR whose last such turn went gets `clear_turn`, and so does a PR new
   to the board without such a turn (one back after it left keeps no closed state); a PR that left the board,
   `close` with `the PR is no longer on the board`. The first poll of a repo sends nothing, as today. Without a
   live layer the lines of the new turns are sent one by one, as today.
 - **Poll lines.** The poll-failed and readiness-failed lines go through `line` with the repo's poll subject: a
-  new streak's line replaces the last one.
+  new streak's line replaces the last one. A line is translated before it reaches the layer, out of its lock (a
+  translation can take a model turn), so the row holds the text sent; a line the layer did not send (the store
+  failed before it) is sent as today.
 
 ### Skill flow
 
@@ -268,8 +275,10 @@ message shows it without them. Rows untouched for 30 days are removed.
 - The result note ("Cleave publishes it now …", sent while the run goes on, `SkillRunner._say`) is not adopted:
   it relays the skill's report with what a person must do, and the PR message that follows within minutes would
   delete it unread. It stays an ordinary message. (My call.) Neither is the "worktree left at …" line: it comes
-  after the PR message and would delete the PR's link and the tracker writes left to the operator; nor the
-  "deferred until …" line: it would replace the question the operator may still want to drop.
+  after the PR message and would delete the PR's link; nor the "deferred until …" line: it would replace the
+  question the operator may still want to drop; nor a PR message that leaves tracker writes to the operator
+  (failed, or cut by a restart): the reviewer's first message for the PR would delete the only notice of work
+  only the operator can do. The PR message with nothing left to do is adopted.
 - **Moves.** The `run` family's handler anchors every new id to the run and, when the moved message was the one
   that asked (`ask_message_ids` are its ids), sets `ask_message_ids` to the new ids.
 - **A tap or a reply.** `SkillReplies._answer` for a run becomes a `note` on the run's live message, without the

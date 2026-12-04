@@ -14,7 +14,7 @@ from orchestrator.skillflow import publish as publish_module
 from orchestrator.skillflow.checkout import CheckoutError, SkillCheckout
 from orchestrator.skillflow.prompts import CUT_PREFIX
 from orchestrator.skillflow.runner import SkillRepo
-from tests.unit.skillflow_rig import NOW, PR_URL, SCOPE, T0, TOKEN, Rig
+from tests.unit.skillflow_rig import CHAT_ID, NOW, PR_URL, SCOPE, T0, TOKEN, Rig
 from tests.unit.test_skillflow_checkout import commit, git, make_origin
 
 FIXED = "ACME-1 | fixed | tested: partial | review: xhigh, 1 findings | needs user: no"
@@ -901,6 +901,18 @@ async def test_a_failed_tracker_write_does_not_stop_the_run(tmp_path):
     text = rig.notifier.sent[-1].text
     assert "PR opened, tracker writes left to you" in text and "Tracker: move to In Review failed: RuntimeError" in text
     assert text.endswith("\nMake the failed tracker writes by hand: Cleave does not try them again.")
+
+@pytest.mark.parametrize("fail", [True, False])
+async def test_a_pr_message_with_tracker_writes_left_is_no_live_message(tmp_path, fail):
+    """The reviewer's first message for the PR replaces its live message: the writes only the
+    operator can make would go with it."""
+    rig = ready(tmp_path, standalone=True, live=True)
+    rig.tracker.fail_transition = fail
+    await rig.go()
+    [pr] = rig.notifier.sent
+    assert ("tracker writes left to you" in pr.text) is fail
+    row = rig.live.row(CHAT_ID, "acme/app#5")
+    assert (row is None) if fail else (row.message_ids == [pr.message_id])
 
 async def test_a_project_with_no_tracker_publishes_all_the_same(tmp_path):
     rig = ready(tmp_path, standalone=True)

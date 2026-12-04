@@ -469,7 +469,10 @@ S9. When a skill is Cleave's, fill the environment file yourself. Read
     file outside `config-live/`: `/tmp/<project_id>-<repo_id>.environment.md`.
 
 S10. Write the files in this order (the environment file before the repo's YAML: Cleave
-     refuses a repo's YAML whose environment file is not there):
+     refuses a repo's YAML whose environment file is not there). Whenever at least one file
+     was written in this run, step 4's check runs before the session stops, with the same
+     handling of its result, also when the write stops early (a "no" to writing over the
+     environment file, or an error of its write, after `project.yaml` was written):
      1. A new project only: `project.yaml` as in step 28 (the Jira or Trello skeleton, then
         the shared sections), with `write_project_config`.
      2. When a skill is Cleave's, run:
@@ -479,11 +482,12 @@ S10. Write the files in this order (the environment file before the repo's YAML:
         - `"success": false`, and the `"error"` says the file is already there: ask
           `config-live/projects/<project_id>/repos/<repo_id>.environment.md is already there. Write over it? The old file is kept as a dated copy beside it.`
           Only on yes, run the same command with `--overwrite` added; its `"backup"` is the
-          old file's copy. On no: stop, do not write the repo's YAML, and say what was and
-          was not written.
+          old file's copy. On no: do not write the repo's YAML, say what was and was not
+          written, run step 4's check if a file was written, and stop.
         - `"success": false` with any other error: show it. When it names a missing heading
           or a `<<FILL:` mark, correct the text, save it again and run the command again.
-          Otherwise stop, and do not write the repo's YAML.
+          Otherwise do not write the repo's YAML, run step 4's check if a file was written,
+          and stop.
      3. The repo's YAML, from the skeleton of its forge below, with `write_repo_config`.
      4. Check the config: run
         `.venv/bin/python -m integrations.config.setup_cli check-config --config config-live`

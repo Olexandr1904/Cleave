@@ -363,6 +363,7 @@ TEXTS: dict[str, str] = {
     "nothing to do": "нема чого робити",
     "queued": "поставлено в чергу",
     "refused": "відмовлено",
+    "not run: the daemon is shutting down": "не виконано: демон зупиняється",
     "reply in thread {thread}, then resolve it": "відповідь у треді {thread}, потім тред закрити",
     "reply in thread {thread}, left unresolved": "відповідь у треді {thread}, тред лишається відкритим",
     "answer to review {review}": "відповідь на рев'ю {review}",

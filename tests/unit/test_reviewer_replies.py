@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -1247,7 +1248,19 @@ async def test_a_press_cut_by_shutdown_is_not_left_pending(tmp_path):
     assert entry.pending is False and new_texts(rig) == []  # cancelled: no internal error
 
     await rig.tap("rv_push", rig.job.id, CARD)  # after shutdown: the command never runs
-    assert [e.pending for e in live_row(rig).log] == [False, False] and new_texts(rig) == []
+    entry = live_row(rig).log[-1]
+    assert (entry.label.text, entry.pieces, entry.pending) == (
+        "push", [Linked("not run: the daemon is shutting down")], False)
+    assert new_texts(rig) == []
+
+
+async def test_a_shutdown_right_after_a_tap_leaves_no_press_pending(tmp_path, recwarn):
+    rig = await go_live(address_rig(tmp_path))
+    await rig.replies.handle_callback("rv_push", rig.job.id, CHAT, CARD)
+    await rig.replies.aclose()  # before the task the tap tracked took its first step
+    gc.collect()
+    assert [entry.pending for entry in live_row(rig).log] == [False]
+    assert not [w for w in recwarn if "never awaited" in str(w.message)]
 
 
 async def test_a_one_line_answer_is_a_note_a_long_one_a_message(tmp_path):
@@ -1298,6 +1311,38 @@ async def test_a_claimed_echo_is_deleted_and_answered_on_the_message(tmp_path):
     assert live_row(rig).log[-1].label.text == "Cancelled: nothing was done."
 
 
+async def test_an_echo_that_cannot_be_deleted_still_runs_on_the_message(tmp_path, caplog):
+    rig = await go_live(address_rig(tmp_path))
+    protect(rig)
+    rig.posting.outcomes = PUSH_THEN_REPLIES
+    await rig.tap("rv_pushx", rig.job.id, CARD)
+    echo = 1002
+    rig.tg.fail_delete.add(echo)
+    with caplog.at_level(logging.WARNING, logger="orchestrator.reviewer.replies"):
+        await rig.tap("rv_ok", echo_id(rig.tg.sent[-1][2]), echo)
+    assert "Reviewer echo not deleted: RuntimeError" in caplog.text
+    assert "token 123" not in caplog.text
+    [entry] = live_row(rig).log
+    assert (entry.pieces, entry.pending) == ([PUSH_BRIEF, REPLIES_BRIEF], False)
+    assert new_texts(rig) == [PUSH_ANYWAY_ECHO]
+
+
+async def test_a_yes_on_the_echo_of_a_message_that_is_not_live_is_answered_under_it(tmp_path):
+    rig = await go_live(address_rig(tmp_path))
+    other = rig.add_job("address", 300)  # the same PR and kind; its message was never adopted
+    run = rig.store.run(other.id)
+    run.fix = {"files": [], "protected": [".github/workflows/ci.yml"], "bytes": 0}
+    rig.store.save_run(run)
+    rig.posting.outcomes = PUSH_THEN_REPLIES
+    await rig.tap("rv_pushx", other.id, 300)
+    echo = 1002
+    await rig.tap("rv_ok", echo_id(rig.tg.sent[-1][2]), echo)
+    assert rig.tg.deleted == [] and rig.tg.edits == [] and live_row(rig).log == []
+    assert [(text, kw["reply_to_message_id"]) for _, text, kw in rig.tg.sent[2:]] == [
+        (PUSH_THEN_POST, echo), ("Pushed …", echo),
+        ("Checking before posting: post replies 1 3.", echo), ("Posted …", echo)]
+
+
 async def test_interrupted_posts_are_messages(tmp_path):
     rig = await go_live(Rig(tmp_path))
     posting = Posting(rig.store, ledgers_dir=tmp_path / "ledgers", now=lambda: T1)
@@ -1316,6 +1361,20 @@ async def test_the_dashboard_announcement_is_a_note(tmp_path):
     assert new_texts(rig) == []
     label = live_row(rig).log[-1].label
     assert label == linked("🖥 Dashboard: push — done", [("done", COMMIT_URL)])
+
+
+async def test_a_dashboard_announcement_of_several_lines_stays_a_message(tmp_path):
+    """The dashboard runs "again" with the operator's own text, which the announcement repeats."""
+    rig = await go_live(address_rig(tmp_path))
+    for instruction in ("first line\nsecond line " + "x" * 260, "x" * 200):
+        cmd = ReplyCommand("again", instruction=instruction)
+        await rig.replies.announce_dashboard(rig.job.id, cmd, "queued")
+        assert new_texts(rig)[-1] == f'🖥 Dashboard: again: "{instruction}" — queued'
+        assert rig.tg.sent[-1][2]["reply_to_message_id"] == CARD and live_row(rig).log == []
+    await rig.replies.announce_dashboard(rig.job.id, ReplyCommand("again", instruction="leave 2"),
+                                         "queued")
+    assert len(new_texts(rig)) == 2
+    assert live_row(rig).log[-1].label.text == '🖥 Dashboard: again: "leave 2" — queued'
 
 
 class UkTranslator:

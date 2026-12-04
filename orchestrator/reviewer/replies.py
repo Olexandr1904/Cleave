@@ -251,6 +251,7 @@ class ReviewerReplies:
         """Cancel the tracked tasks and wait for them (shutdown): a post cut short stays `posting` for start(). A
         reply that arrives after this starts nothing."""
         self._closed = True
+        await asyncio.sleep(0)  # a task tracked just now enters its try/finally before the cancel
         tasks = list(self._tasks)
         for task in tasks:
             task.cancel()
@@ -330,7 +331,8 @@ class ReviewerReplies:
             if cmd.action != "text" and press is None:
                 await self._answer(to, self.actions.progress_line(job, cmd))
             started = self._track(to, self._run_and_refresh(job, cmd, to, press))
-            if not started and press is not None:  # shutting down: the command never runs
+            if not started and press is not None:
+                await press.add(tr("not run: the daemon is shutting down"))
                 await press.end()
         else:
             await self._run_and_refresh(job, cmd, to)
@@ -375,9 +377,9 @@ class ReviewerReplies:
         """Tell the chat what a command run from the dashboard did ("🖥 Dashboard: push — done"), in the job's
         language, as a reply to its message (the last part); nothing when the job has no message. A post or push that
         landed, fully or partly, adds the first link of the job's newest Post that did: the one it
-        made. While the job's message is the live one, the line is a note in it instead, the
-        outcome's word linking that. Then the fix message's buttons, as the job's state has them
-        now."""
+        made. While the job's message is the live one, a line that fits one of its log (the
+        command's own text may not) is a note in it instead, the outcome's word linking that. Then
+        the fix message's buttons, as the job's state has them now."""
         job = self._store.job(job_id)
         run = self._store.run(job_id)
         if run is not None and run.message_ids:
@@ -392,7 +394,8 @@ class ReviewerReplies:
                     if post is not None and post.urls:
                         url = post.urls[0]
                 note = linked(text, [(outcome, url)]) if url else text
-                if self._chat is None or not await self._chat.note(job, note):
+                if (self._chat is None or not _one_line(text)
+                        or not await self._chat.note(job, note)):
                     reply = f"{text} {url}" if url else text
                     await self._answer(_To(run.message_ids[-1], job_id), reply, card=False)
         await self.refresh_buttons(job_id)

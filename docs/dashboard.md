@@ -323,6 +323,8 @@ Click **+ New Project** in the toolbar. The wizard runs the [Atlas project-setup
 4. **Notifications** — per-project Telegram chat id (optional; falls back to the global default) and the Telegram language (`English` or `Українська`, preselected with the global one). Left as it is, the project follows the global language; another choice is written into `project.yaml` by Cleave once Atlas has written the file
 5. **Review** — Atlas writes `config-live/projects/<id>/{project,repos/*}.yaml`
 
+The wizard writes the staged flow's config only: no `ticket_flow`, no `skill_flow` and no environment file. To set a repo up on the [skill flow](skill-flow.md), use `/add-project` ([deploy/README.md](../deploy/README.md#skill-flow-host-prerequisites)).
+
 The orchestrator hot-reloads the new project: registers the GitHub adapter, attaches the Jira tracker if it wasn't already attached, extends the Telegram allowlist, and emits `project_loaded` events. No daemon restart.
 
 If validation fails on any step, the wizard stops and tells you what to fix — bad credentials, missing scope, unreachable hosts.

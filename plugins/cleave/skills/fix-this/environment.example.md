@@ -60,6 +60,7 @@ The second command must fail with "no upstream configured".
 - Build: <<FILL: the build command>>
 - Linter: <<FILL: the linter command(s), one call each>>
 - <<FILL: free notes on these commands: how long they take, what the host needs; or drop this line>>
+- Iterate on one test class or file; run the full suite once at the end.
 - After the session, Cleave runs the same test, lint and build commands as its own gates.
 
 ## Running the app

@@ -58,7 +58,8 @@ def test_every_section_a_skill_names_is_a_heading_of_the_template():
 
 def test_the_template_is_marked_where_it_is_to_be_filled():
     text = TEMPLATE.read_text()
-    assert text.count("<<FILL:") >= 10 and text.count("<<FILL:") == text.count(">>")
+    assert text.count("<<FILL:") >= 10
+    assert text.count("<<FILL:") == len(re.findall(r"<<FILL:[^\n]*?>>", text))   # each mark closed on its line
     assert not re.search(r"gradle|android|detekt|installGitHook", text, re.IGNORECASE)
 
 def test_the_plugin_carries_an_example_and_no_environment_file():

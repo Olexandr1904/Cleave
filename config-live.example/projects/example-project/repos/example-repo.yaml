@@ -125,8 +125,8 @@ reviewer:
 # whole: no secret in it.
 # ticket_flow: both            # staged (default) | both | skill
 # skill_flow:
-#   bug_skill: cleave:fix-this          # Cleave's skill for bug tickets
-#   task_skill: cleave:implement-this   # Cleave's skill for every other ticket
+#   bug_skill: cleave:fix-this          # Cleave's skill for bug tickets (the default: may be left out)
+#   task_skill: cleave:implement-this   # Cleave's skill for every other ticket (the default: may be left out)
 #   environment_file: example-repo.environment.md   # beside this YAML
 #   bug_types: [Bug, Defect]
 #   notes_dir: "ai_instructions/{key}"

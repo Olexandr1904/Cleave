@@ -28,11 +28,14 @@ def load_repo(tmp_path, overrides, global_yaml="os: mac\n", project_yaml="projec
     _, projects = load_config(str(tmp_path))
     return projects["p1"].repos["r1"]
 
+BOTH = "# Environment\n\n## What this repo owns\nThe app.\n\n## Shared base layer\nNone.\n"
+
 def environment(tmp_path, name="r1.environment.md"):
-    """An environment file beside the repo's YAML; its name as `environment_file` writes it."""
+    """An environment file beside the repo's YAML, with the sections a Cleave skill needs; its name as
+    `environment_file` writes it."""
     repos = tmp_path / "projects" / "p1" / "repos"
     repos.mkdir(parents=True, exist_ok=True)
-    (repos / name).write_text("# Environment\n")
+    (repos / name).write_text(BOTH)
     return name
 
 
@@ -252,3 +255,49 @@ def test_the_readers_skill_is_no_ticket_skill(tmp_path, name):                  
         load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": {**CLEAVE, name: "cleave:review-plan"}})
     assert str(e.value).startswith(f"skill_flow.{name}: Cleave has no skill 'cleave:review-plan'")
     assert e.value.field == f"skill_flow.{name}"
+
+SKILL_ONLY_DIRS = {"notes_dir": "ai_instructions/{key}", "worktree_dir": ".claude/worktrees/{key}"}
+
+def test_a_repo_that_names_no_skill_gets_cleaves(tmp_path):
+    environment(tmp_path)
+    flow = load_repo(tmp_path, {"ticket_flow": "skill",
+                                "skill_flow": {**SKILL_ONLY_DIRS, "environment_file": "r1.environment.md"}}).skill_flow
+    assert (flow.bug_skill, flow.task_skill) == ("cleave:fix-this", "cleave:implement-this")
+
+def test_the_default_skills_need_the_environment_file(tmp_path):
+    with pytest.raises(ConfigError, match="is needed when a skill is Cleave's") as e:
+        load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": SKILL_ONLY_DIRS})
+    assert e.value.field == "skill_flow.environment_file"
+
+def test_an_empty_skill_name_is_still_refused(tmp_path):                              # guard
+    with pytest.raises(ConfigError) as e:
+        load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": {**VALID, "bug_skill": ""}})
+    assert e.value.field == "skill_flow.bug_skill"
+
+@pytest.mark.parametrize("text, message", [
+    ("## What this repo owns\n", "skill_flow.environment_file lacks the section '## Shared base layer': r1.environment.md"),
+    (BOTH + "<<FILL: the base branch>>\n",
+     "skill_flow.environment_file is not filled in: r1.environment.md still holds <<FILL: the base branch>>"),
+])
+def test_a_cleave_skills_environment_file_must_be_usable(tmp_path, text, message):
+    (tmp_path / "projects" / "p1" / "repos").mkdir(parents=True)
+    (tmp_path / "projects" / "p1" / "repos" / "r1.environment.md").write_text(text)
+    with pytest.raises(ConfigError, match=re.escape(message)) as e:
+        load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": {**CLEAVE}})
+    assert e.value.field == "skill_flow.environment_file"
+
+def test_an_environment_file_that_is_no_text_is_not_read(tmp_path):
+    (tmp_path / "projects" / "p1" / "repos").mkdir(parents=True)
+    (tmp_path / "projects" / "p1" / "repos" / "r1.environment.md").write_bytes(b"\xff\xfe\x00")
+    message = "skill_flow.environment_file not read: r1.environment.md (UnicodeDecodeError)"
+    with pytest.raises(ConfigError, match=re.escape(message)) as e:
+        load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": CLEAVE})
+    assert e.value.field == "skill_flow.environment_file"
+
+def test_a_repos_own_skills_environment_file_is_not_judged(tmp_path):                 # guard
+    repos = tmp_path / "projects" / "p1" / "repos"
+    repos.mkdir(parents=True)
+    (repos / "r1.environment.md").write_text("# Environment\n")
+    flow = load_repo(tmp_path, {"ticket_flow": "skill",
+                                "skill_flow": {**VALID, "environment_file": "r1.environment.md"}}).skill_flow
+    assert flow.environment_path == str(repos / "r1.environment.md")

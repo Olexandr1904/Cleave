@@ -21,6 +21,7 @@ import yaml
 
 logger = logging.getLogger(__name__)
 
+from config.environment_file import environment_problem
 from config.host_os import SUPPORTED_OS
 from config.schemas import (
     AgentBudget,
@@ -998,6 +999,16 @@ def _parse_skill_flow(
     if is_cleave_skill(skill_flow.bug_skill) or is_cleave_skill(skill_flow.task_skill):
         if not environment:
             raise fail("skill_flow.environment_file is needed when a skill is Cleave's", "skill_flow.environment_file")
+        try:
+            problem = environment_problem(environment_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError) as e:
+            raise fail(f"skill_flow.environment_file not read: {environment} ({type(e).__name__})",
+                       "skill_flow.environment_file") from e
+        if problem and problem.startswith("lacks"):
+            raise fail(f"skill_flow.environment_file {problem}: {environment}", "skill_flow.environment_file")
+        if problem:
+            raise fail(f"skill_flow.environment_file is not filled in: {environment} {problem}",
+                       "skill_flow.environment_file")
         # Cleave's skills write the ticket's notes there, whatever the config says.
         if posixpath.normpath(skill_flow.notes_dir) != "ai_instructions/{key}":
             raise fail(f"skill_flow.notes_dir must be 'ai_instructions/{{key}}' when a skill is Cleave's "

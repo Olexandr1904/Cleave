@@ -20,6 +20,8 @@ the PR. The tracker is read-only.
 command-line tool. The environment file says which, and what the app only talks to
 (`environment.md` → What this repo owns). **`<base>` in this skill is the base branch `environment.md`
 names**; `origin/<base>` is its remote-tracking ref.
+Where the base agreed at the stop differs from it (STOP 2's blocker branch), the stop's `Branch` line and Phase 3
+use the agreed one.
 
 **Read `../fix-this/environment.md` before Phase 1.** It holds every project fact this skill needs —
 tracker access, build/test/linter commands, worktree and branch conventions, how to run the app, known

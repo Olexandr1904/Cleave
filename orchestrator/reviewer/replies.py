@@ -341,13 +341,17 @@ class ReviewerReplies:
                                press: Press | None = None) -> None:
         """`actions.run`, its texts answered (with a press, through _told), then, after a post or a
         push that was not refused, the fix message's buttons. The press ends once the command has
-        run, whatever it did or raised."""
+        run, whatever it did or raised; one that shutdown cut says so."""
         try:
             if press is None:
                 result = await self.actions.run(job, cmd, say=functools.partial(self._answer, to))
             else:
                 told = functools.partial(self._told, to, press)
                 result = await self.actions.run(job, cmd, told=told)
+        except asyncio.CancelledError:
+            if press is not None:
+                await press.add(tr("interrupted: the daemon is shutting down"))
+            raise
         finally:
             if press is not None:
                 await press.end()

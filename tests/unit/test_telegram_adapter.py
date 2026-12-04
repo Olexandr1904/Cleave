@@ -537,6 +537,15 @@ class TestEditMessage:
             "chat_id": "123", "message_id": 7, "links": 1, "text": "pushed abc",
         })]
 
+    async def test_an_edit_with_buttons_logs_them(self, caplog):
+        with caplog.at_level(logging.INFO, logger=_LOGGER):
+            await _adapter(AsyncMock()).edit_message(
+                "123", 7, "card", buttons=[Button("Diff", "rv_diff:j1")])
+
+        assert _traffic(caplog) == [("out", "edit", {
+            "chat_id": "123", "message_id": 7, "buttons": {"Diff": "rv_diff:j1"}, "text": "card",
+        })]
+
 
 class TestSendLinksAndReplyTarget:
     async def test_a_send_carries_links(self):

@@ -103,17 +103,36 @@ async def test_nothing_raises_and_no_error_text_is_logged(tmp_path, caplog):
     assert "token 123" not in caplog.text and "RuntimeError" in caplog.text
     assert await live.begin("7", SUBJECT, "push") is None and len(live.row("7", SUBJECT).log) == 1
 
+async def test_a_note_the_message_cannot_show_whole_is_not_shown(tmp_path):
+    live, _, _ = live_rig(tmp_path)
+    await live.adopt("7", SUBJECT, [100], ["x" * 3900], None, owner="job:j1")
+    assert not await live.note("7", SUBJECT, "y" * 200)              # cut: the caller sends it
+    assert live.row("7", SUBJECT).log[-1].label.text == "y" * 200    # held for a later edit
+    assert await live.note("7", SUBJECT, "short")
+
+async def test_a_piece_the_message_cannot_show_whole_is_not_shown(tmp_path):
+    live, _, _ = live_rig(tmp_path)
+    await live.adopt("7", SUBJECT, [100], ["x" * 3900], None, owner="job:j1")
+    press = await live.begin("7", SUBJECT, "push")
+    assert not await press.add("y" * 200)
+    assert live.row("7", SUBJECT).log[-1].pieces[-1].text == "y" * 200
+    other = await live.begin("7", SUBJECT, "post")
+    assert await live.note("7", SUBJECT, "z" * 150)
+    assert not await other.add("w" * 40)          # its entry, older than the note, is left out
+
+async def test_a_press_the_message_cannot_show_whole_is_taken_back_out(tmp_path):
+    live, tg, _ = live_rig(tmp_path)
+    await live.adopt("7", SUBJECT, [100], ["x" * 3900], None, owner="job:j1")
+    await live.turn("7", SUBJECT, "y" * 190, "line", sender(tg))
+    assert await live.begin("7", SUBJECT, "push") is None
+    assert live.row("7", SUBJECT).log == []
+    assert tg.edits[-1][1] == "x" * 3900 + "\n\n→ " + "y" * 190     # shown again without it
+
 async def test_a_message_that_is_gone_loses_its_row(tmp_path):
     live, tg, _ = live_rig(tmp_path)
     await live.adopt("7", SUBJECT, [100], ["card"], None, owner="job:j1")
     tg.gone = {100}                                  # the edit raises RuntimeError("Message to edit not found")
     assert not await live.note("7", SUBJECT, "Approved") and live.row("7", SUBJECT) is None
-
-async def test_a_note_for_a_family_skips_another_familys_row(tmp_path):
-    live, tg, _ = live_rig(tmp_path)
-    await live.adopt("7", SUBJECT, [100], ["card"], None, owner="job:j1")
-    assert not await live.note("7", SUBJECT, "Approved", family="run") and tg.edits == []
-    assert await live.note("7", SUBJECT, "Approved", family="job")
 
 async def test_a_replaces_row_that_waits_is_left_alone(tmp_path):
     live, tg, _ = live_rig(tmp_path)
@@ -469,8 +488,7 @@ async def test_a_press_or_a_note_for_an_owner_skips_another_owners_row(tmp_path)
     assert await live.begin("7", SUBJECT, "push", owner="job:j1") is None
     assert not await live.note("7", SUBJECT, "x", owner="job:j1") and tg.edits == []
     assert await live.begin("7", SUBJECT, "push", owner="job:j2") is not None
-    assert not await live.note("7", SUBJECT, "x", owner="job:j2", family="run")
-    assert await live.note("7", SUBJECT, "x", owner="job:j2", family="job")
+    assert await live.note("7", SUBJECT, "x", owner="job:j2")
 
 async def test_an_undone_move_is_cleaned_up_when_its_row_cannot_be_saved_back(tmp_path, monkeypatch,
                                                                               caplog):

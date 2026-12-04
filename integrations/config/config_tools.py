@@ -346,6 +346,26 @@ _GITLAB_TREE_PER_PAGE = 100
 _GITLAB_TREE_MAX_PAGES = 10
 
 
+class _UnexpectedBody(Exception):
+    """A forge answered 200 with a body not of the shape its API gives."""
+
+
+def _json(response: httpx.Response) -> Any:
+    try:
+        return response.json()
+    except ValueError:
+        raise _UnexpectedBody from None
+
+
+def _entries(body: Any, *fields: str) -> list[dict[str, Any]]:
+    """`body` when it is a list of objects in which each of `fields` is a string."""
+    if not isinstance(body, list) or not all(
+        isinstance(e, dict) and all(isinstance(e.get(f), str) for f in fields) for e in body
+    ):
+        raise _UnexpectedBody
+    return body
+
+
 def _skill_names(paths: list[str]) -> list[str]:
     """The sorted `<name>` of each `<name>/SKILL.md` among file paths given relative to `.claude/skills`."""
     return sorted({p.split("/")[0] for p in paths if p.count("/") == 1 and p.endswith("/SKILL.md")})
@@ -405,30 +425,36 @@ async def _github_repo_skills(token: str, owner: str, repo: str, branch: str) ->
                 return _github_failure(found, f"branch '{branch}' of {owner}/{repo}")
             if response.status_code != 200:
                 return _github_failure(response, f".claude in {where}")
-            listing = response.json()
+            listing = _json(response)
             if isinstance(listing, dict):
                 # .claude is not a directory: a file holds no .claude/skills; anything else cannot be told.
                 if listing.get("type") == "file":
                     return {"success": True, "skills": []}
-                return {"success": False, "error": f".claude in {where} is a {listing.get('type')}"}
-            skills = next((e for e in listing if e.get("name") == "skills"), None)
+                if isinstance(listing.get("type"), str):
+                    return {"success": False, "error": f".claude in {where} is a {listing['type']}"}
+                raise _UnexpectedBody
+            skills = next((e for e in _entries(listing, "name", "type") if e["name"] == "skills"), None)
             if skills is None:
                 return {"success": True, "skills": []}
-            if skills.get("type") != "dir":
+            if skills["type"] != "dir":
                 return {"success": False, "error": f".claude/skills in {where} is a {skills.get('type')}, "
                                                    f"not a directory"}
+            if not isinstance(skills.get("sha"), str):
+                raise _UnexpectedBody
             response = await client.get(
                 f"{base}/git/trees/{quote(skills['sha'], safe='')}", params={"recursive": "1"},
             )
             if response.status_code != 200:
                 return _github_failure(response, f".claude/skills in {where}")
-            tree = response.json()
+            tree = _json(response)
+            if not isinstance(tree, dict):
+                raise _UnexpectedBody
+            entries = _entries(tree.get("tree"), "path", "type")
             if tree.get("truncated"):
                 return {"success": False, "error": f"GitHub cut short the tree of .claude/skills in {where}"}
-            return {
-                "success": True,
-                "skills": _skill_names([e["path"] for e in tree.get("tree", []) if e.get("type") == "blob"]),
-            }
+            return {"success": True, "skills": _skill_names([e["path"] for e in entries if e["type"] == "blob"])}
+    except _UnexpectedBody:
+        return {"success": False, "error": f"GitHub answered for {where} with an unexpected body"}
     except httpx.TimeoutException:
         return {"success": False, "error": "Connection to GitHub timed out"}
     except httpx.RequestError as e:
@@ -446,14 +472,15 @@ async def _gitlab_repo_skills(token: str, project_id: str, url: str, branch: str
         ) as client:
             # The whole of .claude, so that the skills entry's own type is seen: GitLab may answer a tree
             # request for a path that is a file with 200 and [], which must not read as "no skills".
+            # The pages are read by count, not by header (a proxy or GitLab.com may drop x-next-page): a full page
+            # is always followed by the next one, a short or empty page ends the listing.
             entries: list[dict[str, Any]] = []
-            page = "1"
-            for _ in range(_GITLAB_TREE_MAX_PAGES):
+            for page in range(1, _GITLAB_TREE_MAX_PAGES + 1):
                 response = await client.get(f"{base}/tree", params={
                     "path": ".claude", "ref": branch, "recursive": "true",
                     "per_page": _GITLAB_TREE_PER_PAGE, "page": page,
                 })
-                if response.status_code == 404 and page == "1":
+                if response.status_code == 404 and page == 1:
                     break
                 if response.status_code != 200:
                     return {
@@ -461,9 +488,9 @@ async def _gitlab_repo_skills(token: str, project_id: str, url: str, branch: str
                         "error": f"GitLab returned HTTP {response.status_code} for .claude in {where}",
                         "status": response.status_code,
                     }
-                entries += response.json()
-                page = response.headers.get("x-next-page", "")
-                if not page:
+                listed = _entries(_json(response), "path", "type")
+                entries += listed
+                if len(listed) < _GITLAB_TREE_PER_PAGE:
                     break
             else:
                 return {"success": False, "error": f"GitLab's listing of .claude in {where} runs past "
@@ -486,17 +513,21 @@ async def _gitlab_repo_skills(token: str, project_id: str, url: str, branch: str
                     "status": found.status_code,
                 }
             kinds = {e["path"]: e["type"] for e in entries}
-            if ".claude/skills" not in kinds:
+            prefix = ".claude/skills/"
+            # A path under .claude/skills proves the directory as well as its own entry does: the recursive
+            # listing is not documented to name directories.
+            if ".claude/skills" not in kinds and not any(p.startswith(prefix) for p in kinds):
                 return {"success": True, "skills": []}
-            if kinds[".claude/skills"] != "tree":
+            if kinds.get(".claude/skills", "tree") != "tree":
                 return {"success": False, "error": f".claude/skills in {where} is a {kinds['.claude/skills']}, "
                                                    f"not a directory"}
-            prefix = ".claude/skills/"
             return {
                 "success": True,
                 "skills": _skill_names([p[len(prefix):] for p, k in kinds.items()
                                         if k == "blob" and p.startswith(prefix)]),
             }
+    except _UnexpectedBody:
+        return {"success": False, "error": f"GitLab answered for {where} with an unexpected body"}
     except httpx.TimeoutException:
         return {"success": False, "error": f"Connection to {url} timed out"}
     except httpx.RequestError as e:

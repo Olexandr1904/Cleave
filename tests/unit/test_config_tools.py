@@ -714,30 +714,84 @@ async def test_gitlab_list_repo_skills_a_branch_with_a_slash_is_looked_up():
     assert tree.calls.last.request.url.params["ref"] == "release/1.0"
 
 
+def _full_page(entries: list[dict]) -> list[dict]:
+    """`entries` padded with other files of .claude to a full page of 100."""
+    return entries + [{"path": f".claude/agents/a{i}.md", "type": "blob"} for i in range(100 - len(entries))]
+
+
 @respx.mock
 async def test_gitlab_list_repo_skills_every_page_is_read():
     pages = {
-        "1": (_gitlab_claude_tree([("fix-this", "tree"), ("fix-this/SKILL.md", "blob")]), "2"),
-        "2": ([{"path": ".claude/skills/implement-this/SKILL.md", "type": "blob"}], ""),
+        "1": _full_page(_gitlab_claude_tree([("fix-this", "tree"), ("fix-this/SKILL.md", "blob")])),
+        "2": [{"path": ".claude/skills/implement-this/SKILL.md", "type": "blob"}],
     }
-
-    def page(request):
-        body, next_page = pages[request.url.params["page"]]
-        return httpx.Response(200, json=body, headers={"x-next-page": next_page})
-
-    respx.get(host="gitlab.example.com", path=f"{GL_REPO}/tree").mock(side_effect=page)
+    respx.get(host="gitlab.example.com", path=f"{GL_REPO}/tree").mock(
+        side_effect=lambda request: httpx.Response(200, json=pages[request.url.params["page"]]),
+    )
     assert await _gitlab_skills() == {"success": True, "skills": ["fix-this", "implement-this"]}
 
 
 @respx.mock
-async def test_gitlab_list_repo_skills_too_many_pages_fail():
+async def test_gitlab_list_repo_skills_a_full_page_without_a_next_page_header_is_not_the_end():
+    pages = {"1": _full_page([]), "2": _gitlab_claude_tree([("fix-this", "tree"), ("fix-this/SKILL.md", "blob")])}
     respx.get(host="gitlab.example.com", path=f"{GL_REPO}/tree").mock(
-        side_effect=lambda request: httpx.Response(
-            200, json=_gitlab_claude_tree(), headers={"x-next-page": str(int(request.url.params["page"]) + 1)},
-        )
+        side_effect=lambda request: httpx.Response(200, json=pages[request.url.params["page"]]),
     )
+    assert await _gitlab_skills() == {"success": True, "skills": ["fix-this"]}
+
+
+@respx.mock
+async def test_gitlab_list_repo_skills_too_many_pages_fail():
+    respx.get(host="gitlab.example.com", path=f"{GL_REPO}/tree").respond(200, json=_full_page(_gitlab_claude_tree()))
     result = await _gitlab_skills()
     assert result["success"] is False and "pages" in result["error"]
+
+
+@respx.mock
+async def test_gitlab_list_repo_skills_a_listing_of_blobs_only_proves_the_directory():
+    respx.get(host="gitlab.example.com", path=f"{GL_REPO}/tree").respond(
+        200, json=[{"path": ".claude/skills/fix-this/SKILL.md", "type": "blob"}],
+    )
+    assert await _gitlab_skills() == {"success": True, "skills": ["fix-this"]}
+
+
+@pytest.mark.parametrize("claude,tree", [
+    ("not json", None),
+    ({"message": "x"}, None),  # neither a listing nor a file
+    ([{"type": "dir", "sha": "5k111"}], None),  # an entry without its name
+    ([{"name": "skills", "type": "dir"}], None),  # the skills directory without its sha
+    (_github_claude_dir(), "not json"),
+    (_github_claude_dir(), [{"path": "fix-this/SKILL.md", "type": "blob"}]),  # an array where an object is
+    (_github_claude_dir(), {"sha": "5k111", "truncated": False}),  # a tree without its tree
+    (_github_claude_dir(), {"tree": [{"type": "blob"}], "truncated": False}),  # an entry without its path
+])
+@respx.mock
+async def test_github_list_repo_skills_an_unexpected_body_is_not_none(claude, tree):
+    def body(value):
+        return httpx.Response(200, text=value) if isinstance(value, str) else httpx.Response(200, json=value)
+
+    respx.get(host="api.github.com", path=f"{GH_REPO}/contents/.claude").mock(return_value=body(claude))
+    respx.get(host="api.github.com", path=f"{GH_REPO}/git/trees/5k111").mock(return_value=body(tree))
+    respx.get(host="api.github.com", path=f"{GH_REPO}/branches/main").respond(200, json={"name": "main"})
+    result = await _github_skills()
+    assert result == {"success": False, "error": "GitHub answered for acme/app at 'main' with an unexpected body"}
+
+
+@pytest.mark.parametrize("listing", [
+    "not json",
+    {},  # an object where an array is
+    {"message": "x"},
+    [{"type": "blob"}],  # an entry without its path
+    [{"path": ".claude/skills", "type": None}],
+])
+@respx.mock
+async def test_gitlab_list_repo_skills_an_unexpected_body_is_not_none(listing):
+    response = (httpx.Response(200, text=listing) if isinstance(listing, str)
+                else httpx.Response(200, json=listing))
+    respx.get(host="gitlab.example.com", path=f"{GL_REPO}/tree").mock(return_value=response)
+    respx.get(host="gitlab.example.com", path=f"{GL_REPO}/branches/main").respond(200, json={"name": "main"})
+    result = await _gitlab_skills()
+    assert result == {"success": False, "error": "GitLab answered for project 12345 at 'main' with an unexpected body"}
 
 
 @respx.mock

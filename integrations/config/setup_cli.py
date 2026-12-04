@@ -144,8 +144,8 @@ def _check_config(args: argparse.Namespace) -> dict[str, Any]:
     referenced = {name for path in Path(args.config).rglob("*.yaml") if path.is_file()
                   for name in ENV_VAR_PATTERN.findall(path.read_text(encoding="utf-8", errors="replace"))}
     secrets = {**{name: os.environ[name] for name in referenced if name in os.environ}, **added}
-    os.environ.update(added)
     try:
+        os.environ.update(added)
         _, projects = load_config(args.config)
     except ConfigError as e:
         return {"success": False, "error": _without(str(e), secrets), "field": e.field or None,

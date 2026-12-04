@@ -137,7 +137,8 @@ R6. Go to Phase 3, step 10.
     - Do not offer `both`: it is set by hand.
     - On `skill`: go to **The skill flow** below. Steps 11–32 are not run.
     - On `staged`, a new project: go on with step 11.
-    - On `staged`, one more repo in a project that exists: go on with step 11, but do not run
+    - On `staged`, one more repo in a project that exists: go on with step 11, but do not ask
+      step 22 (its answer goes only into `project.yaml`, which is not written), do not run
       step 28 and do not call `write_project_config` in step 30; list only the variables of
       this repo in step 32.
 11. **If GitHub:**
@@ -326,6 +327,11 @@ Run every command below from Cleave's checkout (the directory that holds `config
 S1. A new project only: ask the repo ID and display name (as in R2), refuse a taken repo ID
     (as in R3), ask the tracker label (as in R4) and check it against the trigger labels of
     Phase 2 (as in R5). One more repo in a project that exists: skip S1, R2–R5 asked these.
+    When the operator chose **overwrite** in step 2, R3's refusal leaves out the files of the
+    project being overwritten: its own repo IDs may be given again. Before each file of that
+    project that is already there is written over (`project.yaml`, a repo's YAML), ask
+    `<the file's path> is already there. Write over it?` and write it only on yes; the
+    environment file is asked about as S10, step 2 says (`--overwrite`).
 
 S2. Ask the forge's questions, one at a time:
     - **GitHub:** **owner** (org or user); **repo name**; **env var for token**
@@ -583,6 +589,8 @@ S12. End with one message that holds:
      - what is left on the host, in these words:
        `Clone the skill checkout by hand, as a full clone (no --depth), to <the directory of reviewer.db>/skill/repos/<project_id>/<repo_id> — with the default database, ~/CleaveData/reviewer/skill/repos/<project_id>/<repo_id>.`
        `Place in it: <the files of S7.8>.` (leave this line out when there are none)
+       When a skill is the repo's own, also say
+       `The repo's own skill reads its own environment file in the checkout, not the one Cleave's skills read.`
        `Then follow deploy/README.md, section "Skill flow: host prerequisites".`
        `The repo is served after a restart of the daemon.`
 
@@ -651,9 +659,9 @@ past any failing check.
 
 On the skill flow, these take their place:
 
-1. Tracker: for a new project, the check of Phase 2 (`validate_jira` or `validate_trello`),
-   which the operator may skip as there. For one more repo in a project that exists, no
-   tracker check is run.
+1. Tracker: for a new project, the result of the check of Phase 2 (`validate_jira` or
+   `validate_trello`), or that the operator skipped it there; it is reported, not run again.
+   For one more repo in a project that exists, no tracker check is run.
 2. Forge: the `list-repo-skills` result of step S3 is the forge check. A look that failed
    (**could not look**) is reported with its error; it does not stop the setup and does
    not make the status `fail`.
@@ -667,6 +675,9 @@ end of the report, include exactly one of these lines:
 
 - `status: pass` — all health checks passed.
 - `status: fail` — one or more checks failed.
+
+On the skill flow, a look for the repo's own skills that failed (**could not look**) is
+reported as a warning; it does not make the status `fail`.
 
 The orchestrator parses this line to determine stage outcome.
 

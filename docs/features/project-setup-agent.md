@@ -9,6 +9,21 @@
 
 A BMAD-style agent (`project-setup-agent`, codename Atlas) that onboards new projects into the Cleave pipeline through guided conversational setup. Atlas collects project details (Jira, VCS, CI/CD, quality gates, Telegram), validates credentials against live APIs, and writes the YAML config files to `config-live/`. The agent supports three operations: **add**, **list**, and **remove**.
 
+## The skill flow in `/add-project`
+
+Since 2026-12-04 the Add flow of `/add-project` (`agents/project-setup-agent.md`, `.claude/commands/add-project.md`) also sets a repo up on the [skill flow](../skill-flow.md):
+
+- **One more repo.** For a project id that exists, a fourth choice beside overwrite, another id and abort: add a repo to it. That path asks no tracker questions and writes no `project.yaml`. It refuses, before any other question, a repo id that this or any other project already has, and a tracker label another repo of the project routes by; when the label is not one of the project's trigger labels, it says what a ticket must then carry to be taken.
+- **The flow.** After GitHub or GitLab, it asks which flow: `skill` (the default) or `staged`, which goes on as before. `both` is not offered: it is set by hand.
+- **The skill path.** It looks for the repo's own skills (below) and says what it found before any question about skills: with none, `The repo has no skills of its own (.claude/skills/ on <branch>). Cleave's skills will be used: cleave:fix-this for bugs, cleave:implement-this for tasks.`; with some, their names; when it could not look, the reason, and never that there are none. With some, or after a failed look, it asks the skill for bugs and for tasks, Cleave's as the default, and says that a repo's own skill gets no plan review. It asks the repo's facts once, shows the summary and, on the operator's yes, writes `project.yaml` (a new project only), the environment file when a skill is Cleave's (filled from the plugin's template), then the repo's YAML with `ticket_flow: skill` and both skills written out by name. It ends with what is left on the host: the checkout to clone, the files to place in it, the host steps of `deploy/README.md`, and a restart. On GitLab it asks the project's path (`group/app`) and writes no clone URL.
+- **The two tools**, functions of `integrations/config/config_tools.py`, not registered in the tool sandbox:
+  - `list_repo_skills(provider, token, *, branch, owner, repo, project_id, url)`: the sorted names of the directories under `.claude/skills/` that hold a `SKILL.md` at `branch`, read through the forge's API (GitHub, GitLab). An empty list only when the forge showed that the branch is there and holds no `.claude/skills`; every look that failed is `{"success": False, "error": …}`.
+  - `write_environment_file(config_dir, project_id, repo_id, content, overwrite=False)`: writes `projects/<project_id>/repos/<repo_id>.environment.md`. It refuses a bad id, a text that lacks one of the two headings or still holds a `<<FILL:` mark, and a file already there; with `overwrite`, which the agent passes only after the operator's yes to that file by name, it first copies the old file to `<name>.bak-<YYYY-MM-DD>` beside it.
+- **The command.** The slash command's session runs them as `python -m integrations.config.setup_cli list-repo-skills …` and `… write-environment-file …` (the command lines are in the module's docstring), each printing one JSON object. `list-repo-skills` takes the token from the process environment variable `--token-var` names, else from that one name in `--env-file` (default `.env`), and never prints it. The session never reads `.env`: with the tokens only there, the look for the repo's skills works, but the tracker check of a new project can only be skipped, as there is no tracker command.
+- **Not tried on GitLab.** The GitLab side of the skill path and of `list_repo_skills` is covered by tests on fakes only: there was no GitLab repo to try it on.
+
+The dashboard's New Project wizard (orchestrator mode) is unchanged: it writes the staged flow's config only.
+
 ## Requirements
 
 - FR1: Config tools module (`integrations/config/config_tools.py`) providing CRUD operations against `config-live/projects/`
@@ -87,3 +102,4 @@ A BMAD-style agent (`project-setup-agent`, codename Atlas) that onboards new pro
 | 2026-04-15 | Task 10 implemented: Atlas orchestrator-mode flow in prompt; added new section "Operation: Add (orchestrator mode)" with non-interactive dashboard-driven setup; updated trigger_label references to trigger_labels (plural) in CLI-mode and YAML skeleton |
 | 2026-04-15 | Task 10 follow-up: restored `{trigger_labels}` placeholder in project.yaml skeleton (was inadvertently hardcoded to `["ai-pipeline"]`) |
 | 2026-04-15 | Task 23: production `_production_atlas_fn` wired in `main.py`; wraps `SetupWorkspace` in a `Workspace` shim and dispatches to `AgentRuntime.execute("project-setup-agent", ...)`. `create_app` now accepts `atlas_fn` as a direct kwarg. |
+| 2026-12-04 | The skill flow in `/add-project`: one more repo in a project that exists, the flow question (`skill` default, or `staged`), the skill path; `list_repo_skills` and `write_environment_file` in `config_tools.py`, run through `integrations/config/setup_cli.py` |

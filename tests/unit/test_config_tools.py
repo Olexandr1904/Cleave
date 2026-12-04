@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 
 import pytest
 import yaml
@@ -25,6 +26,7 @@ from integrations.config.config_tools import (
     validate_jenkins,
     validate_trello,
     list_repo_skills,
+    write_environment_file,
 )
 
 
@@ -800,3 +802,65 @@ async def test_list_repo_skills_refuses_an_unknown_provider():
     result = await list_repo_skills("bitbucket", "test-token", branch="main", owner="acme", repo="app")
     assert result["success"] is False and "bitbucket" in result["error"]
     assert not route.called
+
+
+# --- write_environment_file ---
+
+BOTH = "## What this repo owns\nthe app\n\n## Shared base layer\nnone\n"
+
+
+def _environment_path(tmp_path: Path) -> Path:
+    return tmp_path / "projects" / "acme" / "repos" / "app.environment.md"
+
+
+def test_the_file_is_written_beside_the_repos_yaml(tmp_path):
+    result = write_environment_file(str(tmp_path), "acme", "app", BOTH)
+    path = _environment_path(tmp_path)
+    assert result == {"success": True, "path": str(path), "backup": None} and path.read_text() == BOTH
+
+
+@pytest.mark.parametrize("project, repo", [("../x", "app"), ("acme", "a/b"), ("", "app"), ("acme", "app\n")])
+def test_a_bad_id_is_refused(tmp_path, project, repo):
+    with pytest.raises(ValueError):
+        write_environment_file(str(tmp_path), project, repo, BOTH)
+    assert list(tmp_path.rglob("*")) == []
+
+
+@pytest.mark.parametrize("text, error", [("## What this repo owns\n", "lacks the section '## Shared base layer'"),
+                                         (BOTH + "<<FILL: x>>", "still holds <<FILL: x>>")])
+def test_a_text_that_is_no_environment_file_is_refused(tmp_path, text, error):
+    result = write_environment_file(str(tmp_path), "acme", "app", text)
+    assert result == {"success": False, "path": str(_environment_path(tmp_path)), "error": error}
+    assert not _environment_path(tmp_path).exists()
+
+
+def test_a_file_that_is_there_is_not_written_over(tmp_path):
+    write_environment_file(str(tmp_path), "acme", "app", BOTH)
+    result = write_environment_file(str(tmp_path), "acme", "app", BOTH + "more\n")
+    assert result == {
+        "success": False,
+        "path": str(_environment_path(tmp_path)),
+        "error": "already there: write over it only after the operator's yes",
+    }
+    assert _environment_path(tmp_path).read_text() == BOTH
+
+
+def test_with_overwrite_the_old_file_is_kept_as_a_dated_copy(tmp_path):
+    write_environment_file(str(tmp_path), "acme", "app", BOTH)
+    result = write_environment_file(str(tmp_path), "acme", "app", BOTH + "new\n", overwrite=True)
+    path = _environment_path(tmp_path)
+    backup = path.with_name(f"app.environment.md.bak-{date.today().isoformat()}")
+    assert result == {"success": True, "path": str(path), "backup": str(backup)}
+    assert backup.read_text() == BOTH and path.read_text() == BOTH + "new\n"
+
+
+def test_a_second_overwrite_on_one_day_keeps_both_copies(tmp_path):
+    write_environment_file(str(tmp_path), "acme", "app", BOTH)
+    write_environment_file(str(tmp_path), "acme", "app", BOTH + "second\n", overwrite=True)
+    result = write_environment_file(str(tmp_path), "acme", "app", BOTH + "third\n", overwrite=True)
+    path = _environment_path(tmp_path)
+    first = path.with_name(f"app.environment.md.bak-{date.today().isoformat()}")
+    second = path.with_name(f"app.environment.md.bak-{date.today().isoformat()}-2")
+    assert result["backup"] == str(second)
+    assert first.read_text() == BOTH and second.read_text() == BOTH + "second\n"
+    assert path.read_text() == BOTH + "third\n"

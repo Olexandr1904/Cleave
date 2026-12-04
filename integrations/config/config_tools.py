@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import shutil
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -17,6 +17,7 @@ import httpx
 import yaml
 
 from config.config_loader import ConfigError, resolve_env_vars
+from config.environment_file import environment_problem
 
 PROJECT_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 VALIDATE_TIMEOUT = 15
@@ -189,6 +190,47 @@ def write_repo_config(
     repo_file.write_text(yaml_content, encoding="utf-8")
 
     return {"success": True, "path": str(repo_file)}
+
+
+def write_environment_file(config_dir: str, project_id: str, repo_id: str, content: str,
+                           overwrite: bool = False) -> dict[str, Any]:
+    """Write projects/<project_id>/repos/<repo_id>.environment.md, beside the repo's YAML.
+
+    Raises:
+        ValueError: If project_id or repo_id is not wholly alphanumerics, hyphens, or underscores.
+
+    Returns:
+        {"success": True, "path", "backup": None | str}, or {"success": False, "path", "error"} for a text
+        environment_problem refuses and for a file already there without `overwrite`. With `overwrite`, the old
+        file is first copied to <name>.bak-<YYYY-MM-DD> (the local date; -2, -3... when that name is taken).
+    """
+    for what, value in (("project_id", project_id), ("repo_id", repo_id)):
+        if not PROJECT_ID_PATTERN.fullmatch(value):
+            raise ValueError(
+                f"Invalid {what} {value!r}: must contain only alphanumerics, hyphens, and underscores."
+            )
+
+    path = Path(config_dir) / "projects" / project_id / "repos" / f"{repo_id}.environment.md"
+    problem = environment_problem(content)
+    if problem:
+        return {"success": False, "path": str(path), "error": problem}
+
+    backup = None
+    if path.exists():
+        if not overwrite:
+            return {"success": False, "path": str(path),
+                    "error": "already there: write over it only after the operator's yes"}
+        stem = f"{path.name}.bak-{date.today().isoformat()}"
+        backup = path.with_name(stem)
+        n = 2
+        while backup.exists():
+            backup = path.with_name(f"{stem}-{n}")
+            n += 1
+        shutil.copyfile(path, backup)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return {"success": True, "path": str(path), "backup": str(backup) if backup else None}
 
 
 def remove_project(config_dir: str, project_id: str) -> dict[str, Any]:

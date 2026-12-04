@@ -930,7 +930,7 @@ Runner (`tests/unit/test_skillflow_runner.py`, a rig with a live layer): a waiti
 
 ## Changed during execution
 
-The reviews changed these against the task texts above; the code and the spec follow them, the task texts do not.
+The reviews changed these against the task texts above. The code is the reference: the design follows it where it describes the behaviour, and the task texts do not.
 
 - Task 3: `adopt` merges the logs of every row it takes over (rows oldest-touched first; the own row's entries keep their ids, carried ones get new ids and lose ⏳) and takes the first state among them; it edits the new message's footer first and retires the old messages afterwards, also when that edit failed.
 - Task 3: `adopt` takes `take=None`, asked under the layer's lock about each `replaces` row (never the subject's own); `begin` and `note` take `owner=""`, checked under the lock, so a press or a note never lands in a newer owner's message; `ReviewerChat.card` names every other kind in `replaces` and passes `take`.
@@ -948,3 +948,9 @@ The reviews changed these against the task texts above; the code and the spec fo
 - Task 8: a turn that is not quiet and that the layer could not show, its line not sent by the layer, is sent as a message by `ReviewerChat.turn`.
 - Task 9: a taken run keeps Drop: `SkillChat.settle` leaves the message that asked Drop alone while the run can still be dropped, and removes the buttons once it cannot, through `LiveMessages.set_buttons(..., ids=run.ask_message_ids)` (the new `ids=None`), so a newer message of the run keeps its own buttons.
 - Task 9: the `deferred until` line is not adopted (its outbox entry is `"live": False`): it would replace the question the operator may still want to drop.
+- Final review: a standalone run's PR message that leaves tracker writes to the operator (failed, or cut by a restart) is not adopted (`live=False`): the reviewer's first message for the PR would delete the only notice of them. The PR message with nothing left to do still is.
+- Final review: `ReviewerChat.close` ends with `clear_turn` on the PR subject, so a run's message on a PR that left the board loses its turn; its text and buttons stay.
+- Final review: `begin`, `note` and `Press.add` say no when the entry they wrote is left out of the text or cut to fit (`tg_live.shows`, beside `render`); the caller sends today's reply. A note or a piece stays in the row; a press entry is taken back out and the message shown again without it.
+- Final review: `ReviewerChat.turn` clears the PR's other subjects before it calls `live.turn` on its target, so a card adopted in between carries the turn on instead of having it cleared after.
+- Final review: `ReviewerChat.poll_line` translates the line before `live.line` (out of the layer's lock; the row holds the text sent), and sends it as without a layer when the layer returned no and never called its `send`.
+- Final review: a press that shutdown cancels gets the piece `interrupted: the daemon is shutting down` before it ends.

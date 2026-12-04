@@ -141,24 +141,24 @@ row before it calls Telegram, never raises (it logs the exception's class), and 
   message); when it is one of `replaces` it is left alone. `take`, when given, is asked under the layer's lock
   about each `replaces` row and can leave it alone (the reviewer leaves a job message of another kind that still
   has a button to press).
-- **`begin(chat_id, subject, label, owner="")`** — a log entry `— 13:50 <label> → ⏳`, returned as a handle
-  with `add(piece)` (a result piece, a text with or without links:
+- **`begin(chat_id, subject, label, *, owner="")`** — a log entry `— 13:50 <label> → ⏳`, returned as a
+  handle with `add(piece)` (a result piece, a text with or without links:
   `— 13:50 <label> → pushed 5a6b7c8d9 · replies 1 2 posted`) and `end()` (drops the ⏳). None when the subject
   has no live message (with `owner`, none of that owner's), or when the entry could not be shown whole (it is
   taken back out: nothing would end it).
-- **`note(chat_id, subject, text, owner="")`** — a log entry that is one line: `— 13:50 <text>`, the text with
-  or without links. With `owner`, only in that owner's.
+- **`note(chat_id, subject, text, *, owner="")`** — a log entry that is one line: `— 13:50 <text>`, the text
+  with or without links. With `owner`, only in that owner's.
 - `begin`, `add` and `note` say whether the message shows the entry now, whole. When the edit failed, or the
   entry is left out of the text or cut to fit the limit, they say no, and the caller sends today's message
-  instead: an answer never vanishes. A note or a piece they say no to stays in the row for the next edit. An edit
-  Telegram refuses because the message is gone (the operator deleted it) removes the row.
-- **`set_buttons(chat_id, subject, owner, buttons, ids=None)`** — only when the row is that owner's; the keyboard
-  and the stored buttons change together. With `ids`, only while the live message is the one of those ids: a
-  newer message of the same owner keeps its own buttons.
+  instead: an answer never vanishes. A note or a piece they say no to stays in the row for the next edit. An
+  edit Telegram refuses because the message is gone (the operator deleted it) removes the row.
+- **`set_buttons(chat_id, subject, owner, buttons, *, ids=None)`** — only when the row is that owner's; the
+  keyboard and the stored buttons change together. With `ids`, only while the live message is the one of those
+  ids: a newer message of the same owner keeps its own buttons.
 - **`collapse(chat_id, subject, owner)`** — the body becomes `short`: every part but the last is deleted, the
   last is edited. Nothing when `short` is empty or the row is another owner's.
-- **`turn(chat_id, subject, state, line, send, quiet=False)`** — the PR's turns changed. `send(line)` sends the
-  full turn line as today and returns its message id.
+- **`turn(chat_id, subject, state, line, send, *, quiet=False)`** — the PR's turns changed. `send(line)` sends
+  the full turn line as today and returns its message id.
   - No row, or the row is a `line`: the line is sent and adopted as a `line` (the old line is retired). The
     row keeps `state` without showing it (a line is its own state), so a job's message that replaces the line
     shows the turn.
@@ -170,9 +170,9 @@ row before it calls Telegram, never raises (it logs the exception's class), and 
     edited in place, a line's text is edited in place.
 - **`clear_turn(chat_id, subject)`** — the turn is gone: a `line` is deleted with its row; a job's or run's
   message loses its state line, silently.
-- **`close(chat_id, subject, state, family="")`** — the PR left the board: a `line` is deleted with its row; a
-  job's or run's message gets `state` as its state line, loses its buttons for good (a later `set_buttons` on the
-  closed row does nothing) and collapses. With `family`, a message of another family is left as it is: the
+- **`close(chat_id, subject, state, *, family="")`** — the PR left the board: a `line` is deleted with its row;
+  a job's or run's message gets `state` as its state line, loses its buttons for good (a later `set_buttons` on
+  the closed row does nothing) and collapses. With `family`, a message of another family is left as it is: the
   reviewer closes job messages only, never a run's, and then takes the turn off a run's message on the PR
   (`clear_turn`): no turn stands on a PR that left the board.
 - **`line(chat_id, subject, text, send)`** — send a line and adopt it as a `line` (the repo's poll lines).
@@ -184,7 +184,7 @@ row before it calls Telegram, never raises (it logs the exception's class), and 
 
 → your turn — merge
 — 12:22 push and post → pushed 0f1e2d3c4 · replies 1 2 posted
-— 13:04 🖥 push — done
+— 13:04 🖥 Dashboard: push — done
 ```
 
 Log entries are oldest first, the time is the host's local time. Telegram's limit is 4096 UTF-16 units: when the
@@ -248,20 +248,23 @@ message shows it without them. Rows untouched for 30 days are removed.
 - **Yes / No.** Once an echo's Yes or No is claimed, the echo is deleted and the answers go to the job's message.
 - **Buttons.** `refresh_buttons` goes through `set_buttons`. It calls `collapse` when the job takes no command
   any more (its state is not a postable one), or when it is a fix or re-check job with no button but Diff left
-  (pushed, every reply posted). A posted review stays whole: it still takes "post 4", "text 4" and "fix".
-- **The dashboard.** `announce_dashboard` is a `note` (`🖥 push — done`, the outcome word linking what landed);
-  a reply as today without a live message.
+  (pushed, every reply posted). A posted review stays whole: it still takes "post 4", "text 4" and "fix",
+  typed, until the PR's next job message replaces it (it has nothing left to press); after that, from the
+  dashboard.
+- **The dashboard.** `announce_dashboard` is a `note` (`🖥 Dashboard: push — done`, the outcome word linking
+  what landed); a reply as today without a live message.
 - **Turns.** `plan_jobs` returns one entry per PR whose line-making turns changed: the PR's number, the state
   of all its turns that stand (`your turn — merge · your turn — resolve_conflicts`;
   `replies in 3 thread(s) — handle them locally`), their lines joined, and the lines of its new turns (none:
   the change is `quiet`). `ReviewerService._finish` sends each through `ReviewerChat.turn`, which picks the PR's
   message to carry it: the most recently touched job or run message of the PR, else the PR subject's line. The
   PR's other messages lose their state first, then that message gets it: a card adopted in between carries
-  the turn on instead of having it cleared after. A turn the layer could not show (its message was deleted, the store failed), its line not sent, is sent as a
-  line: no later poll sees it new again. A PR whose last such turn went gets `clear_turn`, and so does a PR new
-  to the board without such a turn (one back after it left keeps no closed state); a PR that left the board,
-  `close` with `the PR is no longer on the board`. The first poll of a repo sends nothing, as today. Without a
-  live layer the lines of the new turns are sent one by one, as today.
+  the turn on instead of having it cleared after. A turn the layer could not show (its message was deleted, the
+  store failed), its line not sent, is sent as a line: no later poll sees it new again. A PR whose last such
+  turn went gets `clear_turn`, and so does a PR new to the board without such a turn (one back after it left
+  keeps no closed state); a PR that left the board, `close` with `the PR is no longer on the board`. The first
+  poll of a repo sends nothing, as today. Without a live layer the lines of the new turns are sent one by one,
+  as today.
 - **Poll lines.** The poll-failed and readiness-failed lines go through `line` with the repo's poll subject: a
   new streak's line replaces the last one. A line is translated before it reaches the layer, out of its lock (a
   translation can take a model turn), so the row holds the text sent; a line the layer did not send (the store

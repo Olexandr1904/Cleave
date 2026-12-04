@@ -16,6 +16,11 @@ closed by its own verification → code review → full verification → report.
 Before the stop everything is read-only. After it, run to the end. The user commits, pushes and opens
 the PR. The tracker is read-only.
 
+**"The app" in this skill is whatever this repo builds**: a client app, a service, a library, a
+command-line tool. The environment file says which, and what the app only talks to
+(`environment.md` → What this repo owns). **`<base>` in this skill is the base branch `environment.md`
+names**; `origin/<base>` is its remote-tracking ref.
+
 **Read `../fix-this/environment.md` before Phase 1.** It holds every project fact this skill needs —
 tracker access, build/test/linter commands, worktree and branch conventions, how to run the app, known
 traps. A project fact is read from there or from the repo — never derived, remembered or invented.
@@ -47,32 +52,32 @@ Write what you have to `ai_instructions/<KEY>/PLAN_CHECK.md` first, then stop wh
 | # | Condition | Interactive | Unattended |
 |---|---|---|---|
 | 1 | **Owned elsewhere** — assignee is someone else, or a live branch or open PR for the key exists that the user did not create. Status alone (In Progress) is not ownership when the user is the assignee; a merged or closed PR is history | Report who/which branch, wait | `stopped: owned-elsewhere` |
-| 2 | **A blocker is not in the base** — any ticket the plan or tracker lists under "Blocked by" whose change is not on `origin/develop` | Say what is missing and what it provides; offer only: wait for it, or base on the blocker's branch **if that branch already contains what the plan's gates need** | `stopped: blocked` |
+| 2 | **A blocker is not in the base** — any ticket the plan or tracker lists under "Blocked by" whose change is not on `origin/<base>` | Say what is missing and what it provides; offer only: wait for it, or base on the blocker's branch **if that branch already contains what the plan's gates need** | `stopped: blocked` |
 | 3 | **No usable plan** — no plan file, or Phase 1 shows a premise false in a way that changes the plan's shape | Write the plan with `superpowers:writing-plans` (`superpowers:brainstorming` first if requirements are unclear), saved as `ai_instructions/<KEY>/PLAN.md` instead of its default path; skip its execution hand-off — the Phase 2 message is the stop, on that plan | `stopped: no-plan` |
 | 4 | **The work needs what the plan does not cover** — new public API, schema or dependency change, or another ticket's scope | Describe it, wait | `stopped: out-of-plan`, `needs user: yes` |
-| 5 | **The work needs a shared base layer change** — any file on the list in `.github/copilot-instructions.md` → Reviewer Rules → Architecture Rules → Shared base layer, and this ticket is not that change alone. A plan that puts one inside a feature ticket counts too | Describe the base change and draft a separate ticket for it; create it only after the user says yes. This ticket builds on it | `stopped: base-layer`, `needs user: yes` |
+| 5 | **The work needs a shared base layer change** — any file on the shared base layer list (`environment.md` → Shared base layer), and this ticket is not that change alone. A plan that puts one inside a feature ticket counts too. When that section says there is none, this STOP never applies | Describe the base change and draft a separate ticket for it; create it only after the user says yes. This ticket builds on it | `stopped: base-layer`, `needs user: yes` |
 
 STOP 2 has no "start the independent tasks meanwhile" variant. A blocker that supplies a verification
-baseline (goldens, a test harness, an API) is exactly the one you cannot work around: every task
+baseline (recorded outputs, a test harness, an API) is exactly the one you cannot work around: every task
 verified against a missing baseline is unverified.
 
 ## Phase 1 — Locate and check the plan (read-only)
 
 Nothing is written outside `ai_instructions/<KEY>/`. No branch, no worktree, no source edit.
 
-0. **Fetch** — `git fetch origin develop`, with the fallback environment.md gives when it fails. It
-   moves only remote-tracking refs, so the phase stays read-only. Every `origin/develop` below is this
+0. **Fetch** — `git fetch origin <base>`, with the fallback environment.md gives when it fails. It
+   moves only remote-tracking refs, so the phase stays read-only. Every `origin/<base>` below is this
    fetched ref, and Phase 3 branches from the same one; an unfetched ref can be days old and gives
    false STOP 2 results and missed deltas.
 1. **Ticket** — description, comments, links (`Blocks` / `is blocked by`), assignee, status. Check
    STOP 1 and STOP 2 now.
 2. **Plan** — the path the ticket names; otherwise search the plan locations listed in
-   environment.md. Read it at `origin/develop` and in the main checkout. If the copies differ, use the
+   environment.md. Read it at `origin/<base>` and in the main checkout. If the copies differ, use the
    newer one and say which. A plan that exists only uncommitted in the main checkout is read from there
    by absolute path — it will not be in the worktree.
 3. **Check every factual claim against the base** — files, signatures, "currently missing",
    "used only by", line references. Write a table: claim · still true / changed · evidence
-   (`git show origin/develop:<path>`, `git grep`). Shifted line numbers are noise; a renamed symbol, an
+   (`git show origin/<base>:<path>`, `git grep`). Shifted line numbers are noise; a renamed symbol, an
    already-implemented item or a changed behaviour is a **delta**.
 4. **Collect every decision** — each "decision gate" / "ask the user" in the plan, each ambiguity the
    deltas create, and each project fact you could not establish.
@@ -86,8 +91,8 @@ Send exactly one message, these sections in this order:
 
 ```
 <ticket link> — <title>
-Plan          <path> · committed on develop / only in the main checkout
-Blockers      all in develop / <what is missing>
+Plan          <path> · committed on <base> / only in the main checkout
+Blockers      all in <base> / <what is missing>
 Mismatches    N — one line each + how you will handle it
 Decisions     each decision: options + recommendation
 Branch        <base> → <branch> · worktree <path>
@@ -107,9 +112,9 @@ user overrides one; an override that changes a task → update PLAN_CHECK.md, co
    that adds or changes behaviour. A task is done only when **its own verification step passes**; the
    next task does not start before that. A failing gate is debugged
    (**superpowers:systematic-debugging**), never weakened:
-   - no re-recording goldens/baselines on the feature branch,
+   - no re-recording of a recorded baseline (snapshots, approved outputs) on the feature branch,
    - no tolerance or budget above what the plan allows,
-   - no `@Ignore`, no edited assertion in a test you did not write.
+   - no disabled or skipped test, no edited assertion in a test you did not write.
    `superpowers:subagent-driven-development` may run one subagent per task; the gates stay yours.
 3. **Plan steps that say "Commit" are skipped.** They come from the planning template; commits happen
    only when the user asks. `git add` every new source file the moment it exists — an untracked file
@@ -144,7 +149,7 @@ user overrides one; an override that changes a task → update PLAN_CHECK.md, co
 
 **REQUIRED SUB-SKILL: superpowers:verification-before-completion.** On the final state, in order:
 unit tests of touched modules · build · linter (plus the test-source linter when tests changed) ·
-**every gate the plan defines** (instrumented, golden, anchor suites — quote the pass counts) ·
+**every gate the plan defines** (quote the pass counts) ·
 the plan's run-the-app scenario, evidence in `ai_instructions/<KEY>/evidence/` · each acceptance
 criterion ticked against that evidence. Last: `git status --short` in the worktree; report any `??`
 under source or CI paths.
@@ -192,9 +197,9 @@ Keys, branches, paths verbatim.
 | Thought | Reality |
 |---|---|
 | "I'll do the tasks that don't need the blocker and verify later" | STOP 2. Later never re-verifies what was built without the baseline |
-| "I'll just `git switch develop` here" | The main checkout holds someone's work. Worktree, `--no-track` |
+| "I'll just `git switch <base>` here" | The main checkout holds someone's work. Worktree, `--no-track` |
 | "The user said don't wait, so I'll pick the option" | Interactive: decisions were due at the stop — ask. Unattended: reversible default + Open |
 | "The plan says Commit" | Template text. No commit without the user's request in that message |
-| "The golden must be stale — re-record it" | The golden is the spec. A diff is your regression until proven otherwise |
+| "The baseline must be stale — re-record it" | The baseline is the spec. A diff is your regression until proven otherwise |
 | "The plan is approved, so its facts are true" | Approval covers intent, not a two-day-old line reference. Check every claim |
 | "Two-minute fix next door" | Open, with `file:line` |

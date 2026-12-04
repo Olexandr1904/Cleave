@@ -16,6 +16,10 @@ Before the stop, everything is read-only. After the stop, run to the end without
 The user commits, pushes and opens the PR. The tracker is read-only: comment drafts go to files
 and are offered, never posted.
 
+**"The app" in this skill is whatever this repo builds**: a client app, a service, a library, a
+command-line tool. The environment file says which, and what the app only talks to
+(`environment.md` → What this repo owns).
+
 **Read `environment.md` in this skill's directory before Phase 1.** It holds every
 project-specific fact: how to read the tracker, build/test/linter commands, how to run the app,
 worktree and branch conventions, known traps. SKILL.md holds the method; environment.md holds the
@@ -46,14 +50,14 @@ first; a stop with no written evidence is not a stop, it is a shrug.
 | # | Condition | Interactive | Unattended |
 |---|---|---|---|
 | 1 | **Someone else owns it** — another assignee, status In Progress or later, or a branch/PR exists for the key | Stop before any further investigation. Report what you found (who, which branch/PR) and wait | Stop. Status line `stopped: owned-elsewhere`, `needs user: yes` |
-| 2 | **Not an app bug** — backend, infrastructure, device or configuration is the cause | Skip PLAN.md. Write `ai_instructions/<KEY>/TRACKER_COMMENT.md`, offer to post it, end | Same, plus REPORT.md. Status line `no app fix` |
+| 2 | **Not an app bug** — the cause is outside what this repo owns (`environment.md` → What this repo owns): a service it only talks to, infrastructure, the machine it runs on, or configuration | Skip PLAN.md. Write `ai_instructions/<KEY>/TRACKER_COMMENT.md`, offer to post it, end | Same, plus REPORT.md. Status line `no app fix` |
 | 3 | **Confidence stays below 75%** after every source is exhausted | Name the gap and what evidence would close it, then stop | Stop. Status line `stopped: low-confidence`, `needs user: yes` |
 | 4 | **Expected behaviour is a product decision the ticket does not settle** | Offer 2–3 options with pros/cons and a proposal, wait | Do **not** stop. Implement the cheapest reversible default using existing strings/components, record it under "Open", set `needs user: yes` |
 | 5 | **Fix needs a public API / DB schema / dependency-version change, or more than ~10 production files** | Stop, describe the shape of the real fix, wait | Stop. Status line `stopped: too-large`, `needs user: yes` |
-| 6 | **Fix needs a shared base layer change** — any file on the list in `.github/copilot-instructions.md` → Reviewer Rules → Architecture Rules → Shared base layer, and this ticket is not that change alone | Stop, describe the base change and draft a separate ticket for it; create it only after the user says yes. This fix builds on it | Stop. Status line `stopped: base-layer`, `needs user: yes` |
+| 6 | **Fix needs a shared base layer change** — any file on the shared base layer list (`environment.md` → Shared base layer), and this ticket is not that change alone. When that section says there is none, this STOP never applies | Stop, describe the base change and draft a separate ticket for it; create it only after the user says yes. This fix builds on it | Stop. Status line `stopped: base-layer`, `needs user: yes` |
 
-STOP 2 is about the *cause*, not the *path*. "The response arrives from a backend the app does not
-own" is a hop in the chain, inferred or not — that is normal. "The backend returns the wrong value
+STOP 2 is about the *cause*, not the *path*. "The response arrives from a service this repo does not
+own" is a hop in the chain, inferred or not — that is normal. "The service returns the wrong value
 and the app behaves correctly given that value" is STOP 2.
 
 ## Phase 1 — Investigate (read-only)
@@ -70,8 +74,8 @@ mapper is wrong" has returned nothing.
 
 1. **Ticket** — description, every comment, attachments, links, status, assignee, changelog.
    Check STOP 1 immediately, before reading anything else.
-2. **Logs and media** — find the failure moment first, then read around it. Note app version,
-   device, OS, and any restart in the log.
+2. **Logs and media** — find the failure moment first, then read around it. Note the app's
+   version, the platform it ran on, and any restart in the log.
 3. **Code at the version that failed** — `git show <ref>:<path>`, `git grep <pattern> <ref>`.
    Never the working tree of a shared checkout: it is some other branch's state, not the user's bug.
 4. **Already changed?** — `git log <ref>..` on the touched paths, existing branches for the key,
@@ -130,7 +134,7 @@ Write `ai_instructions/<KEY>/PLAN.md`, prescriptive enough to execute without re
 - **Changes per file** — function, what changes, why.
 - **Normal path** — the sentence "without the trigger, behaviour is identical to base", with the
   evidence that makes it true.
-- **Who is affected** — which users, which screens, drawn from the consumer table.
+- **Who is affected** — which users, which parts of the app, drawn from the consumer table.
 - **Regression test** — the test class, the assertion, and *why it is red today*.
 - **Test plan** — unit, build, linter, run-the-app scenario.
 - **Out of scope / Open.**
@@ -277,8 +281,8 @@ make the **first line of the chat message** exactly this, one line, pipes includ
 ```
 
 Fill every field. `tested: full` means unit, build, linter **and** run-the-app all ran. If
-run-the-app was skipped, it is `partial`. Prose instead of this line — "FIX DONE, not run on
-device…" — is a defect: the orchestrator parses it.
+run-the-app was skipped, it is `partial`. Prose instead of this line — "FIX DONE, the app not
+run…" — is a defect: the orchestrator parses it.
 
 ## Language
 
@@ -309,7 +313,7 @@ words — no `file:line` unless the user asks for it.
 | "The worktree command is fine without `--no-track`" | Then the branch tracks the base and the user's push lands on the base |
 | "I'll just run the code-review skill" | With no level it reuses the last one. Pass it explicitly: `xhigh`, `xhigh`, `high` |
 | "That test failure is unrelated" | Run it on the base and quote the output, or write "not verified on base" |
-| "Unit tests pass, so it's tested" | Unit tests do not show the screen opens. Run the app, or say which step you skipped |
+| "Unit tests pass, so it's tested" | Unit tests do not show the app works. Run the app, or say which step you skipped |
 | "I'll ask the user how to proceed" (unattended) | The question blocks the session. Decide conservatively, record it under Open |
 | "I'll post the findings to the tracker" | Draft to a file, offer, wait. The tracker is read-only |
 | "The deadline means skip the process" | The deadline is why the process is short, not why it is absent |

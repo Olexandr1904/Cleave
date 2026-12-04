@@ -5,10 +5,12 @@
   list-repo-skills --provider gitlab --project-id group/app [--url https://gitlab.example.com] --branch main
                    --token-var GITLAB_TOKEN [--env-file .env]
   write-environment-file --config config-live --project acme --repo app --content-file <path> [--overwrite]
+  check-config --config config-live [--env-file .env]
 
 The session that runs a command never sees the token: the command finds it itself, in the process environment
 variable named by --token-var or, when that is unset or empty, under the same name in --env-file, and nothing it
-prints holds the token or a line of the env file.
+prints holds the token or a line of the env file. check-config loads the config as the daemon does, with the env
+file's variables in its own process only, and prints no value it resolved.
 """
 
 from __future__ import annotations
@@ -21,7 +23,9 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
+from config.config_loader import ENV_VAR_PATTERN, ConfigError, load_config
 from integrations.config import config_tools
 
 _VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -36,13 +40,13 @@ class _Parser(argparse.ArgumentParser):
         raise _Refusal(message)
 
 
-def read_env_value(path: Path, name: str) -> str | None:
-    """The value of `name` in a .env file (`NAME=v` or `export NAME=v`, one pair of matching quotes dropped, `#`
-    lines skipped); the last line that sets it wins, as when the file is sourced. None when the file or the name
-    is not there. Nothing is put in os.environ."""
+def read_env_values(path: Path) -> dict[str, str]:
+    """Every `NAME=value` of a .env file (`NAME=v` or `export NAME=v`, one pair of matching quotes dropped, `#`
+    lines skipped); the last line that sets a name wins, as when the file is sourced. {} when the file is not
+    there. Nothing is put in os.environ."""
     if not path.is_file():
-        return None
-    value = None
+        return {}
+    values: dict[str, str] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -50,13 +54,19 @@ def read_env_value(path: Path, name: str) -> str | None:
         if line.startswith("export "):
             line = line[len("export "):].lstrip()
         key, sep, rest = line.partition("=")
-        if not sep or key.strip() != name:
+        if not sep:
             continue
         rest = rest.strip()
         if len(rest) >= 2 and rest[0] == rest[-1] and rest[0] in ("'", '"'):
             rest = rest[1:-1]
-        value = rest
-    return value
+        values[key.strip()] = rest
+    return values
+
+
+def read_env_value(path: Path, name: str) -> str | None:
+    """The value of `name` in a .env file, read as read_env_values reads it; None when the file or the name is not
+    there. Nothing is put in os.environ."""
+    return read_env_values(path).get(name)
 
 
 def _parser() -> _Parser:
@@ -79,6 +89,10 @@ def _parser() -> _Parser:
     environment.add_argument("--repo", required=True)
     environment.add_argument("--content-file", required=True)
     environment.add_argument("--overwrite", action="store_true")
+
+    check = commands.add_parser("check-config", add_help=False)
+    check.add_argument("--config", required=True)
+    check.add_argument("--env-file", default=".env")
     return parser
 
 
@@ -97,6 +111,10 @@ def _list_repo_skills(args: argparse.Namespace) -> dict[str, Any]:
         raise _Refusal("--provider github needs --owner and --repo")
     if args.provider == "gitlab" and not args.project_id:
         raise _Refusal("--provider gitlab needs --project-id")
+    if args.provider == "gitlab":
+        url = urlsplit(args.url)
+        if url.scheme != "https" or url.username is not None or url.password is not None:
+            raise _Refusal("--url must be an https URL without a user or a password")
     token = _token(args.token_var, args.env_file)
     if args.provider == "github":
         where = {"owner": args.owner, "repo": args.repo}
@@ -118,12 +136,43 @@ def _write_environment_file(args: argparse.Namespace) -> dict[str, Any]:
         raise _Refusal(str(e)) from None
 
 
+def _check_config(args: argparse.Namespace) -> dict[str, Any]:
+    """Load the config as the daemon does at its start. The env file's variables are set in this process only
+    while it loads (a name already in the environment keeps its value); the environment is as before on return."""
+    added = {name: value for name, value in read_env_values(Path(args.env_file)).items()
+             if _VARIABLE_NAME.fullmatch(name) and name not in os.environ}
+    referenced = {name for path in Path(args.config).rglob("*.yaml") if path.is_file()
+                  for name in ENV_VAR_PATTERN.findall(path.read_text(encoding="utf-8", errors="replace"))}
+    secrets = {**{name: os.environ[name] for name in referenced if name in os.environ}, **added}
+    os.environ.update(added)
+    try:
+        _, projects = load_config(args.config)
+    except ConfigError as e:
+        return {"success": False, "error": _without(str(e), secrets), "field": e.field or None,
+                "file": e.file_path or None}
+    finally:
+        for name in added:
+            os.environ.pop(name, None)
+    return {"success": True, "projects": len(projects), "repos": sum(len(p.repos) for p in projects.values())}
+
+
+def _without(text: str, secrets: dict[str, str]) -> str:
+    """The text with each value of 4 characters or more, as is and as repr() quotes it, written as ${NAME}; the
+    longest first."""
+    for name, value in sorted(secrets.items(), key=lambda item: -len(item[1])):
+        if len(value) >= 4:
+            text = text.replace(value, f"${{{name}}}").replace(repr(value)[1:-1], f"${{{name}}}")
+    return text
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run one command; print one JSON object; 0 when its "success" is true, else 1."""
     try:
         args = _parser().parse_args(argv)
         if args.command == "list-repo-skills":
             result = _list_repo_skills(args)
+        elif args.command == "check-config":
+            result = _check_config(args)
         else:
             result = _write_environment_file(args)
     except _Refusal as e:

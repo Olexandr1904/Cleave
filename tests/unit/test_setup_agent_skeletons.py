@@ -73,3 +73,39 @@ def test_a_skill_repos_skeleton_loads(tmp_path, monkeypatch, marker, provider):
     assert set(repo.skill_flow.gates) == {"test", "lint", "build"}
     assert repo.skill_flow.environment_file == "app.environment.md"
     assert repo.skill_flow.bug_types == ["Bug", "Defect"]
+
+
+def _own_skills_without_environment_file(filled: str) -> str:
+    """Both skills the repo's own: the prompt deletes the `environment_file` line."""
+    filled = filled.replace('"cleave:fix-this"', '"fix-bug"').replace('"cleave:implement-this"', '"do-task"')
+    return re.sub(r"^  environment_file: .*\n", "", filled, flags=re.M)
+
+
+def _no_gates(filled: str) -> str:
+    """No gate command given: the prompt deletes each gate's line and `gates:` too."""
+    return re.sub(r"^  gates:\n(    .*\n)*", "", filled, flags=re.M)
+
+
+@pytest.mark.parametrize("marker", ["skill-github", "skill-gitlab"])
+@pytest.mark.parametrize("fill", [_own_skills_without_environment_file, _no_gates])
+def test_the_other_fills_of_a_skeleton_load(tmp_path, monkeypatch, marker, fill):
+    filled = fill(skeleton(marker))
+    monkeypatch.setenv("GITHUB_TOKEN_VAR", "test-token")
+    monkeypatch.setenv("GITLAB_TOKEN_VAR", "test-token")
+    (tmp_path / "global.yaml").write_text("os: mac\n")
+    repos = tmp_path / "projects" / "acme" / "repos"
+    repos.mkdir(parents=True)
+    (tmp_path / "projects" / "acme" / "project.yaml").write_text(yaml.safe_dump({"project": {"id": "acme"}}))
+    (repos / "app.yaml").write_text(filled)
+    if fill is _no_gates:
+        template = TEMPLATE.read_text(encoding="utf-8")
+        (repos / "app.environment.md").write_text(re.sub(r"<<FILL:.*?>>", "x", template))
+
+    repo = load_config(str(tmp_path))[1]["acme"].repos["app"]
+    assert repo.ticket_flow == "skill"
+    if fill is _no_gates:
+        assert "gates:" not in filled and repo.skill_flow.gates == {}
+    else:
+        assert "environment_file" not in filled and not (repos / "app.environment.md").exists()
+        assert (repo.skill_flow.bug_skill, repo.skill_flow.task_skill) == ("fix-bug", "do-task")
+        assert repo.skill_flow.environment_file == ""

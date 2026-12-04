@@ -481,8 +481,8 @@ def is_cleave_skill(name: str) -> bool:
 
 @dataclass
 class SkillFlowConfig:
-    bug_skill: str = ""
-    task_skill: str = ""
+    bug_skill: str = CLEAVE_SKILLS[0]                        # a repo that names no skill gets Cleave's
+    task_skill: str = CLEAVE_SKILLS[1]
     bug_types: list[str] = field(default_factory=lambda: ["Bug"])
     notes_dir: str = ""        # repo-relative, holds {key}
     worktree_dir: str = ""     # repo-relative, holds {key}

@@ -100,6 +100,18 @@ def test_drop_sent_trims_the_stored_outbox_and_keeps_a_reply(store):
     assert (got.outbox, got.unsent, got.ask_message_ids) == ([], 0, [500, 501])
     store.drop_sent("nope", 1, LATER)                     # a run that is gone: nothing to trim
 
+def test_set_ask_message_ids_on_the_row_as_it_is_now(store):
+    run = store.add_run("acme/app", "ACME-1", NOW)
+    run.state, run.ask_message_ids, run.outbox = "waiting", [500], [{"text": "b", "buttons": False}]
+    store.save(run, NOW)
+    store.claim(run.id, ("waiting",), NOW, "queued", pending="the login screen")   # a reply
+    store.set_ask_message_ids(run.id, [700, 701], LATER)
+    got = store.run(run.id)
+    assert (got.ask_message_ids, got.updated_at) == ([700, 701], LATER)
+    assert (got.state, got.pending) == ("queued", "the login screen")
+    assert got.outbox == [{"text": "b", "buttons": False}]
+    store.set_ask_message_ids("nope", [700], LATER)       # a run that is gone: nothing to set
+
 def test_mark_parts_adds_to_the_first_entrys_parts_on_the_row_as_it_is_now(store):
     run = store.add_run("acme/app", "ACME-1", NOW)
     run.state, run.outbox = "waiting", [{"text": "a", "buttons": True}, {"text": "b", "buttons": False}]

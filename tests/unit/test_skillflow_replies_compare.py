@@ -17,7 +17,8 @@ CHAT = "-100"
 
 
 class FakeChat:
-    """Records each answer: `answers` its text, `targets` the id it is anchored to ("" for none)."""
+    """Records each answer: `answers` its text, `targets` the id it is anchored to ("" for none).
+    No run's message is live: a note is never taken."""
 
     def __init__(self):
         self.answers: list[str] = []
@@ -26,6 +27,12 @@ class FakeChat:
     async def answer(self, target, chat_id, reply_to, text):
         self.answers.append(text)
         self.targets.append("" if target is None else target.id)
+
+    async def note(self, run, text):
+        return False
+
+    async def settle(self, run):
+        pass
 
 
 def _side(pr_number: int) -> dict:

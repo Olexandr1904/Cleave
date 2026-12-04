@@ -12,11 +12,13 @@ import pytest
 
 from orchestrator.reviewer.db import connect
 from orchestrator.skillflow.chat import SkillChat
+from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.messages import (
     cleave_stop_message, interrupted_message, no_change_message, parked_buttons, stop_message, waiting_message,
 )
 from orchestrator.skillflow.replies import OK_WORDS, SkillReplies
 from orchestrator.skillflow.store import SkillStore
+from tests.unit.live_rig import live_rig
 
 T0 = datetime(2026, 11, 16, 10, 0, tzinfo=timezone.utc)
 NOW = T0.isoformat()
@@ -623,3 +625,70 @@ async def test_a_too_old_reply_is_answered_in_the_runs_language(tmp_path):
     await rig.replies.handle_reply(CHAT, rig.message_id, "ok", sent_at=T0 - timedelta(hours=1))
     assert rig.store.run(run.id).state == "waiting"
     assert "09:00 UTC" in rig.answers[-1] and "more than 15 minutes old" not in rig.answers[-1]
+
+
+# --- the live message ---
+
+class LiveRig:
+    """The real SkillReplies, store, comparisons and chat with the live layer over its fake
+    notifier: a waiting run of ACME-1 whose question, message 900, is anchored and the one that
+    asks; ask() makes it the ticket's live message."""
+
+    def __init__(self, tmp_path):
+        self.live, self.tg, _ = live_rig(tmp_path)
+        conn = connect(tmp_path / "reviewer.db")
+        self.store, self.comparisons = SkillStore(conn), ComparisonStore(conn)
+        self.chat = SkillChat(self.tg, self.store, now=lambda: T0, live=self.live)
+        self.replies = SkillReplies(self.store, self.chat, lambda: None, now=lambda: T0,
+                                    comparisons=self.comparisons)
+        run = self.store.add_run("acme/app", "ACME-1", NOW, skill="fix-this", chat_id=CHAT)
+        run.state = "waiting"
+        self.store.save(run, NOW)
+        self.store.add_anchor(CHAT, 900, run.id, NOW)
+        self.store.drop_sent(run.id, 0, NOW, ask_message_ids=[900])
+        self.run = self.store.run(run.id)
+
+    async def ask(self):
+        await self.chat.adopt(self.run, [900], "question", parked_buttons(self.run.id))
+
+    @property
+    def row(self):
+        return self.live.row(CHAT, "acme/app:ACME-1")
+
+    @property
+    def replies_sent(self) -> list[tuple[int, str]]:
+        return [(kw["reply_to_message_id"], text) for _, text, kw in self.tg.sent]
+
+
+async def test_approve_on_a_live_question_is_answered_in_it(tmp_path):
+    rig = LiveRig(tmp_path)
+    await rig.ask()
+    await rig.replies.handle_callback("sk_ok", rig.run.id, CHAT, 900)
+    assert rig.store.run(rig.run.id).state == "queued" and rig.tg.sent == []      # no reply
+    assert [entry.label.text for entry in rig.row.log] == ["Approved — the session goes on."]
+    assert rig.row.buttons == []
+    assert rig.tg.edits[-1] == (900, "question\n\n— 12:22 Approved — the session goes on.",
+                                {"buttons": None, "links": []})
+
+
+async def test_a_run_whose_message_is_not_live_is_answered_by_a_reply(tmp_path):
+    rig = LiveRig(tmp_path)                       # its question went out before the layer
+    await rig.replies.handle_callback("sk_ok", rig.run.id, CHAT, 900)
+    assert rig.store.run(rig.run.id).state == "queued" and rig.row is None
+    assert rig.replies_sent == [(900, "ACME-1 · Approved — the session goes on.")]
+    assert rig.tg.edits == []
+
+
+async def test_an_answer_about_no_run_and_a_comparisons_answer_stay_replies(tmp_path):
+    rig = LiveRig(tmp_path)
+    await rig.ask()
+    rig.store.add_anchor(CHAT, 7, "", NOW)                    # an answer about no run
+    await rig.replies.handle_reply(CHAT, 7, "ok")
+    c = rig.comparisons.add("acme/app", "ACME-1", rig.run.id, NOW, chat_id=CHAT)
+    rig.store.add_anchor(CHAT, 50, c.id, NOW)
+    await rig.replies.handle_reply(CHAT, 50, "the skill's side reads better")
+    assert rig.replies_sent == [
+        (7, "Reply to a skill run's own message to act on it; nothing was done."),
+        (50, "ACME-1 · Kept as the comparison's note."),
+    ]
+    assert rig.row.log == [] and rig.tg.edits == []

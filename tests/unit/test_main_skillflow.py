@@ -41,6 +41,7 @@ from orchestrator.skillflow.replies import SkillOff, SkillReplies
 from orchestrator.skillflow.sides import Workspaces
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.switches import Switches
+from orchestrator.tg_live import LiveMessages
 from tests.unit.test_main_startup import _MINIMAL_GLOBAL_YAML
 from tests.unit.test_skillflow_intake import FakeTracker
 from workspace.workspace import Stage
@@ -452,6 +453,13 @@ def test_main_wires_the_skill_flow(tmp_path, monkeypatch, capsys):
     assert stopped == ["Credential health", "Skill runs", "Comparisons"]
     assert runner.started == 1 and [s.is_set() for s in runner.stops] == [True]
     assert keeper.started == 0 and [s.is_set() for s in keeper.stops] == [True]
+
+
+def test_main_gives_the_skill_chat_the_live_layer(tmp_path, monkeypatch):
+    """The daemon's one live layer; a run's message it moves is anchored again by the skill chat."""
+    _, built, _ = _run_main(tmp_path, monkeypatch)
+    chat = built["runner"].args[2]
+    assert isinstance(chat._live, LiveMessages) and chat._live._movers["run"] == chat.moved
 
 
 def _workspace(tmp_path, repo_id: str):

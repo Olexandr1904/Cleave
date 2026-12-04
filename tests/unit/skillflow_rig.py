@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from types import SimpleNamespace
 
 from config.schemas import RepoConfig, RepoInfo, SkillFlowConfig, TelegramConfig
@@ -16,6 +16,7 @@ from orchestrator.skillflow.chat import SkillChat
 from orchestrator.skillflow.runner import SkillRepo, SkillRunner
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.switches import Switches
+from orchestrator.tg_live import LiveMessages, LiveStore
 
 T0 = datetime(2026, 11, 16, 10, 0, tzinfo=timezone.utc)
 NOW = T0.isoformat()
@@ -196,10 +197,10 @@ class Sent:
 
 class FakeNotifier:
     """Records each message and returns 500, 501, …; with `fail` set a send raises; `during` runs inside every
-    send, before it fails or goes out."""
+    send, before it fails or goes out. `deleted`: the ids of the messages deleted."""
 
     def __init__(self):
-        self.sent, self.fail, self.during = [], False, None
+        self.sent, self.fail, self.during, self.deleted = [], False, None, []
 
     async def send_message(self, chat_id, text, buttons=None, reply_to_message_id=None):
         if self.during:
@@ -210,7 +211,7 @@ class FakeNotifier:
         return self.sent[-1].message_id
 
     async def delete_message(self, chat_id, message_id):
-        pass
+        self.deleted.append(message_id)
 
 
 class Rig:
@@ -219,10 +220,12 @@ class Rig:
     worktree a real directory the gate commands run in. With `standalone` the runs are standalone and the repo is
     on skill; `tracker` is project acme's tracker (None: the project has none). With `cleave` the runs are stored
     with Cleave's skill `cleave:fix-this` (the config's skill names stay bare), the repo's environment file is
-    `environment` and the runner copies the small plugin at `plugin_source`."""
+    `environment` and the runner copies the small plugin at `plugin_source`.
+    With `live` the chat has the live messages' layer (`live`) on the rig's database, the host's
+    local time 12:22."""
 
     def __init__(self, tmp_path, mode="auto", texts=(), idle_seconds=0.01, gates=None, gate_rounds=2,
-                 language_of=None, translator=None, standalone=False, cleave=False):
+                 language_of=None, translator=None, standalone=False, cleave=False, live=False):
         conn = connect(tmp_path / "reviewer.db")
         self.store, self.switches = SkillStore(conn), Switches(conn)
         self.switches.set("tickets", "running")          # paused on a first boot
@@ -256,7 +259,10 @@ class Rig:
         async def no_sleep(seconds):
             pass
 
-        self.chat = SkillChat(self.notifier, self.store, now=self.clock.now, sleep=no_sleep, translator=translator)
+        self.live = LiveMessages(self.notifier, LiveStore(conn), now=self.clock.now,
+                                 local_time=lambda: time(12, 22)) if live else None
+        self.chat = SkillChat(self.notifier, self.store, now=self.clock.now, sleep=no_sleep,
+                              translator=translator, live=self.live)
         self.environ = {"HOME": "/home/octo", "PATH": "/usr/bin:/bin", "JAVA_HOME": "/jdk", "GITHUB_TOKEN": "t"}
         self.runs_dir = tmp_path / "runs"
         self.runner = SkillRunner(

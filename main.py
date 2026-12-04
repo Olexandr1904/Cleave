@@ -1105,7 +1105,9 @@ def main(argv: list[str] | None = None) -> int:
         from orchestrator.skillflow.sides import Workspaces
 
         comparisons = ComparisonStore(skill_conn)
-        skill_chat = SkillChat(notifier, skill_store, translator=translator)
+        skill_chat = SkillChat(notifier, skill_store, translator=translator, live=live)
+        if live is not None:
+            live.on_move("run", skill_chat.moved)
         skill_runs = skill_dir / "runs"
         skill_runner = SkillRunner(
             skill_repos, skill_store, skill_chat, ClaudeCodeAdapter(),

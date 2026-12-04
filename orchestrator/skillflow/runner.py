@@ -271,6 +271,8 @@ class SkillRunner(PublishSteps, ReviewSteps):
             # An approval counts only on the message that asked for it, on any of its parts.
             asked = ids if buttons and ids else None
             self._store.drop_sent(run.id, 1, self._stamp(), ask_message_ids=asked)
+            if entry.get("live", True):
+                await self._chat.adopt(run, ids, text, buttons)
 
     async def sweep_dropped(self) -> None:
         """Remove the worktree of each dropped run, and of each released open PR, not cleaned yet,
@@ -297,7 +299,9 @@ class SkillRunner(PublishSteps, ReviewSteps):
                 if why := await repo.checkout.remove_worktree(worktree):
                     # The outbox as it is after the removal's await: an entry sent meanwhile must not come back.
                     outbox = self._store.run(run.id).outbox
-                    changes["outbox"] = [*outbox, {"text": worktree_left_line(run, worktree, why), "buttons": False}]
+                    # No live message: it would delete the run's last one, a PR's with its link.
+                    line = worktree_left_line(run, worktree, why)
+                    changes["outbox"] = [*outbox, {"text": line, "buttons": False, "live": False}]
             # A dropped run and a released open PR are final for the replies: this claim can take it from no one.
             self._store.claim(run.id, (run.state,), self._stamp(), run.state, **changes)
 
@@ -517,8 +521,9 @@ class SkillRunner(PublishSteps, ReviewSteps):
         await self._flush(run)
 
     async def _say(self, run: SkillRun, text: str) -> None:
-        """A line for the operator while the run goes on."""
-        run.outbox.append({"text": text, "buttons": False})
+        """A line for the operator while the run goes on. It is no live message: the run's next
+        message would delete it unread."""
+        run.outbox.append({"text": text, "buttons": False, "live": False})
         self._save(run)
         await self._flush(run)
 

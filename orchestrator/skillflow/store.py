@@ -86,6 +86,16 @@ class SkillStore:
                 run.ask_message_ids = list(ask_message_ids)
             self._write(run, now)
 
+    def set_ask_message_ids(self, run_id: str, ids: list[int], now: str) -> None:
+        """Set the run's ask_message_ids on the row as it is now: the message that asked was sent
+        again as `ids` (its live message moved)."""
+        with self._lock:
+            run = self.run(run_id)
+            if run is None:
+                return
+            run.ask_message_ids = list(ids)
+            self._write(run, now)
+
     def mark_parts(self, run_id: str, ids: list[int], now: str) -> None:
         """Add `ids` to the parts of the outbox's first entry that went out (its `ids`), on the row as it is now:
         the next send of that entry starts after them."""

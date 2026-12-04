@@ -341,6 +341,168 @@ async def validate_gitlab(
         return {"success": False, "error": f"Request to {url} failed: {type(e).__name__}"}
 
 
+_GITLAB_TREE_PER_PAGE = 100
+# A .claude directory holds a handful of skills: a listing longer than this is refused, never cut short.
+_GITLAB_TREE_MAX_PAGES = 10
+
+
+def _skill_names(paths: list[str]) -> list[str]:
+    """The sorted `<name>` of each `<name>/SKILL.md` among file paths given relative to `.claude/skills`."""
+    return sorted({p.split("/")[0] for p in paths if p.count("/") == 1 and p.endswith("/SKILL.md")})
+
+
+async def list_repo_skills(provider: str, token: str, *, branch: str, owner: str = "", repo: str = "",
+                           project_id: str = "", url: str = "https://gitlab.com") -> dict[str, Any]:
+    """The repo's own skills at `branch`: the names, sorted, of the directories under `.claude/skills/` that hold
+    a `SKILL.md`. {"success": True, "skills": [...]} — an empty list only when the forge showed that the branch
+    is there and holds no such directory. {"success": False, "error": str, "status"?: int} for every look that
+    failed. `provider`: "github" (owner, repo) or "gitlab" (project_id: a path or a numeric id; url)."""
+    if provider == "github":
+        return await _github_repo_skills(token, owner, repo, branch)
+    if provider == "gitlab":
+        return await _gitlab_repo_skills(token, project_id, url, branch)
+    return {"success": False, "error": f"Unknown provider {provider!r}: expected 'github' or 'gitlab'"}
+
+
+def _github_failure(response: httpx.Response, what: str) -> dict[str, Any]:
+    if response.status_code == 403 and (
+        response.headers.get("x-ratelimit-remaining") == "0"
+        or "rate limit" in response.text.lower()
+    ):
+        return {"success": False, "error": "GitHub rate limit (HTTP 403)", "status": 429}
+    return {
+        "success": False,
+        "error": f"GitHub returned HTTP {response.status_code} for {what}",
+        "status": response.status_code,
+    }
+
+
+async def _github_repo_skills(token: str, owner: str, repo: str, branch: str) -> dict[str, Any]:
+    base = f"https://api.github.com/repos/{quote(owner, safe='')}/{quote(repo, safe='')}"
+    where = f"{owner}/{repo} at '{branch}'"
+    try:
+        async with httpx.AsyncClient(
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+            },
+            timeout=VALIDATE_TIMEOUT,
+        ) as client:
+            # The listing of .claude gives the skills entry's type and, for a directory, its tree's sha.
+            response = await client.get(f"{base}/contents/.claude", params={"ref": branch})
+            if response.status_code == 404:
+                # No .claude, or no such branch (or repo): only the branch tells which.
+                found = await client.get(f"{base}/branches/{quote(branch, safe='')}")
+                if found.status_code == 200:
+                    return {"success": True, "skills": []}
+                if found.status_code == 404:
+                    return {
+                        "success": False,
+                        "error": f"GitHub has no branch '{branch}' in {owner}/{repo}, or the token cannot see "
+                                 f"the repo (HTTP 404)",
+                        "status": 404,
+                    }
+                return _github_failure(found, f"branch '{branch}' of {owner}/{repo}")
+            if response.status_code != 200:
+                return _github_failure(response, f".claude in {where}")
+            listing = response.json()
+            if isinstance(listing, dict):
+                # .claude is not a directory: a file holds no .claude/skills; anything else cannot be told.
+                if listing.get("type") == "file":
+                    return {"success": True, "skills": []}
+                return {"success": False, "error": f".claude in {where} is a {listing.get('type')}"}
+            skills = next((e for e in listing if e.get("name") == "skills"), None)
+            if skills is None:
+                return {"success": True, "skills": []}
+            if skills.get("type") != "dir":
+                return {"success": False, "error": f".claude/skills in {where} is a {skills.get('type')}, "
+                                                   f"not a directory"}
+            response = await client.get(
+                f"{base}/git/trees/{quote(skills['sha'], safe='')}", params={"recursive": "1"},
+            )
+            if response.status_code != 200:
+                return _github_failure(response, f".claude/skills in {where}")
+            tree = response.json()
+            if tree.get("truncated"):
+                return {"success": False, "error": f"GitHub cut short the tree of .claude/skills in {where}"}
+            return {
+                "success": True,
+                "skills": _skill_names([e["path"] for e in tree.get("tree", []) if e.get("type") == "blob"]),
+            }
+    except httpx.TimeoutException:
+        return {"success": False, "error": "Connection to GitHub timed out"}
+    except httpx.RequestError as e:
+        return {"success": False, "error": f"Request to GitHub failed: {type(e).__name__}"}
+
+
+async def _gitlab_repo_skills(token: str, project_id: str, url: str, branch: str) -> dict[str, Any]:
+    url = url.rstrip("/")
+    base = f"{url}/api/v4/projects/{quote(str(project_id), safe='')}/repository"
+    where = f"project {project_id} at '{branch}'"
+    try:
+        async with httpx.AsyncClient(
+            headers={"Private-Token": token},
+            timeout=VALIDATE_TIMEOUT,
+        ) as client:
+            # The whole of .claude, so that the skills entry's own type is seen: GitLab may answer a tree
+            # request for a path that is a file with 200 and [], which must not read as "no skills".
+            entries: list[dict[str, Any]] = []
+            page = "1"
+            for _ in range(_GITLAB_TREE_MAX_PAGES):
+                response = await client.get(f"{base}/tree", params={
+                    "path": ".claude", "ref": branch, "recursive": "true",
+                    "per_page": _GITLAB_TREE_PER_PAGE, "page": page,
+                })
+                if response.status_code == 404 and page == "1":
+                    break
+                if response.status_code != 200:
+                    return {
+                        "success": False,
+                        "error": f"GitLab returned HTTP {response.status_code} for .claude in {where}",
+                        "status": response.status_code,
+                    }
+                entries += response.json()
+                page = response.headers.get("x-next-page", "")
+                if not page:
+                    break
+            else:
+                return {"success": False, "error": f"GitLab's listing of .claude in {where} runs past "
+                                                   f"{_GITLAB_TREE_MAX_PAGES} pages"}
+            if not entries:
+                # No .claude (a 404, or [] on some versions), or no such branch (or project): the branch tells.
+                found = await client.get(f"{base}/branches/{quote(branch, safe='')}")
+                if found.status_code == 200:
+                    return {"success": True, "skills": []}
+                if found.status_code == 404:
+                    return {
+                        "success": False,
+                        "error": f"GitLab has no branch '{branch}' in project {project_id}, or the token cannot "
+                                 f"see the project (HTTP 404)",
+                        "status": 404,
+                    }
+                return {
+                    "success": False,
+                    "error": f"GitLab returned HTTP {found.status_code} for branch '{branch}' of project {project_id}",
+                    "status": found.status_code,
+                }
+            kinds = {e["path"]: e["type"] for e in entries}
+            if ".claude/skills" not in kinds:
+                return {"success": True, "skills": []}
+            if kinds[".claude/skills"] != "tree":
+                return {"success": False, "error": f".claude/skills in {where} is a {kinds['.claude/skills']}, "
+                                                   f"not a directory"}
+            prefix = ".claude/skills/"
+            return {
+                "success": True,
+                "skills": _skill_names([p[len(prefix):] for p, k in kinds.items()
+                                        if k == "blob" and p.startswith(prefix)]),
+            }
+    except httpx.TimeoutException:
+        return {"success": False, "error": f"Connection to {url} timed out"}
+    except httpx.RequestError as e:
+        return {"success": False, "error": f"Request to {url} failed: {type(e).__name__}"}
+
+
 async def validate_trello(*, api_key: str, token: str, board_id: str) -> dict:
     """Live check: token works AND board is reachable. Returns board lists on success."""
     if not (api_key and token and board_id):

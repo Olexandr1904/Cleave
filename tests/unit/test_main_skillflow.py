@@ -230,12 +230,36 @@ def test_a_skill_repo_that_cannot_be_served_says_its_tickets_are_not_worked(tmp_
 
 
 @pytest.mark.parametrize("missing, out", [
-    ("token", ""), ("chat", "  Skill flow: off for acme/app (no Telegram chat)\n"), ("unique id", "")])
+    ("token", ""), ("chat", "  Skill flow: off for acme/app (no Telegram chat)\n"),
+    # beta/app is served: its line names its skills.
+    ("unique id", "  Skill flow beta/app: bugs cleave:fix-this (Cleave's), tasks cleave:implement-this (Cleave's)\n")])
 def test_a_both_repo_that_cannot_be_served_keeps_its_lines(tmp_path, capsys, missing, out):
     """Its tickets are still the staged flow's."""
     projects = _unservable("both", missing)
     _skill_repos(projects, adapters_for(projects), tmp_path, dry_run=False, telegram=True)
     assert capsys.readouterr().out == out
+
+
+@pytest.mark.parametrize("bug, task, line", [
+    ("cleave:fix-this", "cleave:implement-this",
+     "  Skill flow acme/app: bugs cleave:fix-this (Cleave's), tasks cleave:implement-this (Cleave's)\n"),
+    ("cleave:fix-this", "implement-this",
+     "  Skill flow acme/app: bugs cleave:fix-this (Cleave's), tasks implement-this (the repo's own)\n"),
+    ("fix-this", "tools:implement",
+     "  Skill flow acme/app: bugs fix-this (the repo's own), tasks tools:implement (the repo's own)\n"),
+])
+def test_a_served_repo_gets_a_line_that_names_its_skills(tmp_path, capsys, bug, task, line):
+    projects = projects_with(both=["app"])
+    flow = projects["acme"].repos["app"].skill_flow
+    flow.bug_skill, flow.task_skill = bug, task
+    [repo] = _skill_repos(projects, adapters_for(projects), tmp_path, dry_run=False, telegram=True)
+    assert line in capsys.readouterr().out
+
+
+def test_a_repo_that_is_not_served_gets_no_skills_line(tmp_path, capsys):
+    projects = _unservable("both", "token")
+    assert _skill_repos(projects, adapters_for(projects), tmp_path, dry_run=False, telegram=True) == []
+    assert "Skill flow acme/app: bugs" not in capsys.readouterr().out
 
 
 class FakeRunner:

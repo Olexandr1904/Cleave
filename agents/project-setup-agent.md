@@ -603,7 +603,8 @@ questions. Instead:
      write `reports/project-setup-output.md` with the validation error and raise.
 4. Write `project.yaml` and `repos/{repo_id}.yaml` in the current working
    directory using `${TOKEN_VAR}` references (never raw values). Use the
-   provider-branched YAML template above. Set `tracker_label` in the repo YAML
+   staged flow's provider-branched YAML templates of steps 28–29 (Phase 7), never
+   the skill skeletons of **The skill flow**. Set `tracker_label` in the repo YAML
    to the second trigger label (the repo-specific one, not `ai-pipeline`). The
    handler will copy these into the config directory automatically.
 5. Do NOT write a `ci:` block (CI/CD is out of scope for the web flow).

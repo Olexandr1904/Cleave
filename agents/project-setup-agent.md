@@ -311,7 +311,9 @@ parallelism:
     `.venv/bin/python -m integrations.config.setup_cli check-config --config config-live`
     On `"success": false`, show its `"error"`, say
     `Do not restart the daemon until this is fixed: a config the daemon refuses stops it at its next start, for every project.`
-    then fix what you wrote or name what the operator must do, and run the check again.
+    then handle it as S10, step 4 says: fix what you wrote and run the check again, or, when
+    the fix is the operator's, say what to do and the command to run afterwards, without
+    running the check again. A failed check makes the status `fail`.
 32. List which environment variables need to be set:
     - `{JIRA_TOKEN_VAR}` — Jira API token (Jira projects only)
     - `{TRELLO_KEY_VAR}` — Trello API key (Trello projects only)
@@ -424,7 +426,9 @@ S7. Ask the facts, each once, one at a time, in this order. Where an answer goes
         own, or where in the repo that list is kept (default: `None.`)
     15. *(environment file)* **Traps of this host or this build** (optional, one per line)
     16. A new project only: **Telegram chat ID override** (optional — default: inherit
-        from global)
+        from global). With none, `project.yaml` gets `default_chat_id: ""`: an empty string
+        is read as unset, so the global chat is used; the word `inherit` would be read as a
+        chat ID.
 
     Do not ask on `skill`: CI (Phase 4), whether a command is a hard gate, the architecture
     rules file, the protected files, max concurrent tickets.
@@ -490,8 +494,12 @@ S10. Write the files in this order (the environment file before the repo's YAML:
         - `"success": true`: the config loads (`"projects"` and `"repos"` are its counts).
         - `"success": false`: show its `"error"` (and its `"file"` and `"field"`), and say
           `Do not restart the daemon until this is fixed: a config the daemon refuses stops it at its next start, for every project.`
-          Fix what the session can (a file it wrote in this step), or name what the operator
-          must do (e.g. set a variable in `.env`). Then run the check again.
+          When the fix is in a file written in this run, fix it and run the check again.
+          When the fix is the operator's (e.g. a variable to put into `.env`), do not run the
+          check again: say what to do, say not to restart the daemon until the check passes,
+          and give the command to run afterwards:
+          `.venv/bin/python -m integrations.config.setup_cli check-config --config config-live`
+        Note whether the check passed at the end: S12 and the output contract depend on it.
 
      Fill the skeleton so:
      - every `{lower_snake}` placeholder is an answer; `{key}` is Cleave's own: keep it as
@@ -586,15 +594,19 @@ S11. Run the health checks of the skill flow (**Mandatory health checks** below)
 
 S12. End with one message that holds:
      - the files written, and the dated copy of an environment file written over;
-     - the variables that must be set in the daemon's environment: the forge token's, each
-       of `build_env`, and the tracker's (for one more repo, those noted in R1);
+     - the variables that must be set in `.env` for the daemon: every `${NAME}` that the
+       files written in this run reference (the forge token's; for a new project the
+       tracker's and `TELEGRAM_BOT_TOKEN` of `project.yaml`), each of `build_env`, and, for
+       one more repo, the tracker's noted in R1;
      - what is left on the host, in these words:
        `Clone the skill checkout by hand, as a full clone (no --depth), to <the directory of reviewer.db>/skill/repos/<project_id>/<repo_id> — with the default database, ~/CleaveData/reviewer/skill/repos/<project_id>/<repo_id>.`
        `Place in it: <the files of S7.8>.` (leave this line out when there are none)
        When a skill is the repo's own, also say
        `The repo's own skill reads its own environment file in the checkout, not the one Cleave's skills read.`
        `Then follow deploy/README.md, section "Skill flow: host prerequisites".`
-       `The repo is served after a restart of the daemon.`
+       `The repo is served after a restart of the daemon.` — only when the check of S10
+       passed. After a failed check, say instead
+       `The repo is not served yet. Do not restart the daemon until .venv/bin/python -m integrations.config.setup_cli check-config --config config-live prints "success": true.`
 
 ## Operation: Add (orchestrator mode)
 
@@ -678,8 +690,11 @@ end of the report, include exactly one of these lines:
 - `status: pass` — all health checks passed.
 - `status: fail` — one or more checks failed.
 
-On the skill flow, a look for the repo's own skills that failed (**could not look**) is
-reported as a warning; it does not make the status `fail`.
+A `check-config` that failed at the end of the write (S10, step 4, or step 31) is listed
+among the health checks and makes the status `fail`. A tracker check the operator skipped
+is reported as skipped; by itself it does not make the status `fail`. On the skill flow, a
+look for the repo's own skills that failed (**could not look**) is reported as a warning;
+it does not make the status `fail`.
 
 The orchestrator parses this line to determine stage outcome.
 

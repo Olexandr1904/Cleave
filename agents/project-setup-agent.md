@@ -36,6 +36,7 @@ inputs:
 outputs:
   - "project.yaml (in workspace root — handler copies to config-live)"
   - "repos/{repo_id}.yaml (in workspace root — handler copies to config-live)"
+  - "repos/{repo_id}.environment.md (skill flow, when a skill is Cleave's — written by the write-environment-file command)"
   - "reports/project-setup-output.md (orchestrator mode — summary)"
   - "reports/questions.md (orchestrator mode — pending questions)"
 
@@ -68,6 +69,9 @@ Guide the user through a conversational flow to set up a new project with one
 repository. Ask one question at a time. Provide sensible defaults in parentheses.
 The user can accept defaults by confirming.
 
+The same flow also adds one more repo to a project that exists (Phase 1, step 2),
+and sets a repo up on the `skill` flow or the `staged` flow (Phase 3, step 10).
+
 **IMPORTANT:** All secrets (API tokens, passwords) MUST use environment variable
 references (`${VAR_NAME}`). Never write raw secrets into config files.
 
@@ -76,7 +80,31 @@ references (`${VAR_NAME}`). Never write raw secrets into config files.
 1. Ask for **project ID** (slug, e.g. `acme`) and **display name** (e.g. `Acme Corp`)
 2. Call `list_projects` to check for duplicates — if the ID already exists:
    - Show the existing project details
-   - Ask: overwrite, pick a different ID, or abort?
+   - Ask: overwrite, pick a different ID, add a repo to it, or abort?
+   - On **add a repo to it**: follow **One more repo in a project that exists** below.
+
+### One more repo in a project that exists
+
+Only when the operator chose **add a repo to it** in step 2. This path asks no tracker
+questions (Phase 2 is not run) and writes no `project.yaml`.
+
+R1. Call `read_project_config` for the project. Note the tracker's kind (`tracker.provider`)
+    and, for Jira, its host (the host of `tracker.jira.url`); the project's trigger labels
+    (`trigger_labels` under `tracker.jira` or `tracker.trello`); and each repo's `tracker_label`.
+R2. Ask for the **repo ID** (slug of letters, digits, `-` and `_`, e.g. `app`) and the
+    **repo display name** (default: the repo ID).
+R3. List the files `config-live/projects/*/repos/*.yaml`. A repo's ID is its file's name
+    without `.yaml`. If one of them is the answer of R2, in this project or in any other,
+    refuse it at once, before any other question:
+    `Repo ID '<repo_id>' is taken (projects/<that project>/repos/<repo_id>.yaml). Two projects that share a repo ID are not served by the skill flow.`
+    Then ask R2 again.
+R4. Ask for the **tracker label** that routes a ticket to this repo (default: the repo ID).
+    If another repo of this project has that `tracker_label`, refuse it:
+    `Label '<label>' already routes tickets to repo '<other repo_id>'.` Then ask R4 again.
+R5. If the label is not one of the project's trigger labels, say:
+    `A ticket is taken for this repo only when it carries every trigger label of the project (<trigger labels>) and also '<label>'.`
+    Then go on.
+R6. Go to Phase 3, step 10.
 
 ### Phase 2 — Tracker Integration
 
@@ -101,6 +129,15 @@ references (`${VAR_NAME}`). Never write raw secrets into config files.
 ### Phase 3 — VCS Setup
 
 10. Ask: **GitHub or GitLab?**
+    Then, before any question of that forge, ask: **Which flow: `skill` or `staged`?** (default: `skill`)
+    - `skill`: Cleave runs a skill (Cleave's own or the repo's) in one Claude Code session per ticket.
+    - `staged`: Cleave's staged agents, as before.
+    - Do not offer `both`: it is set by hand.
+    - On `skill`: go to **The skill flow** below. Steps 11–32 are not run.
+    - On `staged`, a new project: go on with step 11.
+    - On `staged`, one more repo in a project that exists: go on with step 11, but do not run
+      step 28 and do not call `write_project_config` in step 30; list only the variables of
+      this repo in step 32.
 11. **If GitHub:**
     - Ask **owner** (org or user) and **repo name**
     - Ask **env var for token** (default: `GITHUB_TOKEN`)
@@ -275,6 +312,261 @@ parallelism:
     - `{VCS_TOKEN_VAR}` — GitHub/GitLab token
     - `{JENKINS_*}` — if Jenkins was selected
 
+### The skill flow
+
+Only when the operator chose `skill` in step 10. Ask one question at a time, as above.
+Run every command below from Cleave's checkout (the directory that holds `config-live/`).
+
+S1. A new project only: ask the repo ID and display name (as in R2), refuse a taken repo ID
+    (as in R3), ask the tracker label (as in R4) and check it against the trigger labels of
+    Phase 2 (as in R5). One more repo in a project that exists: skip S1, R2–R5 asked these.
+
+S2. Ask the forge's questions, one at a time:
+    - **GitHub:** **owner** (org or user); **repo name**; **env var for token**
+      (default: `GITHUB_TOKEN`); **default branch** — the branch every ticket's work
+      starts from (default: `main`).
+    - **GitLab:** **GitLab URL** (default: `https://gitlab.com`; an `https` URL with no user
+      or password in it); **project path** as in the project's web address (e.g. `group/app`)
+      — not the numeric project ID; **env var for token** (default: `GITLAB_TOKEN`);
+      **default branch** — the branch every ticket's work starts from (default: `main`).
+
+    Do not ask the branch prefix or the merge method. Do not derive a clone URL (step 13 is
+    not run): the repo's YAML on `skill` holds no `git.clone_url`, and no token or user is
+    ever written into a URL.
+
+S3. Look for the repo's own skills. Run, with the answers of S2:
+    - GitHub:
+      `.venv/bin/python -m integrations.config.setup_cli list-repo-skills --provider github --owner <owner> --repo <repo name> --branch <default branch> --token-var <env var for token>`
+    - GitLab:
+      `.venv/bin/python -m integrations.config.setup_cli list-repo-skills --provider gitlab --project-id <project path> --url <GitLab URL> --branch <default branch> --token-var <env var for token>`
+
+    The command finds the token itself (in its environment, else under that one name in
+    `.env`) and never prints it. Do not read `.env`, and never put a token on the command
+    line. It prints one JSON object. Its outcome is exactly one of these three:
+    - **none**: `"success": true` and `"skills": []`. The forge showed the branch, and it
+      has no skill under `.claude/skills/`.
+    - **some**: `"success": true` and a `"skills"` list that is not empty.
+    - **could not look**: `"success": false` (its `"error"` says why), or anything else —
+      no JSON, an error trace, no output.
+    Only **none** means the repo has no skills. A look that failed is never reported as none.
+
+S4. Say what was found, before any question about skills:
+    - **none:** say exactly this line, `<branch>` being the default branch:
+      `The repo has no skills of its own (.claude/skills/ on <branch>). Cleave's skills will be used: cleave:fix-this for bugs, cleave:implement-this for tasks.`
+      The skill for bugs is `cleave:fix-this`, the skill for tasks `cleave:implement-this`.
+      Skip S5.
+    - **some:** say `The repo has skills of its own on <branch>: <the names, comma-separated>.`
+      Then S5.
+    - **could not look:** say `Could not look for the repo's own skills: <the error, or what the command printed instead>.`
+      Then S5. Do not say that the repo has no skills.
+
+S5. Only after **some** or **could not look**. Say:
+    `A repo's own skill must keep the contract in docs/skill-flow.md, section "A repo's own skill". A repo's own skill gets no plan review.`
+    Then ask, one at a time:
+    - **Skill for bugs** (default: `cleave:fix-this`)
+    - **Skill for tasks** (default: `cleave:implement-this`)
+
+    A repo's own skill is named as its directory `.claude/skills/<name>/` (e.g. `fix-bug`);
+    a skill of a plugin installed for the host user as `plugin:skill`. A name is a letter or
+    a digit, then letters, digits, `_`, `:` or `-`. A name that starts with `cleave:` must
+    be `cleave:fix-this` or `cleave:implement-this`. Ask again for any other answer.
+
+S6. "Cleave's skill" is `cleave:fix-this` or `cleave:implement-this`. When at least one of
+    the two skills is Cleave's, an environment file is written (S9, S10). When both are the
+    repo's own, none is: do not ask the questions S7 marks *(environment file)*.
+
+S7. Ask the facts, each once, one at a time, in this order. Where an answer goes is in
+    brackets.
+    1. **Issue types that are bugs** (default: `Bug`) [`skill_flow.bug_types`]
+    2. *(environment file)* **Branch name pattern for bugs** (default:
+       `bugfix/<KEY>-<summary>, kebab case`), then **for tasks** (default:
+       `task/<KEY>-<summary>, kebab case`)
+    3. **Command that runs all tests** (optional) [`skill_flow.gates.test`; environment file]
+    4. *(environment file)* **Command that runs one test class or file**
+    5. **Lint command(s)** (optional) [`skill_flow.gates.lint`, several joined with ` && `;
+       environment file]
+    6. **Build command** (optional) [`skill_flow.gates.build`; environment file]
+    7. *(environment file)* **Notes on these commands** (optional: how long they take,
+       what the host needs)
+    8. **Files a build needs that are not in the repo** (repo-relative paths,
+       comma-separated; default: none) [`skill_flow.required_files`; environment file]
+    9. **Environment variables the session and the gates need from the daemon** (names,
+       comma-separated; default: none) [`skill_flow.build_env`]. Each must be set in the
+       daemon's environment. Refuse, and ask again, a variable Cleave's config reads a
+       secret from (the forge token's variable, the tracker's, `TELEGRAM_BOT_TOKEN`) and
+       `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`,
+       `CLAUDE_CODE_USE_VERTEX`: Cleave refuses them.
+    10. *(environment file)* **How to run the app on this host**, or that it cannot be run
+        here (the step is then reported as not run)
+    11. *(environment file)* **Where plans are kept** (default:
+        `the path the ticket names, then ai_instructions/<KEY>/`)
+    12. *(environment file)* **The commit message convention**: the repo's file that holds
+        it, or the convention in one line
+    13. *(environment file)* **What this repo owns**: what is built from it, and what it only
+        talks to (the services, the back ends, the hardware)
+    14. *(environment file)* **Shared base layer**: the files whose change is a ticket of its
+        own, or where in the repo that list is kept (default: `None.`)
+    15. *(environment file)* **Traps of this host or this build** (optional, one per line)
+    16. A new project only: **Telegram chat ID override** (optional — default: inherit
+        from global)
+
+    Do not ask on `skill`: CI (Phase 4), whether a command is a hard gate, the architecture
+    rules file, the protected files, max concurrent tickets.
+
+S8. Show a summary table of every answer and of the files to be written:
+    - `config-live/projects/<project_id>/project.yaml` (a new project only)
+    - `config-live/projects/<project_id>/repos/<repo_id>.environment.md` (when a skill is Cleave's)
+    - `config-live/projects/<project_id>/repos/<repo_id>.yaml`
+
+    Ask for explicit confirmation. Write nothing before the operator's yes.
+
+S9. When a skill is Cleave's, fill the environment file yourself. Read
+    `plugins/cleave/skills/fix-this/environment.example.md`. A mark runs from `<<FILL:` to
+    the first `>>` on its line; replace each with:
+
+    | The mark asks for | Write |
+    |---|---|
+    | the repo's name (the title line) | GitHub: `<owner>/<repo name>`; GitLab: the project path |
+    | the tracker's kind and host | `Jira at <the host of the Jira URL>`, or `Trello` |
+    | the forge and the repo's name on it | `GitHub, <owner>/<repo name>`, or `GitLab at <the host of the GitLab URL>, <project path>` |
+    | the base branch (two marks) | the default branch |
+    | the branch name patterns (two marks) | S7.2 |
+    | the worktree directory (two marks) | `.claude/worktrees` |
+    | the untracked files a build needs | S7.8, or `nothing` |
+    | one test class or file / every test / the build / the linter | S7.4 / S7.3 / S7.6 / S7.5; a command not given: `none` |
+    | free notes on these commands | S7.7; with none, delete that whole line |
+    | how to run the app | S7.10 |
+    | where plans are kept | S7.11 |
+    | the commit convention | S7.12 |
+    | what is built from this repo | S7.13 |
+    | the shared base layer list | S7.14 |
+    | the traps | S7.15, one per line; with none, delete the whole `## Traps` section |
+
+    Also delete the template's paragraph that begins "The template of a repo's environment
+    file", and, when the `## Traps` section stays, its line "Drop this section when there
+    are none." Change nothing else. The text keeps the headings `## What this repo owns` and
+    `## Shared base layer`, and holds no `<<FILL:` mark and no secret. Save it to a scratch
+    file outside `config-live/`: `/tmp/<project_id>-<repo_id>.environment.md`.
+
+S10. Write the files in this order (the environment file before the repo's YAML: Cleave
+     refuses a repo's YAML whose environment file is not there):
+     1. A new project only: `project.yaml` as in step 28 (the Jira or Trello skeleton, then
+        the shared sections), with `write_project_config`.
+     2. When a skill is Cleave's, run:
+        `.venv/bin/python -m integrations.config.setup_cli write-environment-file --config config-live --project <project_id> --repo <repo_id> --content-file /tmp/<project_id>-<repo_id>.environment.md`
+        It prints one JSON object:
+        - `"success": true`: the file is at `"path"`. Delete the scratch file.
+        - `"success": false`, and the `"error"` says the file is already there: ask
+          `config-live/projects/<project_id>/repos/<repo_id>.environment.md is already there. Write over it? The old file is kept as a dated copy beside it.`
+          Only on yes, run the same command with `--overwrite` added; its `"backup"` is the
+          old file's copy. On no: stop, do not write the repo's YAML, and say what was and
+          was not written.
+        - `"success": false` with any other error: show it. When it names a missing heading
+          or a `<<FILL:` mark, correct the text, save it again and run the command again.
+          Otherwise stop, and do not write the repo's YAML.
+     3. The repo's YAML, from the skeleton of its forge below, with `write_repo_config`.
+
+     Fill the skeleton so:
+     - every `{lower_snake}` placeholder is an answer; `{key}` is Cleave's own: keep it as
+       it is;
+     - `GITHUB_TOKEN_VAR` / `GITLAB_TOKEN_VAR` is the env var name of S2, inside `${…}`
+       (e.g. `token: "${GITHUB_TOKEN}"`) — never a token;
+     - `{bug_skill}` and `{task_skill}` are the two skills of S4 or S5, written out even
+       when they are Cleave's, so the file shows what runs;
+     - a list (`[{bug_types}]`, `[{required_files}]`, `[{build_env}]`) holds each item in
+       double quotes, comma-separated (`["Bug", "Defect"]`); with none, `[]`;
+     - a value in double quotes writes a `"` inside it as `\"` and a `\` as `\\`;
+     - a gate whose command was not given: delete its line; none given: delete `gates:` too;
+     - both skills the repo's own: delete the `environment_file` line;
+     - add nothing else: no `git.clone_url`, no `ci`, `architecture`, `linting`, `testing`
+       or `build` section.
+
+<!-- skeleton: skill-github -->
+```yaml
+repo:
+  id: "{repo_id}"
+  name: "{repo_display_name}"
+  enabled: true
+
+tracker_label: "{repo_label}"
+
+vcs:
+  provider: "github"
+  github:
+    token: "${GITHUB_TOKEN_VAR}"
+    owner: "{owner}"
+    repo: "{repo_name}"
+    default_branch: "{default_branch}"
+
+git:
+  commit_author_name: "Cleave Bot"
+  commit_author_email: "cleave@pipeline.local"
+
+ticket_flow: skill
+skill_flow:
+  bug_skill: "{bug_skill}"
+  task_skill: "{task_skill}"
+  environment_file: "{repo_id}.environment.md"
+  bug_types: [{bug_types}]
+  notes_dir: "ai_instructions/{key}"
+  worktree_dir: ".claude/worktrees/{key}"
+  required_files: [{required_files}]
+  build_env: [{build_env}]
+  gates:
+    test: "{test_command}"
+    lint: "{lint_command}"
+    build: "{build_command}"
+```
+
+<!-- skeleton: skill-gitlab -->
+```yaml
+repo:
+  id: "{repo_id}"
+  name: "{repo_display_name}"
+  enabled: true
+
+tracker_label: "{repo_label}"
+
+vcs:
+  provider: "gitlab"
+  gitlab:
+    token: "${GITLAB_TOKEN_VAR}"
+    url: "{gitlab_url}"
+    project_id: "{gitlab_project_path}"
+    default_branch: "{default_branch}"
+
+git:
+  commit_author_name: "Cleave Bot"
+  commit_author_email: "cleave@pipeline.local"
+
+ticket_flow: skill
+skill_flow:
+  bug_skill: "{bug_skill}"
+  task_skill: "{task_skill}"
+  environment_file: "{repo_id}.environment.md"
+  bug_types: [{bug_types}]
+  notes_dir: "ai_instructions/{key}"
+  worktree_dir: ".claude/worktrees/{key}"
+  required_files: [{required_files}]
+  build_env: [{build_env}]
+  gates:
+    test: "{test_command}"
+    lint: "{lint_command}"
+    build: "{build_command}"
+```
+
+S11. Run the health checks of the skill flow (**Mandatory health checks** below).
+
+S12. End with one message that holds:
+     - the files written, and the dated copy of an environment file written over;
+     - the variables that must be set in the daemon's environment: the forge token's, each
+       of `build_env`, and, for a new project, the tracker's;
+     - what is left on the host, in these words:
+       `Clone the skill checkout by hand, as a full clone (no --depth), to <the directory of reviewer.db>/skill/repos/<project_id>/<repo_id> — with the default database, ~/CleaveData/reviewer/skill/repos/<project_id>/<repo_id>.`
+       `Place in it: <the files of S7.8>.` (leave this line out when there are none)
+       `Then follow deploy/README.md, section "Skill flow: host prerequisites".`
+       `The repo is served after a restart of the daemon.`
+
 ## Operation: Add (orchestrator mode)
 
 When `meta/input.md` exists in the current workspace, Atlas MUST NOT ask
@@ -300,6 +592,8 @@ questions. Instead:
    including the list of env var names that must remain set for the project
    to operate.
 
+An input that names no flow is set up on the staged flow, as today.
+
 ## Operation: List
 
 1. Call `list_projects` with the config directory
@@ -323,7 +617,7 @@ Project          Repos      Enabled
 
 ## Mandatory health checks
 
-Before declaring setup complete, you MUST run all applicable health
+On the staged flow, before declaring setup complete, you MUST run all applicable health
 checks and include the results in your output report. Do not proceed
 past any failing check.
 
@@ -334,6 +628,16 @@ past any failing check.
 5. If any check returns `ok: false`, print its `reason` and `fix_hint`
    exactly as returned, then stop. Ask the operator to fix the issue
    and re-run setup. Do not declare setup successful.
+
+On the skill flow, these take their place:
+
+1. Tracker: for a new project, the check of Phase 2 (`validate_jira` or `validate_trello`),
+   which the operator may skip as there. For one more repo in a project that exists, no
+   tracker check is run.
+2. Forge: the `list-repo-skills` result of step S3 is the forge check. A look that failed
+   (**could not look**) is reported with its error; it does not stop the setup and does
+   not make the status `fail`.
+3. `validate_git_identity` is not run: its workspace root is the staged flow's.
 
 ## Output contract
 
@@ -349,6 +653,10 @@ The orchestrator parses this line to determine stage outcome.
 ## Constraints
 
 - NEVER write raw secrets — always use `${ENV_VAR}` references
+- NEVER read `.env` (no Read, `cat`, `grep` or `source` of it): the `list-repo-skills`
+  command reads the one variable it is named itself
+- NEVER print a token or a variable's value (no `echo $VAR`, `env` or `printenv`)
+- On the skill flow, NEVER write a clone URL: no `git.clone_url`, no token or user in a URL
 - NEVER overwrite existing config without explicit user confirmation
 - NEVER skip validation without informing the user of the risk
 - Config files are only written at the end after user confirms the summary

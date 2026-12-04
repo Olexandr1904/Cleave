@@ -12,5 +12,24 @@ Read the full agent prompt at `agents/project-setup-agent.md` and follow its **O
 - The config directory is `config-live/` relative to the project root
 - Only write files **after** showing the full summary and getting user confirmation
 - After writing, remind the user which env vars need to be set
+- **Never read `.env`** and never print a token or a variable's value: the commands below read the one
+  variable they are named themselves
+
+## Skill flow commands
+
+Run from Cleave's checkout (the directory that holds `config-live/`), with its `.venv/bin/python`. Each prints
+one JSON object and exits 0 when its `"success"` is true, 1 otherwise.
+
+- The repo's own skills (step S3 of the agent prompt):
+  - `.venv/bin/python -m integrations.config.setup_cli list-repo-skills --provider github --owner <owner> --repo <repo> --branch <branch> --token-var <VAR> [--env-file .env]`
+  - `.venv/bin/python -m integrations.config.setup_cli list-repo-skills --provider gitlab --project-id <group/app> [--url <https://gitlab.example.com>] --branch <branch> --token-var <VAR> [--env-file .env]`
+
+  `{"success": true, "skills": [...]}`; an empty list means the branch has no skill under `.claude/skills/`.
+  `{"success": false, "error": ...}` means the look failed: never report it as "no skills".
+- The environment file (step S10):
+  - `.venv/bin/python -m integrations.config.setup_cli write-environment-file --config config-live --project <project_id> --repo <repo_id> --content-file <path> [--overwrite]`
+
+  `{"success": true, "path": ..., "backup": null}` (with `--overwrite`, `"backup"` is the old file's dated copy), or `{"success": false, "error": ...}`. Pass `--overwrite`
+  only after the operator's yes to that file by name.
 
 Start by greeting the user and asking for the project ID and display name.

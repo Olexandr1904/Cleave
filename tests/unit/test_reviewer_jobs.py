@@ -4,7 +4,7 @@ import dataclasses
 from datetime import datetime, timezone
 from config.schemas import ProcessPartConfig, ReviewerConfig
 from orchestrator.reviewer.board import BoardUpdate, TurnChange
-from orchestrator.reviewer.jobs import Notice, Turn, held_prs, plan_jobs
+from orchestrator.reviewer.jobs import LineTurns, Notice, held_prs, plan_jobs
 from orchestrator.reviewer.lines import doc_missing_line, poll_failed_line, readiness_failed_line
 from orchestrator.reviewer.models import BoardRow, Job
 
@@ -65,16 +65,16 @@ def test_gone_turn_on_a_pr_still_on_the_board():
     assert sorted(p.states) == [("d", "stale", "turn gone"), ("q", "cancelled", "turn gone")]
 
 URL1 = "https://github.com/acme-org/acme-app/pull/1"
-MERGE1 = Turn(1, "your turn — merge", f"[acme/app] #1: your turn — merge · {URL1}", True)
+MERGE_LINE1 = f"[acme/app] #1: your turn — merge · {URL1}"
+MERGE1 = LineTurns(1, "your turn — merge", MERGE_LINE1, (MERGE_LINE1,))
 
 def test_turn_lines_and_first_poll_baseline():
     r = row(actions=(("merge", ()), ("answer_threads", ("T1", "T2", "T3"))))
     new = [TurnChange(1, "merge", ()), TurnChange(1, "answer_threads", ("T1", "T2", "T3"))]
-    assert plan([r], new=new).turns == [Turn(
+    replies = f"[acme/app] #1: replies in 3 thread(s) — handle them locally · {URL1}"
+    assert plan([r], new=new).turns == [LineTurns(
         1, "your turn — merge · replies in 3 thread(s) — handle them locally",
-        f"[acme/app] #1: your turn — merge · {URL1}\n"
-        f"[acme/app] #1: replies in 3 thread(s) — handle them locally · {URL1}",
-        True)]
+        f"{MERGE_LINE1}\n{replies}", (MERGE_LINE1, replies))]
     assert plan([r], new=new, first=True).turns == []
     assert plan([row(actions=(("merge", ()),), pipeline=True)], new=new[:1]).turns == [MERGE1]
 
@@ -87,22 +87,27 @@ def mine(*actions):
     """My PR #2 with turns of `actions`, its URL u2."""
     return dataclasses.replace(row(2, actions=tuple((a, ()) for a in actions)), url="u2")
 
+MERGE2 = "[acme/app] #2: your turn — merge · u2"
+RESOLVE2 = "[acme/app] #2: your turn — resolve_conflicts · u2"
+
 def test_a_new_line_turn_is_the_prs_turn():
     p = plan([mine("merge")], new=[TurnChange(2, "merge", ())])
-    assert p.turns == [Turn(2, "your turn — merge", "[acme/app] #2: your turn — merge · u2", True)]
-    assert p.lines == [] and p.cleared == []
+    assert p.turns == [LineTurns(2, "your turn — merge", MERGE2, (MERGE2,))] and p.cleared == []
 
-def test_two_new_line_turns_are_one_turn():
+def test_two_new_line_turns_are_one_entry_with_both_lines():
     p = plan([mine("merge", "resolve_conflicts")],
              new=[TurnChange(2, "merge", ()), TurnChange(2, "resolve_conflicts", ())])
-    assert p.turns == [Turn(2, "your turn — merge · your turn — resolve_conflicts",
-                            "[acme/app] #2: your turn — merge · u2\n"
-                            "[acme/app] #2: your turn — resolve_conflicts · u2", True)]
+    assert p.turns == [LineTurns(2, "your turn — merge · your turn — resolve_conflicts",
+                                 f"{MERGE2}\n{RESOLVE2}", (MERGE2, RESOLVE2))]
+
+def test_a_new_line_turn_while_another_stands_carries_only_its_own_line_as_new():
+    p = plan([mine("merge", "resolve_conflicts")], new=[TurnChange(2, "resolve_conflicts", ())])
+    assert p.turns == [LineTurns(2, "your turn — merge · your turn — resolve_conflicts",
+                                 f"{MERGE2}\n{RESOLVE2}", (RESOLVE2,))]
 
 def test_a_gone_turn_while_another_stands_is_quiet():
     p = plan([mine("resolve_conflicts")], gone=[TurnChange(2, "merge", ())])
-    assert p.turns == [Turn(2, "your turn — resolve_conflicts",
-                            "[acme/app] #2: your turn — resolve_conflicts · u2", False)]
+    assert p.turns == [LineTurns(2, "your turn — resolve_conflicts", RESOLVE2, ())]
     assert p.cleared == []
 
 def test_the_last_line_turn_gone_clears_the_pr():

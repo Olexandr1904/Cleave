@@ -16,7 +16,7 @@ from orchestrator.reviewer.board import ADDRESS_ACTIONS, FIX_KINDS, build_board
 from orchestrator.reviewer.clone import CloneError
 from orchestrator.reviewer.fix import PATCH_NAME
 from orchestrator.reviewer.forge_github import ForgeError
-from orchestrator.reviewer.jobs import REVIEW_NOW_SUFFIX, Notice, Turn, held_prs, plan_jobs
+from orchestrator.reviewer.jobs import REVIEW_NOW_SUFFIX, LineTurns, Notice, held_prs, plan_jobs
 from orchestrator.reviewer.lines import doc_missing_line, poll_failed_line, readiness_failed_line
 from orchestrator.reviewer.merge_block import REVIEW_BLOCKS, no_checks, refusal_text, rerun_message
 from orchestrator.reviewer.models import BoardRow, BoardSnapshot, Job, JobRun, MergeState, Post, RepoState
@@ -264,10 +264,10 @@ class _Outcome:
     """A poll done: when the repo is next due, and what is left once the store is written."""
     next_poll_at: datetime
     events: list[tuple[str, str, dict]] = field(default_factory=list)
-    lines: list[str] = field(default_factory=list)
     notices: list[Notice] = field(default_factory=list)
-    turns: list[Turn] = field(default_factory=list)
-    cleared: list[int] = field(default_factory=list)  # the PRs whose last line turn went
+    turns: list[LineTurns] = field(default_factory=list)
+    # The PRs whose last line turn went, and those new to the board without one.
+    cleared: list[int] = field(default_factory=list)
     closed: list[int] = field(default_factory=list)  # the PRs that left the board
     poll_line: str = ""  # the first failure of a streak: the poll-failed or readiness-failed line
 
@@ -298,7 +298,8 @@ class ReviewerService:
         self._switches = switches
         self._credential_failing = credential_failing
         self._send_line = send_line
-        # Where the PRs' turns and the poll lines go; without it they are lines through send_line.
+        # Where the PRs' turns and the poll lines go; without it, or without its live layer, they
+        # are lines through send_line.
         self._chat = chat
         self._pipeline_prs = pipeline_prs
         # The tickets of a scope compared with the skill flow: their two PRs get no job until the verdict.
@@ -471,11 +472,15 @@ class ReviewerService:
             "reviewer_job", f"{scope} #{job.number}: {job.kind} job {job_state}",
             {"scope": scope, "number": job.number, "kind": job.kind, "state": job_state},
         ) for job, job_state in changed]
-        # The PRs that left the board; none on the first poll, whose board is the baseline.
-        closed = ([number for number in previous if number not in update.rows]
-                  if state.first_poll_done else [])
-        return _Outcome(next_at, events, plan.lines, notices + plan.notices, plan.turns,
-                        plan.cleared, closed)
+        # The PRs that left the board, and those new to it without a line turn (one back after it
+        # left must not keep saying so); none on the first poll, whose board is the baseline.
+        closed, cleared = [], list(plan.cleared)
+        if state.first_poll_done:
+            closed = [number for number in previous if number not in update.rows]
+            shown = {turns.number for turns in plan.turns}
+            cleared += [number for number in update.rows
+                        if number not in previous and number not in shown]
+        return _Outcome(next_at, events, notices + plan.notices, plan.turns, cleared, closed)
 
     async def _no_checks(self, ctx: RepoContext, row: BoardRow) -> bool:
         """Whether Re-run CI applies to my merge row (merge_block.no_checks); never on a head Cleave pushed (its
@@ -537,12 +542,10 @@ class ReviewerService:
         return outcome
 
     async def _finish(self, ctx: RepoContext, outcome: _Outcome, stamp: str) -> None:
-        """Events, lines, the poll line and the PRs' turns, then the notices not sent yet; a
-        notice is marked once it is sent."""
+        """Events, the poll line and the PRs' turns, then the notices not sent yet; a notice is
+        marked once it is sent."""
         for event_type, message, data in outcome.events:
             self._emit(ctx, event_type, message, data)
-        for line in outcome.lines:
-            await self._send(line, scope=ctx.scope)
         await self._show_turns(ctx, outcome)
         for notice in outcome.notices:
             if self._store.notice_sent(ctx.scope, notice.number, notice.kind, notice.key):
@@ -552,21 +555,20 @@ class ReviewerService:
                 self._store.mark_notice(ctx.scope, notice.number, notice.kind, notice.key, stamp)
 
     async def _show_turns(self, ctx: RepoContext, outcome: _Outcome) -> None:
-        """The poll line and the PRs' turns through the chat: a turn is the state of the PR's
-        message, a PR that left the board has its message closed. Without a chat, the poll line and
-        each line of a new turn are sent as today."""
+        """The poll line and the PRs' turns through the chat's live messages: a turn is the state
+        of the PR's message, a PR that left the board has its message closed. Without a live layer
+        the poll line and the line of each new turn are sent as before, one message each."""
         scope, chat = ctx.scope, self._chat
-        if chat is None:
+        if chat is None or chat.live is None:
             lines = [outcome.poll_line] if outcome.poll_line else []
-            lines += [line for turn in outcome.turns if turn.new for line in turn.line.split("\n")]
-            for line in lines:
+            for line in lines + [line for turns in outcome.turns for line in turns.news]:
                 await self._send(line, scope=scope)
             return
         if outcome.poll_line:
             await _chat_call(chat.poll_line(scope, outcome.poll_line))
-        for turn in outcome.turns:
-            await _chat_call(chat.turn(scope, turn.number, turn.state, turn.line,
-                                       quiet=not turn.new))
+        for turns in outcome.turns:
+            await _chat_call(chat.turn(scope, turns.number, turns.state, turns.line,
+                                       quiet=not turns.news))
         for number in outcome.cleared:
             await _chat_call(chat.clear_turn(scope, number))
         for number in outcome.closed:

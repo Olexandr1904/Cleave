@@ -335,7 +335,34 @@ async def test_a_poll_line_replaces_the_last_one(tmp_path):
     assert tg.deleted == [1001] and store.anchor(LIVE_CHAT, 1002) == Anchor("", "acme/app", 0)
 
 
-async def test_without_a_live_layer_turns_and_poll_lines_are_sent_as_today(tmp_path):
+async def test_a_turn_the_live_message_cannot_show_is_sent_as_a_line(tmp_path):
+    chat, live, tg, store = live_chat(tmp_path)
+    job = done_job(store, "address")
+    await chat.card(job, [901], ["threads"], [Button("Push", f"rv_push:{job.id}")], "")
+    tg.gone.add(901)   # the operator deleted it: the edit of a fresh message fails
+    await chat.turn("acme/app", 12, "your turn — merge", MERGE_LINE)
+    assert [text for _, text, _ in tg.sent] == [MERGE_LINE]
+    assert store.anchor(LIVE_CHAT, 1001) == Anchor("", "acme/app", 0)
+    assert live.row(LIVE_CHAT, "acme/app#12/address") is None
+    await chat.turn("acme/app", 12, "your turn — merge", MERGE_LINE, quiet=True)   # nothing to show
+    assert len(tg.sent) == 1
+
+
+async def test_a_turn_line_the_layer_sent_is_not_sent_again(tmp_path, monkeypatch):
+    """The line went out, then its adoption could not be saved: the layer says no, the line is
+    out all the same."""
+    chat, live, tg, _ = live_chat(tmp_path)
+
+    def locked(row):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(live._store, "save", locked)
+    await chat.turn("acme/app", 12, "your turn — merge", MERGE_LINE)
+    assert [text for _, text, _ in tg.sent] == [MERGE_LINE]
+
+
+async def test_without_a_live_layer_a_turn_does_nothing_and_a_poll_line_is_sent(tmp_path):
+    """The service sends a turn's lines itself there, one message each."""
     tg, store = FakeNotifier(), store_at(tmp_path)
     chat = ReviewerChat(tg, LIVE_CHAT, store=store, now=lambda: T0)
     await chat.turn("acme/app", 12, "your turn — merge", MERGE_LINE)
@@ -343,9 +370,8 @@ async def test_without_a_live_layer_turns_and_poll_lines_are_sent_as_today(tmp_p
     await chat.clear_turn("acme/app", 12)
     await chat.close("acme/app", 12, "the PR is no longer on the board")
     await chat.poll_line("acme/app", "[acme/app] poll failed: a")
-    assert [text for _, text, _ in tg.sent] == [MERGE_LINE, "[acme/app] poll failed: a"]
-    repo = Anchor("", "acme/app", 0)
-    assert store.anchor(LIVE_CHAT, 1001) == store.anchor(LIVE_CHAT, 1002) == repo
+    assert [text for _, text, _ in tg.sent] == ["[acme/app] poll failed: a"]
+    assert store.anchor(LIVE_CHAT, 1001) == Anchor("", "acme/app", 0)
     assert tg.edits == tg.deleted == []
 
 

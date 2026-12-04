@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 import yaml
 
@@ -22,6 +24,7 @@ from integrations.config.config_tools import (
     validate_gitlab,
     validate_jenkins,
     validate_trello,
+    list_repo_skills,
 )
 
 
@@ -516,3 +519,230 @@ async def test_validate_github_plain_403_stays_403():
     )
     result = await validate_github(token="t", owner="o", repo="r")
     assert (result["status"], result["error"]) == (403, "GitHub returned HTTP 403 for o/r")
+
+
+# --- list_repo_skills -------------------------------------------------------------------------------------------------
+
+GH_REPO = "/repos/acme/app"
+GL_REPO = "/api/v4/projects/12345/repository"
+
+# What lies under .claude/skills in the listing tests, relative to it.
+SKILLS_TREE = [
+    ("fix-this", "tree"), ("fix-this/SKILL.md", "blob"),
+    ("implement-this", "tree"), ("implement-this/SKILL.md", "blob"),
+    ("notes", "tree"), ("notes/readme.md", "blob"),
+    ("group", "tree"), ("group/nested", "tree"), ("group/nested/SKILL.md", "blob"),
+    ("README.md", "blob"),
+]
+
+
+def _github_claude_dir(skills_type: str = "dir") -> list[dict]:
+    return [
+        {"name": "settings.json", "type": "file", "sha": "f00"},
+        {"name": "skills", "type": skills_type, "sha": "5k111"},
+    ]
+
+
+def _github_skills_tree(entries=SKILLS_TREE) -> dict:
+    return {"sha": "5k111", "tree": [{"path": p, "type": t} for p, t in entries], "truncated": False}
+
+
+def _gitlab_claude_tree(entries=SKILLS_TREE) -> list[dict]:
+    return [{"path": ".claude/settings.json", "type": "blob"}, {"path": ".claude/skills", "type": "tree"}] + [
+        {"path": f".claude/skills/{p}", "type": t} for p, t in entries
+    ]
+
+
+async def _github_skills(branch: str = "main") -> dict:
+    return await list_repo_skills("github", "test-token", branch=branch, owner="acme", repo="app")
+
+
+async def _gitlab_skills(branch: str = "main") -> dict:
+    return await list_repo_skills(
+        "gitlab", "test-token", branch=branch, project_id="12345", url="https://gitlab.example.com",
+    )
+
+
+@respx.mock
+async def test_github_list_repo_skills_lists_the_directories_that_hold_a_skill():
+    respx.get(host="api.github.com", path=f"{GH_REPO}/contents/.claude").respond(200, json=_github_claude_dir())
+    respx.get(host="api.github.com", path=f"{GH_REPO}/git/trees/5k111").respond(200, json=_github_skills_tree())
+    assert await _github_skills() == {"success": True, "skills": ["fix-this", "implement-this"]}
+
+
+@respx.mock
+async def test_gitlab_list_repo_skills_lists_the_directories_that_hold_a_skill():
+    respx.get(host="gitlab.example.com", path=f"{GL_REPO}/tree").respond(200, json=_gitlab_claude_tree())
+    assert await _gitlab_skills() == {"success": True, "skills": ["fix-this", "implement-this"]}
+
+
+@respx.mock
+async def test_github_list_repo_skills_a_repo_without_the_directory_has_none():
+    respx.get(host="api.github.com", path=f"{GH_REPO}/contents/.claude").respond(404, json={"message": "Not Found"})
+    respx.get(host="api.github.com", path=f"{GH_REPO}/branches/main").respond(200, json={"name": "main"})
+    assert await _github_skills() == {"success": True, "skills": []}
+
+
+@respx.mock
+async def test_github_list_repo_skills_a_claude_dir_without_skills_has_none():
+    respx.get(host="api.github.com", path=f"{GH_REPO}/contents/.claude").respond(
+        200, json=[{"name": "settings.json", "type": "file", "sha": "f00"}],
+    )
+    assert await _github_skills() == {"success": True, "skills": []}
+
+
+@respx.mock
+async def test_gitlab_list_repo_skills_a_repo_without_the_directory_has_none():
+    respx.get(host="gitlab.example.com", path=f"{GL_REPO}/tree").respond(404, json={"message": "404 Tree Not Found"})
+    respx.get(host="gitlab.example.com", path=f"{GL_REPO}/branches/main").respond(200, json={"name": "main"})
+    assert await _gitlab_skills() == {"success": True, "skills": []}
+
+
+@respx.mock
+async def test_gitlab_list_repo_skills_an_empty_listing_of_claude_asks_the_branch():
+    # Some GitLab versions answer a tree request for a missing path with 200 and [].
+    respx.get(host="gitlab.example.com", path=f"{GL_REPO}/tree").respond(200, json=[])
+    respx.get(host="gitlab.example.com", path=f"{GL_REPO}/branches/main").respond(200, json={"name": "main"})
+    assert await _gitlab_skills() == {"success": True, "skills": []}
+
+
+@respx.mock
+async def test_gitlab_list_repo_skills_a_claude_dir_without_skills_has_none():
+    respx.get(host="gitlab.example.com", path=f"{GL_REPO}/tree").respond(
+        200, json=[{"path": ".claude/settings.json", "type": "blob"}],
+    )
+    assert await _gitlab_skills() == {"success": True, "skills": []}
+
+
+@respx.mock
+async def test_github_list_repo_skills_a_missing_branch_is_not_none():
+    respx.get(host="api.github.com", path=f"{GH_REPO}/contents/.claude").respond(404, json={"message": "Not Found"})
+    branch = respx.get(host="api.github.com").respond(404, json={"message": "Branch not found"})
+    result = await _github_skills("release/9.9")
+    assert result["success"] is False and result["status"] == 404
+    assert "release/9.9" in result["error"]
+    assert branch.calls.last.request.url.raw_path.decode() == f"{GH_REPO}/branches/release%2F9.9"
+
+
+@respx.mock
+async def test_gitlab_list_repo_skills_a_missing_branch_is_not_none():
+    respx.get(host="gitlab.example.com", path=f"{GL_REPO}/tree").respond(404, json={"message": "404 Tree Not Found"})
+    branch = respx.get(host="gitlab.example.com").respond(404, json={"message": "404 Branch Not Found"})
+    result = await _gitlab_skills("release/9.9")
+    assert result["success"] is False and result["status"] == 404
+    assert "release/9.9" in result["error"]
+    assert branch.calls.last.request.url.raw_path.decode() == f"{GL_REPO}/branches/release%2F9.9"
+
+
+@pytest.mark.parametrize("code", [401, 403])
+@respx.mock
+async def test_github_list_repo_skills_a_refused_token_is_not_none(code):
+    respx.get(host="api.github.com").respond(code, json={"message": "Bad credentials"})
+    result = await _github_skills()
+    assert result["success"] is False and result["status"] == code
+    assert "test-token" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("code", [401, 403])
+@respx.mock
+async def test_gitlab_list_repo_skills_a_refused_token_is_not_none(code):
+    respx.get(host="gitlab.example.com").respond(code, json={"message": "401 Unauthorized"})
+    result = await _gitlab_skills()
+    assert result["success"] is False and result["status"] == code
+    assert "test-token" not in json.dumps(result)
+
+
+@respx.mock
+async def test_github_list_repo_skills_a_rate_limit_is_not_none():
+    respx.get(host="api.github.com").respond(403, headers={"x-ratelimit-remaining": "0"}, json={"message": "x"})
+    result = await _github_skills()
+    assert result["success"] is False and result["status"] == 429
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectTimeout("slow"), httpx.ConnectError("refused")])
+@respx.mock
+async def test_github_list_repo_skills_a_forge_that_does_not_answer_is_not_none(error):
+    respx.get(host="api.github.com").mock(side_effect=error)
+    result = await _github_skills()
+    assert result["success"] is False and "status" not in result
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectTimeout("slow"), httpx.ConnectError("refused")])
+@respx.mock
+async def test_gitlab_list_repo_skills_a_forge_that_does_not_answer_is_not_none(error):
+    respx.get(host="gitlab.example.com").mock(side_effect=error)
+    result = await _gitlab_skills()
+    assert result["success"] is False and "status" not in result
+
+
+@respx.mock
+async def test_github_list_repo_skills_skills_that_is_a_file_is_not_none():
+    respx.get(host="api.github.com", path=f"{GH_REPO}/contents/.claude").respond(
+        200, json=_github_claude_dir(skills_type="file"),
+    )
+    result = await _github_skills()
+    assert result["success"] is False and ".claude/skills" in result["error"]
+
+
+@respx.mock
+async def test_gitlab_list_repo_skills_skills_that_is_a_file_is_not_none():
+    respx.get(host="gitlab.example.com", path=f"{GL_REPO}/tree").respond(
+        200, json=[{"path": ".claude/skills", "type": "blob"}],
+    )
+    result = await _gitlab_skills()
+    assert result["success"] is False and ".claude/skills" in result["error"]
+
+
+@respx.mock
+async def test_github_list_repo_skills_a_branch_with_a_slash_is_looked_up():
+    claude = respx.get(host="api.github.com", path=f"{GH_REPO}/contents/.claude").respond(
+        200, json=_github_claude_dir(),
+    )
+    respx.get(host="api.github.com", path=f"{GH_REPO}/git/trees/5k111").respond(
+        200, json=_github_skills_tree([("fix-this", "tree"), ("fix-this/SKILL.md", "blob")]),
+    )
+    assert await _github_skills("release/1.0") == {"success": True, "skills": ["fix-this"]}
+    assert claude.calls.last.request.url.params["ref"] == "release/1.0"
+
+
+@respx.mock
+async def test_gitlab_list_repo_skills_a_branch_with_a_slash_is_looked_up():
+    tree = respx.get(host="gitlab.example.com", path=f"{GL_REPO}/tree").respond(
+        200, json=_gitlab_claude_tree([("fix-this", "tree"), ("fix-this/SKILL.md", "blob")]),
+    )
+    assert await _gitlab_skills("release/1.0") == {"success": True, "skills": ["fix-this"]}
+    assert tree.calls.last.request.url.params["ref"] == "release/1.0"
+
+
+@respx.mock
+async def test_gitlab_list_repo_skills_every_page_is_read():
+    pages = {
+        "1": (_gitlab_claude_tree([("fix-this", "tree"), ("fix-this/SKILL.md", "blob")]), "2"),
+        "2": ([{"path": ".claude/skills/implement-this/SKILL.md", "type": "blob"}], ""),
+    }
+
+    def page(request):
+        body, next_page = pages[request.url.params["page"]]
+        return httpx.Response(200, json=body, headers={"x-next-page": next_page})
+
+    respx.get(host="gitlab.example.com", path=f"{GL_REPO}/tree").mock(side_effect=page)
+    assert await _gitlab_skills() == {"success": True, "skills": ["fix-this", "implement-this"]}
+
+
+@respx.mock
+async def test_gitlab_list_repo_skills_too_many_pages_fail():
+    respx.get(host="gitlab.example.com", path=f"{GL_REPO}/tree").mock(
+        side_effect=lambda request: httpx.Response(
+            200, json=_gitlab_claude_tree(), headers={"x-next-page": str(int(request.url.params["page"]) + 1)},
+        )
+    )
+    result = await _gitlab_skills()
+    assert result["success"] is False and "pages" in result["error"]
+
+
+@respx.mock
+async def test_list_repo_skills_refuses_an_unknown_provider():
+    route = respx.route()
+    result = await list_repo_skills("bitbucket", "test-token", branch="main", owner="acme", repo="app")
+    assert result["success"] is False and "bitbucket" in result["error"]
+    assert not route.called

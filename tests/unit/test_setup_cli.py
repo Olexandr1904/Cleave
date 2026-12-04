@@ -259,6 +259,11 @@ def test_check_config_an_unexpected_error_is_its_class_name(tmp_path, capsys):
     code, result, _ = _check(capsys, config, tmp_path / "missing.env")
     assert code == 1 and result["success"] is False and result["error"].startswith("internal error (")
 
+    env = tmp_path / ".env"
+    env.write_text("AAA_FIRST=fine\nBBB_SECOND=nul\x00byte\n")   # os.environ refuses the second
+    code, result, _ = _check(capsys, _config(tmp_path / "other"), env)
+    assert code == 1 and result == {"success": False, "error": "internal error (ValueError)"}
+
 
 @pytest.mark.parametrize("argv", [
     [],

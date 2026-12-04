@@ -1,5 +1,5 @@
 """From a board update: the review, re-check and address jobs to queue or retire, the findings jobs to retire (only
-the operator queues one), and the turns and lines to send."""
+the operator queues one), and the PRs' line turns that changed."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -31,22 +31,21 @@ class Notice:
 
 
 @dataclass(frozen=True)
-class Turn:
-    """A PR whose line turns changed: the state of those that stand, their lines, and whether one
-    is new (else the change is quiet: one went, others stand)."""
+class LineTurns:
+    """A PR whose line turns changed: the state of those that stand, their lines, and the lines of
+    the new ones (none: the change is quiet, one went and others stand)."""
     number: int
     state: str
     line: str
-    new: bool
+    news: tuple[str, ...]
 
 
 @dataclass
 class Plan:
     queue: list[tuple[int, str, str, str]]  # (number, kind, head_sha, key)
     states: list[tuple[str, str, str]]  # (job_id, state, reason)
-    lines: list[str]
     notices: list[Notice]
-    turns: list[Turn] = field(default_factory=list)
+    turns: list[LineTurns] = field(default_factory=list)
     cleared: list[int] = field(default_factory=list)  # the PRs whose last line turn went
 
 
@@ -104,7 +103,7 @@ def plan_jobs(
     `answered(job)`: the thread ids of an address job's replies that landed. `pushed_from(job)`: the head its
     landed push started from, "" without one.
     """
-    plan = Plan([], [], [], [])
+    plan = Plan([], [], [])
     states: dict[str, tuple[str, str]] = {}  # job id -> (state, reason)
     quiet = timedelta(minutes=cfg.quiet_minutes)
     for number, row in update.rows.items():
@@ -206,7 +205,7 @@ def plan_jobs(
 def _line_turns(plan: Plan, scope: str, update: BoardUpdate, cfg: ReviewerConfig,
                 held: frozenset[int]) -> None:
     """A PR's line turns are my turns on it, one per action, that get no job. A PR on the board
-    with a new one, or with a gone turn while some stand, gets a Turn of all that stand; one
+    with a new one, or with a gone turn while some stand, gets a LineTurns of all that stand; one
     whose last went is cleared."""
     new: dict[int, set[str]] = {}
     for change in update.new_turns:
@@ -219,9 +218,10 @@ def _line_turns(plan: Plan, scope: str, update: BoardUpdate, cfg: ReviewerConfig
                    and number not in held)
         standing = [c for c in _changes(number, row.my_turns, set())
                     if job_kind(c.action, address) is None]
-        is_new = any(c.action in new.get(number, ()) for c in standing)
-        if is_new or (standing and number in gone):
-            plan.turns.append(Turn(number, " · ".join(map(turn_state, standing)),
-                                   "\n".join(turn_line(scope, row, c) for c in standing), is_new))
+        lines = [turn_line(scope, row, c) for c in standing]
+        news = tuple(line for c, line in zip(standing, lines) if c.action in new.get(number, ()))
+        if news or (standing and number in gone):
+            plan.turns.append(LineTurns(number, " · ".join(map(turn_state, standing)),
+                                        "\n".join(lines), news))
         elif number in gone:
             plan.cleared.append(number)

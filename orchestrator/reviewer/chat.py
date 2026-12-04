@@ -165,24 +165,29 @@ class ReviewerChat:
         """The PR's turns changed (LiveMessages.turn): `state` goes to the PR's most recently
         touched job or run message, and the PR's other messages lose theirs, so the PR shows its
         turns once. Without such a message `line` is sent as the PR's line, anchored to the repo
-        as today. Without a live layer the line is sent as today, unless `quiet` (a turn went,
-        others stand)."""
+        as today. A turn that is not `quiet` (a turn went, others stand) and that the layer could
+        not show, `line` never sent, is sent as a message: a later poll does not see it new again.
+        Nothing without a live layer: the service sends the new turns' lines itself."""
+        sent = False
+
         async def send(text: str) -> int:
+            nonlocal sent
+            sent = True
             return await self.send(text, scope=scope)
 
         if self.live is None:
-            if not quiet:
-                await send(line)
             return
         subjects = _pr_subjects(scope, number)
         touched = [(row.touched_at, subject) for subject in subjects
                    if (row := self.live.row(self.chat_id, subject)) is not None
                    and row.family != "line"]
         target = max(touched)[1] if touched else pr_subject(scope, number)
-        await self.live.turn(self.chat_id, target, state, line, send, quiet=quiet)
+        shown = await self.live.turn(self.chat_id, target, state, line, send, quiet=quiet)
         for subject in subjects:
             if subject != target:
                 await self.live.clear_turn(self.chat_id, subject)
+        if not (shown or quiet or sent):
+            await send(line)
 
     async def clear_turn(self, scope: str, number: int) -> None:
         """The PR's last line turn went: its line goes, its job and run messages lose their

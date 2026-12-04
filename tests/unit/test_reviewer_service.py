@@ -518,8 +518,9 @@ async def test_large_notice_anchored_with_pr(tmp_path):
 # --- Turns in the PR's live message ---
 
 class FakeChat:
-    """Records what a poll asks of the reviewer's chat; with `fail`, its turn raises."""
-    def __init__(self, fail=False): self.calls, self.fail = [], fail
+    """Records what a poll asks of the reviewer's chat, which has a live layer; with `fail`, its
+    turn raises."""
+    def __init__(self, fail=False): self.calls, self.fail, self.live = [], fail, object()
     async def turn(self, scope, number, state, line, *, quiet=False):
         self.calls.append(("turn", scope, number, state, line, quiet))
         if self.fail: raise RuntimeError("chat 12345 unreachable")
@@ -566,6 +567,16 @@ async def test_a_pr_gone_from_the_board_is_closed(tmp_path):
     await rig.service.poll(c)
     assert chat.calls == [("close", "acme/app", 2, "the PR is no longer on the board")]
 
+async def test_a_pr_back_on_the_board_without_a_line_turn_is_cleared(tmp_path):
+    """Its message closed when it left must not keep saying so."""
+    rig, c, r, chat = await turn_rig(tmp_path, "merge")
+    r.snapshot = snap()
+    await rig.service.poll(c)
+    r.snapshot = my_prs(2)
+    await rig.service.poll(c)
+    assert chat.calls == [("close", "acme/app", 2, "the PR is no longer on the board"),
+                          ("clear_turn", "acme/app", 2)]
+
 async def test_the_first_poll_closes_nothing(tmp_path):
     rig, c, r, chat = await turn_rig(tmp_path, "merge")
     # A board stored by a poll whose last write failed: the next poll is the repo's first again.
@@ -578,9 +589,8 @@ async def test_a_failed_poll_line_goes_to_the_chat(tmp_path):
     rig, c, _, chat = await turn_rig(tmp_path)
     c.clone.fail = ForgeError("GitHub 502")
     await rig.service.poll(c)
-    assert chat.calls == [("poll_line", "acme/app", "[acme/app] poll failed: GitHub 502."
-                           " Keeping the last board; next try in 10 min.")]
-    assert rig.lines == []
+    failed = "[acme/app] poll failed: GitHub 502. Keeping the last board; next try in 10 min."
+    assert chat.calls == [("poll_line", "acme/app", failed)] and rig.lines == []
 
 async def test_a_chat_that_raises_stops_nothing(tmp_path, caplog):
     rig, c, r, chat = await turn_rig(tmp_path, chat=FakeChat(fail=True), numbers=(2, 3))
@@ -590,6 +600,45 @@ async def test_a_chat_that_raises_stops_nothing(tmp_path, caplog):
     assert [call[:3] for call in chat.calls] == [("turn", "acme/app", 2), ("turn", "acme/app", 3)]
     assert rig.state().status == "ok" and rig.lines == []
     assert "RuntimeError" in caplog.text and "12345" not in caplog.text
+
+def line_rig(tmp_path, with_chat):
+    """A rig whose lines go to a ReviewerChat without a live layer, given to the service as its chat
+    too when `with_chat`, and whose readiness shows my PR #2 with no turn; the notifier records."""
+    r = FakeReadiness(my_prs(2))
+    c = ctx(tmp_path, r, FakeForge({2: det(2, author="octo", requested=())}))
+    chat = ReviewerChat(Notifier(), "-1001")
+    rig = Rig(tmp_path, c, send=chat.send, chat=chat if with_chat else None)
+    return rig, c, r, chat.notifier.sent
+
+@pytest.mark.parametrize("with_chat", [False, True])
+async def test_without_a_live_layer_a_standing_turn_line_is_not_sent_again(tmp_path, with_chat):
+    """As before live messages: only the new turn's line; a quiet change, a cleared turn and a PR
+    gone from the board send nothing; a failed poll sends its line."""
+    rig, c, r, sent = line_rig(tmp_path, with_chat)
+    r.snapshot = my_prs(2, actions=("merge",))
+    await rig.service.poll(c)                                                 # the first poll
+    r.snapshot = my_prs(2, actions=("merge", "resolve_conflicts"))
+    await rig.service.poll(c)
+    assert sent == ["[acme/app] #2: your turn — resolve_conflicts · u2"]
+    for actions in (("resolve_conflicts",), ()):
+        r.snapshot = my_prs(2, actions=actions)
+        await rig.service.poll(c)
+    r.snapshot = snap()
+    await rig.service.poll(c)
+    assert len(sent) == 1
+    c.clone.fail = ForgeError("GitHub 502")
+    await rig.service.poll(c)
+    failed = "[acme/app] poll failed: GitHub 502. Keeping the last board; next try in 10 min."
+    assert sent[1:] == [failed]
+
+@pytest.mark.parametrize("with_chat", [False, True])
+async def test_without_a_live_layer_two_new_turns_of_a_pr_are_two_messages(tmp_path, with_chat):
+    rig, c, r, sent = line_rig(tmp_path, with_chat)
+    await rig.service.poll(c)                                                 # the first poll
+    r.snapshot = my_prs(2, actions=("merge", "resolve_conflicts"))
+    await rig.service.poll(c)
+    assert sent == ["[acme/app] #2: your turn — merge · u2",
+                    "[acme/app] #2: your turn — resolve_conflicts · u2"]
 
 async def test_next_poll_far_ahead_counts_as_due(tmp_path):
     clone = CountingClone(tmp_path / "app")

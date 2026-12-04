@@ -243,13 +243,16 @@ message shows it without them. Rows untouched for 30 days are removed.
   (pushed, every reply posted). A posted review stays whole: it still takes "post 4", "text 4" and "fix".
 - **The dashboard.** `announce_dashboard` is a `note` (`🖥 push — done`, the outcome word linking what landed);
   a reply as today without a live message.
-- **Turns.** `plan_jobs` returns, apart from its other lines, one entry per PR whose line-making turns changed:
-  the PR's number, the state of all its turns that stand (`your turn — merge · your turn — resolve_conflicts`;
-  `replies in 3 thread(s) — handle them locally`), their lines joined, and whether a turn is new (else the
-  change is `quiet`). `ReviewerService._finish` sends each through `ReviewerChat.turn`, which picks the PR's
-  message to carry it: the most recently touched job or run message of the PR, else the PR subject's line. A PR
-  whose last such turn went gets `clear_turn`; a PR that left the board, `close` with
-  `the PR is no longer on the board`. The first poll of a repo sends nothing, as today.
+- **Turns.** `plan_jobs` returns one entry per PR whose line-making turns changed: the PR's number, the state
+  of all its turns that stand (`your turn — merge · your turn — resolve_conflicts`;
+  `replies in 3 thread(s) — handle them locally`), their lines joined, and the lines of its new turns (none:
+  the change is `quiet`). `ReviewerService._finish` sends each through `ReviewerChat.turn`, which picks the PR's
+  message to carry it: the most recently touched job or run message of the PR, else the PR subject's line. A
+  turn the layer could not show (its message was deleted, the store failed), its line not sent, is sent as a
+  line: no later poll sees it new again. A PR whose last such turn went gets `clear_turn`, and so does a PR new
+  to the board without such a turn (one back after it left keeps no closed state); a PR that left the board,
+  `close` with `the PR is no longer on the board`. The first poll of a repo sends nothing, as today. Without a
+  live layer the lines of the new turns are sent one by one, as today.
 - **Poll lines.** The poll-failed and readiness-failed lines go through `line` with the repo's poll subject: a
   new streak's line replaces the last one.
 

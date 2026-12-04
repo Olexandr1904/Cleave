@@ -145,14 +145,13 @@ class ReviewerChat:
     async def set_buttons(self, job: Job, message_id: int, buttons: list[Button] | None) -> None:
         """The keyboard of the job's message (`message_id` its last part): through the live layer
         while it is the live one; none once a newer message took its place (it was deleted, or
-        reads "Moved"); else, its subject without a row (never adopted, or the row pruned or not
-        read while the message is still there), on the message itself. A failed set on the
-        message raises."""
+        reads "Moved"); else on the message itself. A failed set on the message raises."""
         if self.live is not None:
-            row = self.live.row(self.chat_id, _subject(job))
-            if row is not None:
-                if row.owner == _owner(job):
-                    await self.live.set_buttons(self.chat_id, _subject(job), _owner(job), buttons)
+            if await self.is_live(job):
+                await self.live.set_buttons(self.chat_id, _subject(job), _owner(job), buttons)
+                return
+            run = self.store.run(job.id)
+            if run is not None and run.live:
                 return
         await self.notifier.set_buttons(self.chat_id, message_id, buttons)
 

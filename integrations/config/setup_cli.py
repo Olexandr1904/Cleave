@@ -9,8 +9,10 @@
 
 The session that runs a command never sees the token: the command finds it itself, in the process environment
 variable named by --token-var or, when that is unset or empty, under the same name in --env-file, and nothing it
-prints holds the token or a line of the env file. check-config loads the config as the daemon does, with the env
-file's variables in its own process only, and prints no value it resolved.
+prints holds the token or a line of the env file. check-config loads the config as the daemon does at its start:
+with the env file's variables over the caller's, in its own process only, and with no variable the env file lacks but
+the caller's shell has (beyond the few the launchd job sets itself). A value the config reads through ${NAME} is
+printed as ${NAME}; one shorter than four characters is not hidden.
 """
 
 from __future__ import annotations
@@ -25,10 +27,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from config.config_loader import ENV_VAR_PATTERN, ConfigError, load_config
+import yaml
+
+from config.config_loader import ConfigError, env_var_names, load_config
 from integrations.config import config_tools
 
 _VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# The variables the launchd job sets itself (deploy/com.cleave.daemon.plist); every other one comes from the env file.
+_LAUNCHD_VARIABLES = {"HOME", "USER", "PATH", "LANG", "TMPDIR", "PYTHONUNBUFFERED", "CLEAVE_STDERR_LEVEL"}
 
 
 class _Refusal(Exception):
@@ -137,31 +143,51 @@ def _write_environment_file(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _check_config(args: argparse.Namespace) -> dict[str, Any]:
-    """Load the config as the daemon does at its start. The env file's variables are set in this process only
-    while it loads (a name already in the environment keeps its value); the environment is as before on return."""
-    added = {name: value for name, value in read_env_values(Path(args.env_file)).items()
-             if _VARIABLE_NAME.fullmatch(name) and name not in os.environ}
-    referenced = {name for path in Path(args.config).rglob("*.yaml") if path.is_file()
-                  for name in ENV_VAR_PATTERN.findall(path.read_text(encoding="utf-8", errors="replace"))}
-    secrets = {**{name: os.environ[name] for name in referenced if name in os.environ}, **added}
+    """Load the config as the daemon does at its start, which sees the launchd job's few variables and the env file,
+    exported whole. While it loads, the env file's variables are set over the caller's; on return the environment is
+    as before. A variable the config reads that only the caller's shell has is a failure: the daemon lacks it."""
+    from_file = {name: value for name, value in read_env_values(Path(args.env_file)).items()
+                 if _VARIABLE_NAME.fullmatch(name)}
+    referenced = _referenced(Path(args.config))
+    shell_only = sorted(name for name in referenced
+                        if name not in from_file and name in os.environ and name not in _LAUNCHD_VARIABLES)
+    if shell_only:
+        verb, them = ("is", "it") if len(shell_only) == 1 else ("are", "them")
+        return {"success": False, "field": shell_only[0], "file": None,
+                "error": f"{', '.join(shell_only)} {verb} set in this shell but not in {args.env_file}: the daemon "
+                         f"will not see {them}"}
+    saved = {name: os.environ.get(name) for name in from_file}
     try:
-        os.environ.update(added)
+        os.environ.update(from_file)
+        secrets = {name: os.environ[name] for name in referenced if name in os.environ}
         _, projects = load_config(args.config)
     except ConfigError as e:
         return {"success": False, "error": _without(str(e), secrets), "field": e.field or None,
                 "file": e.file_path or None}
     finally:
-        for name in added:
-            os.environ.pop(name, None)
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
     return {"success": True, "projects": len(projects), "repos": sum(len(p.repos) for p in projects.values())}
 
 
+def _referenced(config: Path) -> set[str]:
+    """Every ${NAME} of the YAML files the loader reads (global, projects, repos), never a value."""
+    paths = [config / "global.yaml", *config.glob("projects/*/project.yaml"), *config.glob("projects/*/repos/*.yaml")]
+    return {name for path in paths if path.is_file()
+            for name in env_var_names(yaml.safe_load(path.read_text(encoding="utf-8")))}
+
+
 def _without(text: str, secrets: dict[str, str]) -> str:
-    """The text with each value of 4 characters or more, as is and as repr() quotes it, written as ${NAME}; the
-    longest first."""
-    for name, value in sorted(secrets.items(), key=lambda item: -len(item[1])):
-        if len(value) >= 4:
-            text = text.replace(value, f"${{{name}}}").replace(repr(value)[1:-1], f"${{{name}}}")
+    """The text with each value of 4 characters or more written as ${NAME}: as it is, and as repr() quotes it inside
+    a longer string (backslashes and control characters escaped, and a ' escaped when the string also holds a ");
+    the longest form first."""
+    forms = [(form, name) for name, value in secrets.items() if len(value) >= 4
+             for form in {value, repr(value)[1:-1], repr(value + '"')[1:-2]}]
+    for form, name in sorted(forms, key=lambda item: -len(item[0])):
+        text = text.replace(form, f"${{{name}}}")
     return text
 
 

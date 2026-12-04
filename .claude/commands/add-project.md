@@ -34,9 +34,11 @@ one JSON object and exits 0 when its `"success"` is true, 1 otherwise.
 - The check of the whole config, the last step of the write (step S10, and step 31 on the staged flow):
   - `.venv/bin/python -m integrations.config.setup_cli check-config --config config-live [--env-file .env]`
 
-  It loads the config as the daemon does at its start, with the env file's variables in its own process only.
+  It loads the config as the daemon does at its start: the env file's variables over the shell's, in its own
+  process only, and a variable the config reads that the shell has but the env file lacks is a failure
+  (`<NAME> is set in this shell but not in .env: the daemon will not see it`).
   `{"success": true, "projects": <count>, "repos": <count>}`, or `{"success": false, "error": ..., "field": ...,
-  "file": ...}`: then tell the operator not to restart the daemon until it is fixed. No value it resolved is
-  printed: each is written as `${NAME}`.
+  "file": ...}`: then tell the operator not to restart the daemon until it passes. A value the config reads
+  through `${NAME}` is printed as `${NAME}`; one shorter than four characters is not hidden.
 
 Start by greeting the user and asking for the project ID and display name.

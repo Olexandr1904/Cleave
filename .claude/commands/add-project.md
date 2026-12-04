@@ -31,5 +31,12 @@ one JSON object and exits 0 when its `"success"` is true, 1 otherwise.
 
   `{"success": true, "path": ..., "backup": null}` (with `--overwrite`, `"backup"` is the old file's dated copy), or `{"success": false, "error": ...}`. Pass `--overwrite`
   only after the operator's yes to that file by name.
+- The check of the whole config, the last step of the write (step S10, and step 31 on the staged flow):
+  - `.venv/bin/python -m integrations.config.setup_cli check-config --config config-live [--env-file .env]`
+
+  It loads the config as the daemon does at its start, with the env file's variables in its own process only.
+  `{"success": true, "projects": <count>, "repos": <count>}`, or `{"success": false, "error": ..., "field": ...,
+  "file": ...}`: then tell the operator not to restart the daemon until it is fixed. No value it resolved is
+  printed: each is written as `${NAME}`.
 
 Start by greeting the user and asking for the project ID and display name.

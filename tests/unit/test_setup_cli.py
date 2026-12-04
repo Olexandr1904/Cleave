@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -166,6 +167,99 @@ def test_write_environment_file_command(tmp_path, capsys):
     assert code == 0 and result["backup"] is not None
 
 
+@pytest.mark.parametrize("url", ["http://gitlab.example.com", "https://octo:s3cr3t-pw@gitlab.example.com",
+                                 "https://octo@gitlab.example.com"])
+def test_an_unsafe_gitlab_url_is_refused_before_any_request(tmp_path, capsys, monkeypatch, calls, url):
+    monkeypatch.setenv("GITLAB_TOKEN", "abc")
+    argv = _gitlab_argv(tmp_path / ".env")
+    argv[argv.index("--url") + 1] = url
+    code, result, printed = _run(capsys, argv)
+    assert code == 1
+    assert result == {"success": False, "error": "--url must be an https URL without a user or a password"}
+    assert calls == [] and "s3cr3t-pw" not in printed and "octo" not in printed and "http:" not in printed
+
+
+# --- check-config ---
+
+REPO_YAML = ('repo:\n  id: app\n\ntracker_label: app\n\nvcs:\n  provider: github\n  github:\n'
+             '    token: "${GITHUB_TOKEN}"\n    owner: acme\n    repo: app\n')
+SKILL_YAML = REPO_YAML + ('\nticket_flow: skill\nskill_flow:\n  bug_skill: "cleave:fix-this"\n'
+                          '  task_skill: "cleave:implement-this"\n  environment_file: "app.environment.md"\n'
+                          '  notes_dir: "ai_instructions/{key}"\n  worktree_dir: ".claude/worktrees/{key}"\n')
+
+
+def _config(tmp_path: Path, repo_yaml: str = REPO_YAML) -> Path:
+    """A config directory under tmp_path: global.yaml, project acme, its repo app."""
+    config = tmp_path / "config"
+    repos = config / "projects" / "acme" / "repos"
+    repos.mkdir(parents=True)
+    (config / "global.yaml").write_text("os: mac\n")
+    (config / "projects" / "acme" / "project.yaml").write_text("project:\n  id: acme\n")
+    (repos / "app.yaml").write_text(repo_yaml)
+    return config
+
+
+def _check(capsys, config: Path, env_file: Path) -> tuple[int, dict, str]:
+    before = dict(os.environ)
+    outcome = _run(capsys, ["check-config", "--config", str(config), "--env-file", str(env_file)])
+    assert dict(os.environ) == before
+    return outcome
+
+
+def test_check_config_a_config_that_loads(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "from-env")
+    code, result, _ = _check(capsys, _config(tmp_path), tmp_path / "missing.env")
+    assert code == 0 and result == {"success": True, "projects": 1, "repos": 1}
+
+
+def test_check_config_a_variable_set_nowhere(tmp_path, capsys):
+    code, result, _ = _check(capsys, _config(tmp_path), tmp_path / "missing.env")
+    assert code == 1 and result["success"] is False
+    assert "Environment variable 'GITHUB_TOKEN' is not set" in result["error"]
+    assert result["field"] == "GITHUB_TOKEN" and result["file"] is None
+
+
+def test_check_config_the_variable_only_in_the_env_file(tmp_path, capsys):
+    env = tmp_path / ".env"
+    env.write_text("export GITHUB_TOKEN='s3cr3t-token'\n")
+    code, result, printed = _check(capsys, _config(tmp_path), env)
+    assert code == 0 and result == {"success": True, "projects": 1, "repos": 1}
+    assert "GITHUB_TOKEN" not in os.environ and "s3cr3t-token" not in printed
+
+
+def test_check_config_a_refused_environment_file(tmp_path, capsys):
+    config = _config(tmp_path, SKILL_YAML)
+    (config / "projects" / "acme" / "repos" / "app.environment.md").write_text("## What this repo owns\nthe app\n")
+    env = tmp_path / ".env"
+    env.write_text("GITHUB_TOKEN=s3cr3t-token\n")
+    code, result, _ = _check(capsys, config, env)
+    assert code == 1 and result["success"] is False
+    assert result["error"].startswith(
+        "skill_flow.environment_file lacks the section '## Shared base layer': app.environment.md")
+    assert result["field"] == "skill_flow.environment_file"
+    assert result["file"] == str(config / "projects" / "acme" / "repos" / "app.yaml")
+
+
+def test_check_config_never_prints_a_value_it_resolved(tmp_path, capsys, monkeypatch):
+    config = _config(tmp_path, REPO_YAML + 'ticket_flow: "${FLOW}"\n')
+    env = tmp_path / ".env"
+    env.write_text("GITHUB_TOKEN=s3cr3t-token\nFLOW=s3cr3t-flow\n")
+    code, result, printed = _check(capsys, config, env)
+    assert code == 1 and result["field"] == "ticket_flow"
+    assert "(got '${FLOW}')" in result["error"]
+    assert "s3cr3t" not in printed
+
+    monkeypatch.setenv("FLOW", "process-flow")   # from the process environment, not the env file
+    code, result, printed = _check(capsys, config, env)
+    assert code == 1 and "(got '${FLOW}')" in result["error"] and "process-flow" not in printed
+
+
+def test_check_config_an_unexpected_error_is_its_class_name(tmp_path, capsys):
+    config = _config(tmp_path, "repo: [unclosed\n")
+    code, result, _ = _check(capsys, config, tmp_path / "missing.env")
+    assert code == 1 and result["success"] is False and result["error"].startswith("internal error (")
+
+
 @pytest.mark.parametrize("argv", [
     [],
     ["no-such-command"],
@@ -175,6 +269,8 @@ def test_write_environment_file_command(tmp_path, capsys):
     ["list-repo-skills", "--provider", "gitlab", "--branch", "main", "--token-var", "GITLAB_TOKEN"],
     ["write-environment-file", "--config", "c", "--project", "acme", "--repo", "app",
      "--content-file", "no-such-file.md"],
+    ["check-config"],
+    ["check-config", "--config", "no-such-config"],
     ["--help"],
 ])
 def test_the_command_prints_one_json_object(tmp_path, capsys, monkeypatch, calls, argv):

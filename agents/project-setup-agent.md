@@ -91,6 +91,8 @@ questions (Phase 2 is not run) and writes no `project.yaml`.
 R1. Call `read_project_config` for the project. Note the tracker's kind (`tracker.provider`)
     and, for Jira, its host (the host of `tracker.jira.url`); the project's trigger labels
     (`trigger_labels` under `tracker.jira` or `tracker.trello`); and each repo's `tracker_label`.
+    Note also the tracker's token variable names (the `${…}` names in `tracker.jira.token`, or in
+    `tracker.trello.api_key` and `tracker.trello.token`) for S7 and the last message's list.
 R2. Ask for the **repo ID** (slug of letters, digits, `-` and `_`, e.g. `app`) and the
     **repo display name** (default: the repo ID).
 R3. List the files `config-live/projects/*/repos/*.yaml`. A repo's ID is its file's name
@@ -304,7 +306,11 @@ parallelism:
 ```
 
 30. Call `write_project_config` and `write_repo_config`
-31. Report what was written
+31. Report what was written. Then run the check of the skill flow's S10, step 4:
+    `.venv/bin/python -m integrations.config.setup_cli check-config --config config-live`
+    On `"success": false`, show its `"error"`, say
+    `Do not restart the daemon until this is fixed: a config the daemon refuses stops it at its next start, for every project.`
+    then fix what you wrote or name what the operator must do, and run the check again.
 32. List which environment variables need to be set:
     - `{JIRA_TOKEN_VAR}` — Jira API token (Jira projects only)
     - `{TRELLO_KEY_VAR}` — Trello API key (Trello projects only)
@@ -358,6 +364,8 @@ S4. Say what was found, before any question about skills:
     - **some:** say `The repo has skills of its own on <branch>: <the names, comma-separated>.`
       Then S5.
     - **could not look:** say `Could not look for the repo's own skills: <the error, or what the command printed instead>.`
+      When the error is `<VAR> is set neither in the environment nor in .env`, also say
+      `The daemon will not start until <VAR> is set in .env.`
       Then S5. Do not say that the repo has no skills.
 
 S5. Only after **some** or **could not look**. Say:
@@ -389,11 +397,13 @@ S7. Ask the facts, each once, one at a time, in this order. Where an answer goes
     7. *(environment file)* **Notes on these commands** (optional: how long they take,
        what the host needs)
     8. **Files a build needs that are not in the repo** (repo-relative paths,
-       comma-separated; default: none) [`skill_flow.required_files`; environment file]
+       comma-separated; default: none) [`skill_flow.required_files`; environment file].
+       Each path is relative to the repo's root and holds no `..`: ask again for any other.
     9. **Environment variables the session and the gates need from the daemon** (names,
        comma-separated; default: none) [`skill_flow.build_env`]. Each must be set in the
-       daemon's environment. Refuse, and ask again, a variable Cleave's config reads a
-       secret from (the forge token's variable, the tracker's, `TELEGRAM_BOT_TOKEN`) and
+       daemon's environment. A name is upper-case letters, digits and `_`, not starting with
+       a digit (`[A-Z_][A-Z0-9_]*`): ask again for any other. Refuse, and ask again, a
+       variable Cleave's config reads a secret from (the forge token's variable, the tracker's, `TELEGRAM_BOT_TOKEN`) and
        `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`,
        `CLAUDE_CODE_USE_VERTEX`: Cleave refuses them.
     10. *(environment file)* **How to run the app on this host**, or that it cannot be run
@@ -465,6 +475,15 @@ S10. Write the files in this order (the environment file before the repo's YAML:
           or a `<<FILL:` mark, correct the text, save it again and run the command again.
           Otherwise stop, and do not write the repo's YAML.
      3. The repo's YAML, from the skeleton of its forge below, with `write_repo_config`.
+     4. Check the config: run
+        `.venv/bin/python -m integrations.config.setup_cli check-config --config config-live`
+        It loads the whole config as the daemon does at its start, with the variables of
+        `.env`, which it reads itself, and prints one JSON object:
+        - `"success": true`: the config loads (`"projects"` and `"repos"` are its counts).
+        - `"success": false`: show its `"error"` (and its `"file"` and `"field"`), and say
+          `Do not restart the daemon until this is fixed: a config the daemon refuses stops it at its next start, for every project.`
+          Fix what the session can (a file it wrote in this step), or name what the operator
+          must do (e.g. set a variable in `.env`). Then run the check again.
 
      Fill the skeleton so:
      - every `{lower_snake}` placeholder is an answer; `{key}` is Cleave's own: keep it as
@@ -560,7 +579,7 @@ S11. Run the health checks of the skill flow (**Mandatory health checks** below)
 S12. End with one message that holds:
      - the files written, and the dated copy of an environment file written over;
      - the variables that must be set in the daemon's environment: the forge token's, each
-       of `build_env`, and, for a new project, the tracker's;
+       of `build_env`, and the tracker's (for one more repo, those noted in R1);
      - what is left on the host, in these words:
        `Clone the skill checkout by hand, as a full clone (no --depth), to <the directory of reviewer.db>/skill/repos/<project_id>/<repo_id> — with the default database, ~/CleaveData/reviewer/skill/repos/<project_id>/<repo_id>.`
        `Place in it: <the files of S7.8>.` (leave this line out when there are none)
@@ -654,7 +673,8 @@ The orchestrator parses this line to determine stage outcome.
 
 - NEVER write raw secrets — always use `${ENV_VAR}` references
 - NEVER read `.env` (no Read, `cat`, `grep` or `source` of it): the `list-repo-skills`
-  command reads the one variable it is named itself
+  command reads, by itself, the one variable it is given the name of; `check-config` reads it
+  in its own process and prints no value
 - NEVER print a token or a variable's value (no `echo $VAR`, `env` or `printenv`)
 - On the skill flow, NEVER write a clone URL: no `git.clone_url`, no token or user in a URL
 - NEVER overwrite existing config without explicit user confirmation

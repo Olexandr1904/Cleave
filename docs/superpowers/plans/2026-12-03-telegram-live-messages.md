@@ -955,7 +955,7 @@ The reviews changed these against the task texts above. The code is the referenc
 - Final review: `ReviewerChat.poll_line` translates the line before `live.line` (out of the layer's lock; the row holds the text sent), and sends it as without a layer when the layer returned no and never called its `send`.
 - Final review: a press that shutdown cancels gets the piece `interrupted: the daemon is shutting down` before it ends.
 - Deep review X1: a PR that left the board has its state read on the forge (`pr_full`, in `ReviewerService._poll`); only one no longer open is closed, one still open or whose read failed gets `clear_turn` only and keeps its buttons.
-- Deep review X2: `ReviewerChat.set_buttons` does nothing only when the kind's row is another owner's; with no row it sets the buttons on the message itself. `LiveStore.prune` keeps a row with buttons.
+- Deep review X2: `LiveStore.prune` never removes a row with buttons, so a live message whose buttons still act keeps the row that refreshes them; `ReviewerChat.set_buttons` keeps its rule (nothing on an adopted job's message that is no longer live).
 - Deep review X3: an edit removes the row only on Telegram's "message to edit not found", not on any "not found" ("chat not found").
 - Deep review X4: `ReviewerChat.turn` takes a job's message as the turn's carrier only while its job is in `POSTABLE_STATES` (a store read that fails counts as no); else the turn is the PR's line.
 - Deep review X5: a replies post that names a number posted before it has no brief.

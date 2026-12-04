@@ -231,14 +231,26 @@ async def test_set_buttons_of_a_job_never_adopted_goes_to_the_message(tmp_path):
     assert tg.buttons_set == [(555, None)]
 
 
-async def test_set_buttons_of_a_message_whose_row_is_gone_goes_to_the_message(tmp_path):
-    """The row pruned or unreadable, the message is still there: its Push must not stay on it."""
+async def test_set_buttons_of_an_adopted_message_whose_row_is_gone_does_nothing(tmp_path):
+    """A row with buttons is never pruned: one gone went with its message (deleted, or replaced
+    by another kind's card), which must not get buttons back."""
     chat, live, tg, store = live_chat(tmp_path)
     job = done_job(store, "address")
     await chat.card(job, [1001], ["threads"], [Button("Push", f"rv_push:{job.id}")], "")
     live._store.delete(LIVE_CHAT, "acme/app#12/address")
     await chat.set_buttons(job, 1001, [Button("Diff", f"rv_diff:{job.id}")])
-    assert tg.buttons_set == [(1001, [Button("Diff", f"rv_diff:{job.id}")])]
+    assert tg.buttons_set == []
+
+
+async def test_an_old_card_with_buttons_survives_settle_and_takes_its_buttons(tmp_path):
+    chat, live, tg, store, clock = clocked_chat(tmp_path)
+    job = done_job(store, "address")
+    await chat.card(job, [1001], ["threads"], [Button("Push", f"rv_push:{job.id}")], "")
+    clock.advance(days=31)
+    live.settle()
+    await chat.set_buttons(job, 1001, [Button("Diff", f"rv_diff:{job.id}")])
+    assert tg.buttons_set == []                                   # through the layer
+    assert tg.edits[-1][2]["buttons"] == [Button("Diff", f"rv_diff:{job.id}")]
 
 
 async def test_set_buttons_of_a_retired_message_does_nothing(tmp_path):

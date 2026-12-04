@@ -225,10 +225,9 @@ act, and the row is what keeps them right.
   `collapse(job)`, `turn(...)`, `clear_turn(...)`, `close(...)`. `JobRunner._deliver` calls `card` once every
   part is out. `short` is the message's first two lines and the PR's URL (the title, the counts, the link).
   `card` names in `replaces` the PR's subject and the subjects of the PR's other job kinds whose rows have no
-  button but Diff. A run whose message was adopted is marked (`JobRun.live`). Once another owner's message
-  is the live one of its kind, nothing sets buttons on the job's message again (it was deleted, or reads
-  "Moved"); when the kind has no row at all (pruned, or not read) the buttons are set on the message itself,
-  as for a message never adopted.
+  button but Diff. A run whose message was adopted is marked (`JobRun.live`): once its message is no longer
+  the live one, nothing sets buttons on it again (it was deleted, or reads "Moved"). A row with buttons is never
+  pruned, so a message whose buttons still act always has its row.
 - **Moves.** The `job` family's handler anchors every new id to the job and sets `JobRun.message_ids` to them.
 - **A press.** A post or a push opens a log entry labelled with the command as `grammar.describe` words it,
   instead of answering the progress line; it does so first thing in the command's tracked task, so the

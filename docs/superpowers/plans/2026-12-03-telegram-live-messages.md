@@ -925,3 +925,26 @@ Runner (`tests/unit/test_skillflow_runner.py`, a rig with a live layer): a waiti
 - [ ] **Step 2: Run the whole suite:** `timeout 600 <main checkout>/.venv/bin/python -m pytest tests --ignore=tests/e2e -q -p no:cacheprovider > /tmp/live-suite.log 2>&1; tail -25 /tmp/live-suite.log` — only the four known failures.
 - [ ] **Step 3: Run** `ruff check orchestrator/tg_live.py orchestrator/reviewer orchestrator/skillflow integrations/telegram main.py` with the main checkout's interpreter (`-m ruff`) — no new finding.
 - [ ] **Step 4: Commit** `docs(telegram): the live messages`
+
+---
+
+## Changed during execution
+
+The reviews changed these against the task texts above; the code and the spec follow them, the task texts do not.
+
+- Task 3: `adopt` merges the logs of every row it takes over (rows oldest-touched first; the own row's entries keep their ids, carried ones get new ids and lose ⏳) and takes the first state among them; it edits the new message's footer first and retires the old messages afterwards, also when that edit failed.
+- Task 3: `adopt` takes `take=None`, asked under the layer's lock about each `replaces` row (never the subject's own); `begin` and `note` take `owner=""`, checked under the lock, so a press or a note never lands in a newer owner's message; `ReviewerChat.card` names every other kind in `replaces` and passes `take`.
+- Task 3: an adoption takes no state from a closed row (its PR left the board).
+- Task 3: an entry just added is never cut from the log: the log holds more than 5 until a running press ends.
+- Tasks 3–4: inside an operation the store is read strictly (a store error ends the operation, logged, instead of passing for no row); `row()` stays tolerant and returns None when the store fails.
+- Task 4: a move saves the row with the new ids before the family's handler runs; a failed save or a handler that raises restores the old ids and `touched_at`, deletes the parts sent (one that cannot be deleted loses its keyboard) and edits the old message in place.
+- Task 4: `line` sends nothing when the subject's message is one a line may not take over (one with buttons), instead of sending the line and then having its adoption refused.
+- Tasks 4 and 8: `close` takes `family=""`; the reviewer closes job messages only, so a skill run's message on a PR that left the board keeps its Approve and Drop.
+- Task 6: no brief for a push whose text still names fixed replies to post, nor for a replies post with a "left out" note (threads GitHub resolved after the drafts): their whole text is the answer.
+- Task 7: a dashboard announcement is a note only when it is one line of at most 200 characters (`again` and `edit` repeat the operator's text); otherwise it stays a message, as before.
+- Task 7: `aclose` yields once before it cancels, so a task tracked just before shutdown ends its press; a press whose task is not started at shutdown gets the piece `not run: the daemon is shutting down`.
+- Task 8: `jobs.LineTurns(number, state, line, news)` instead of `Turn(..., new)` (Step 1's tests read `LineTurns` and `plan.turns`); `Plan.lines` and `_Outcome.lines` are removed; without a live layer `_finish` sends each line of `news` one by one, as before, and nothing for a quiet change, a cleared PR or a closed one.
+- Task 8: a PR new to the board without a line turn is cleared (not on the first poll), so a PR back after it left keeps no closed state.
+- Task 8: a turn that is not quiet and that the layer could not show, its line not sent by the layer, is sent as a message by `ReviewerChat.turn`.
+- Task 9: a taken run keeps Drop: `SkillChat.settle` leaves the message that asked Drop alone while the run can still be dropped, and removes the buttons once it cannot, through `LiveMessages.set_buttons(..., ids=run.ask_message_ids)` (the new `ids=None`), so a newer message of the run keeps its own buttons.
+- Task 9: the `deferred until` line is not adopted (its outbox entry is `"live": False`): it would replace the question the operator may still want to drop.

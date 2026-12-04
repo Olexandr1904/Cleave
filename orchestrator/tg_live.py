@@ -388,15 +388,18 @@ class LiveMessages:
             return False
 
     async def set_buttons(self, chat_id: str, subject: str, owner: str,
-                          buttons: list[Button] | None) -> bool:
-        """The keyboard of the owner's live message, stored and shown together. Nothing on another
-        owner's row, or on a closed one: its buttons never come back. After a failed edit the row
-        is ahead of the message until an edit works: the stored buttons are the intended
-        keyboard."""
+                          buttons: list[Button] | None, *,
+                          ids: Sequence[int] | None = None) -> bool:
+        """The keyboard of the owner's live message, stored and shown together; with `ids`, only
+        while the live message is the one of those ids (a newer message of the owner keeps its
+        own). Nothing on another owner's row, or on a closed one: its buttons never come back.
+        After a failed edit the row is ahead of the message until an edit works: the stored
+        buttons are the intended keyboard."""
         try:
             async with self._lock:
                 row = self._read(chat_id, subject)
-                if row is None or row.owner != owner or row.closed:
+                if (row is None or row.owner != owner or row.closed
+                        or (ids is not None and row.message_ids != list(ids))):
                     return False
                 row.buttons = list(buttons or [])
                 self._store.save(row)
@@ -473,10 +476,11 @@ class LiveMessages:
             _failed("clear_turn", subject, e)
             return False
 
-    async def close(self, chat_id: str, subject: str, state: str) -> bool:
+    async def close(self, chat_id: str, subject: str, state: str, *, family: str = "") -> bool:
         """The subject's PR left the board: a line is deleted with its row; a job's or a run's
         message gets `state` as its state line, loses its buttons for good (a later set_buttons
-        does nothing) and shrinks to its short text when it has one."""
+        does nothing) and shrinks to its short text when it has one. With `family`, a message of
+        another family is left as it is (False)."""
         try:
             async with self._lock:
                 row = self._read(chat_id, subject)
@@ -484,6 +488,8 @@ class LiveMessages:
                     return False
                 if row.owner == "line":
                     return await self._remove(row)
+                if family and row.family != family:
+                    return False
                 row.state, row.buttons, row.closed = state, [], True
                 if row.short and row.parts != [row.short]:
                     return await self._shrink(row)

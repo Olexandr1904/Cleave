@@ -197,11 +197,12 @@ class ReviewerChat:
                 await self.live.clear_turn(self.chat_id, subject)
 
     async def close(self, scope: str, number: int, state: str) -> None:
-        """The PR left the board: its line goes, each of its job and run messages shows `state`,
-        loses its buttons for good and collapses."""
+        """The PR left the board: its line goes, each of its job messages shows `state`, loses its
+        buttons for good and collapses. A run's message is left as it is: its Approve and Drop
+        still act on the run."""
         if self.live is not None:
             for subject in _pr_subjects(scope, number):
-                await self.live.close(self.chat_id, subject, state)
+                await self.live.close(self.chat_id, subject, state, family="job")
 
     async def poll_line(self, scope: str, line: str) -> None:
         """A poll-failed or readiness-failed line of the repo, anchored to it: with a live layer it

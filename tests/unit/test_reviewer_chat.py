@@ -326,6 +326,17 @@ async def test_clear_turn_and_close_reach_every_message_of_the_pr(tmp_path):
     assert tg.edits[-1][:2] == (1001, SHORT + "\n\n→ the PR is no longer on the board")
 
 
+async def test_close_leaves_a_runs_question_on_the_pr_as_it_is(tmp_path):
+    """A run parked with buttons after its PR was found still takes its Approve and Drop."""
+    chat, live, tg, _ = live_chat(tmp_path)
+    ask = [Button("Approve", "sk_ok:r1"), Button("Drop", "sk_drop:r1")]
+    await live.adopt(LIVE_CHAT, "acme/app#12", [900], ["question"], ask, owner="run:r1")
+    await chat.close("acme/app", 12, "the PR is no longer on the board")
+    row = live.row(LIVE_CHAT, "acme/app#12")
+    assert (row.buttons, row.parts, row.state, row.closed) == (ask, ["question"], "", False)
+    assert tg.edits == tg.deleted == []
+
+
 async def test_a_poll_line_replaces_the_last_one(tmp_path):
     chat, _, tg, store = live_chat(tmp_path)
     lines = ["[acme/app] poll failed: a", "[acme/app] poll failed: b"]

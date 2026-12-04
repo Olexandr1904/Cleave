@@ -75,8 +75,9 @@ class SkillRun:
     standalone: bool = False
     # The PR's tracker writes were started, saved before they run: a retry or a restart never makes them again.
     tracker_tried: bool = False
-    # {"text": str, "buttons": bool, "ids": [int]}: `ids` (only once a part went out and a later one failed) are
-    # the parts already sent, which the next send leaves out.
+    # {"text": str, "buttons": bool, "ids": [int], "live": bool}: `ids` (only once a part went out and a later one
+    # failed) are the parts already sent, which the next send leaves out; `live` (only when False): sent, not
+    # adopted as the run's live message.
     outbox: list[dict] = field(default_factory=list)
     # Every part of the newest message that went out with buttons. A row of an older version kept only its last
     # part, as `ask_message_id`, which is no field now and is skipped on load: such a run takes no Approve or Drop

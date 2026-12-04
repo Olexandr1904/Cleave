@@ -197,10 +197,11 @@ class Sent:
 
 class FakeNotifier:
     """Records each message and returns 500, 501, …; with `fail` set a send raises; `during` runs inside every
-    send, before it fails or goes out. `deleted`: the ids of the messages deleted."""
+    send, before it fails or goes out. `deleted`: the ids of the messages deleted; `edits`: each edit's
+    (message id, text, buttons)."""
 
     def __init__(self):
-        self.sent, self.fail, self.during, self.deleted = [], False, None, []
+        self.sent, self.fail, self.during, self.deleted, self.edits = [], False, None, [], []
 
     async def send_message(self, chat_id, text, buttons=None, reply_to_message_id=None):
         if self.during:
@@ -212,6 +213,9 @@ class FakeNotifier:
 
     async def delete_message(self, chat_id, message_id):
         self.deleted.append(message_id)
+
+    async def edit_message(self, chat_id, message_id, text, buttons=None, links=None):
+        self.edits.append((message_id, text, buttons))
 
 
 class Rig:

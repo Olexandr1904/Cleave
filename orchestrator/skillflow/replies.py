@@ -162,9 +162,8 @@ class SkillReplies:
             await self._answer(run, chat_id, message_id,
                                tr(_UNREADABLE) if current is None else _state_line(current.state))
             return
-        # Before the wake: a message the woken runner gets out next keeps its buttons.
-        await self._chat.settle(taken)
         self._wake()
+        await self._chat.settle(taken)
         await self._answer(taken, chat_id, message_id, done)
 
     async def _note(self, cid: str, chat_id: str, message_id: int, text: str) -> None:

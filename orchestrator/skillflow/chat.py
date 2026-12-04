@@ -11,7 +11,8 @@ from typing import Any
 from integrations.base.notifier import Button
 from orchestrator.reviewer.messages import MESSAGE_LIMIT, split_message
 from orchestrator.reviewer.service import utcnow
-from orchestrator.skillflow.models import SkillRun
+from orchestrator.skillflow.messages import parked_buttons
+from orchestrator.skillflow.models import DROPPABLE_STATES, SkillRun
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.tg_live import LiveMessages, pr_subject, ticket_subject
 from orchestrator.tg_translate import Translator, localize
@@ -127,10 +128,15 @@ class SkillChat:
         return await self._live.note(run.chat_id, run_subject(run), text, owner=_owner(run))
 
     async def settle(self, run: SkillRun) -> None:
-        """The run was taken (approved, dropped or replied to): its live message loses its buttons.
-        Another's message keeps them."""
-        if self._live is not None:
-            await self._live.set_buttons(run.chat_id, run_subject(run), _owner(run), None)
+        """The run was taken (approved, dropped or replied to; `run` as taken): the message that
+        asked keeps Drop alone while the run can still be dropped, else loses its buttons. Only
+        while that message is the run's live message: a newer one of the run keeps its own, and a
+        message that did not ask gets no Drop, which would be refused there."""
+        if self._live is None:
+            return
+        buttons = _drop(run) if run.state in DROPPABLE_STATES else None
+        await self._live.set_buttons(run.chat_id, run_subject(run), _owner(run), buttons,
+                                     ids=run.ask_message_ids)
 
     def moved(self, chat_id: str, owner: str, old_ids: list[int], new_ids: list[int]) -> None:
         """The run family's move handler (LiveMessages.on_move): the run's message was sent again as
@@ -175,3 +181,8 @@ def _parts(text: str) -> list[str]:
 def _owner(run: SkillRun) -> str:
     """The owner of a run's live message."""
     return f"run:{run.id}"
+
+
+def _drop(run: SkillRun) -> list[Button]:
+    """The run's Drop button alone, as its message that asked shows it."""
+    return [button for button in parked_buttons(run.id) if button.action == f"sk_drop:{run.id}"]

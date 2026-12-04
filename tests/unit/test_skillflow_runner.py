@@ -11,12 +11,14 @@ from pathlib import Path
 
 import pytest
 
+from integrations.base.notifier import Button
 from integrations.llm.claude_code_adapter import CLIError, QuotaExhaustedError
 from integrations.llm.llm_interface import LLMResponse
 from orchestrator.skillflow import runner as runner_module
 from orchestrator.skillflow.checkout import CheckoutError
 from orchestrator.skillflow.messages import parked_buttons
 from orchestrator.skillflow.prompts import CONTINUE, CUT_PREFIX
+from orchestrator.skillflow.replies import SkillReplies
 from orchestrator.skillflow.runner import LOGIN_BACKOFF
 from tests.unit.skillflow_rig import CHAT_ID, NOW, PR_URL, T0, TOKEN, Rig
 
@@ -908,3 +910,21 @@ async def test_a_message_in_three_parts_is_adopted_once_after_the_third(tmp_path
     row = rig.live.row(CHAT_ID, "acme/app:ACME-1")
     assert row.message_ids == [500, 501, 502] and row.parts == [m.text for m in rig.notifier.sent]
     assert row.buttons == parked_buttons(run.id)
+
+async def test_a_deferred_line_leaves_the_approved_question_live_with_its_drop(tmp_path):
+    limit = QuotaExhaustedError("limit", retry_at=None)
+    rig = Rig(tmp_path, mode="manual", texts=["Which screen?", limit], live=True)
+    run = await rig.go()
+    [question] = rig.notifier.sent
+    replies = SkillReplies(rig.store, rig.chat, rig.runner.wake, now=rig.clock.now)
+    await replies.handle_callback("sk_ok", run.id, CHAT_ID, question.message_id)
+    run = await rig.go()
+    deferred = rig.notifier.sent[-1]
+    assert run.state == "deferred" and "deferred until" in deferred.text
+    assert len(rig.notifier.sent) == 2 and rig.notifier.deleted == []      # beside the question
+    row = rig.live.row(CHAT_ID, "acme/app:ACME-1")
+    assert row.message_ids == [question.message_id]
+    assert row.buttons == [Button("Drop", f"sk_drop:{run.id}")]
+    await replies.handle_callback("sk_drop", run.id, CHAT_ID, question.message_id)
+    assert rig.store.run(run.id).state == "dropped"
+    assert rig.live.row(CHAT_ID, "acme/app:ACME-1").buttons == []

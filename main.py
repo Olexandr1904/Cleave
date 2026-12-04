@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
-from config.schemas import GlobalConfig, LoadedProject, ProjectConfig, RepoConfig
+from config.schemas import GlobalConfig, LoadedProject, ProjectConfig, RepoConfig, is_cleave_skill
 from integrations.base.vcs import VCSInterface
 from orchestrator.reviewer.chat import ReviewerChat
 from orchestrator.reviewer.service import RepoContext, _where
@@ -275,7 +275,15 @@ def _skill_repos(
             project_id, repo_id, repo_cfg, checkout, adapter,
             reviewed=scope_of(project_id, repo_id) in reviewed,
         ))
+        flow = repo_cfg.skill_flow
+        print(f"  Skill flow {project_id}/{repo_id}: bugs {_whose(flow.bug_skill)}, "
+              f"tasks {_whose(flow.task_skill)}")
     return repos
+
+
+def _whose(skill: str) -> str:
+    """A skill's name and whose it is, for the start line of a served repo."""
+    return f"{skill} (Cleave's)" if is_cleave_skill(skill) else f"{skill} (the repo's own)"
 
 
 def _skill_worked(

@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Any
 
 from integrations.base.notifier import Button
-from orchestrator.reviewer.models import Job
+from orchestrator.reviewer.models import POSTABLE_STATES, Job
 from orchestrator.reviewer.service import utcnow
 from orchestrator.reviewer.store import ReviewerStore
 from orchestrator.tg_i18n import current_language
@@ -145,13 +145,14 @@ class ReviewerChat:
     async def set_buttons(self, job: Job, message_id: int, buttons: list[Button] | None) -> None:
         """The keyboard of the job's message (`message_id` its last part): through the live layer
         while it is the live one; none once a newer message took its place (it was deleted, or
-        reads "Moved"); else on the message itself. A failed set on the message raises."""
+        reads "Moved"); else, its subject without a row (never adopted, or the row pruned or not
+        read while the message is still there), on the message itself. A failed set on the
+        message raises."""
         if self.live is not None:
-            if await self.is_live(job):
-                await self.live.set_buttons(self.chat_id, _subject(job), _owner(job), buttons)
-                return
-            run = self.store.run(job.id)
-            if run is not None and run.live:
+            row = self.live.row(self.chat_id, _subject(job))
+            if row is not None:
+                if row.owner == _owner(job):
+                    await self.live.set_buttons(self.chat_id, _subject(job), _owner(job), buttons)
                 return
         await self.notifier.set_buttons(self.chat_id, message_id, buttons)
 
@@ -163,11 +164,12 @@ class ReviewerChat:
     async def turn(self, scope: str, number: int, state: str, line: str, *,
                    quiet: bool = False) -> None:
         """The PR's turns changed (LiveMessages.turn): `state` goes to the PR's most recently
-        touched job or run message, and the PR's other messages lose theirs, so the PR shows its
-        turns once. Without such a message `line` is sent as the PR's line, anchored to the repo
-        as today. A turn that is not `quiet` (a turn went, others stand) and that the layer could
-        not show, `line` never sent, is sent as a message: a later poll does not see it new again.
-        Nothing without a live layer: the service sends the new turns' lines itself."""
+        touched run message or message of a job that still takes a command (_carries), and the
+        PR's other messages lose theirs, so the PR shows its turns once. Without such a message
+        `line` is sent as the PR's line, anchored to the repo as today. A turn that is not `quiet`
+        (a turn went, others stand) and that the layer could not show, `line` never sent, is sent
+        as a message: a later poll does not see it new again. Nothing without a live layer: the
+        service sends the new turns' lines itself."""
         sent = False
 
         async def send(text: str) -> int:
@@ -180,7 +182,7 @@ class ReviewerChat:
         subjects = _pr_subjects(scope, number)
         touched = [(row.touched_at, subject) for subject in subjects
                    if (row := self.live.row(self.chat_id, subject)) is not None
-                   and row.family != "line"]
+                   and self._carries(row)]
         target = max(touched)[1] if touched else pr_subject(scope, number)
         # The others first: a card adopted meanwhile carries the target's state, and a clear after
         # the turn would take it from there.
@@ -190,6 +192,19 @@ class ReviewerChat:
         shown = await self.live.turn(self.chat_id, target, state, line, send, quiet=quiet)
         if not (shown or quiet or sent):
             await send(line)
+
+    def _carries(self, row: LiveRow) -> bool:
+        """Whether the row's message may carry the PR's turn: a run's message, or a job's whose
+        job still takes a command. A superseded job's message moved to the bottom would offer
+        buttons that no longer act; a job that cannot be read counts as such."""
+        if row.family != "job":
+            return row.family == "run"
+        try:
+            job = self.store.job(row.owner.removeprefix("job:"))
+        except Exception as e:
+            logger.warning("Reviewer job of %s not read: %s", row.subject, type(e).__name__)
+            return False
+        return job is not None and job.state in POSTABLE_STATES
 
     async def clear_turn(self, scope: str, number: int) -> None:
         """The PR's last line turn went: its line goes, its job and run messages lose their

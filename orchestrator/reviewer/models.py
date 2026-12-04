@@ -221,8 +221,7 @@ class JobRun:
     # A review job's run: a review of the operator's own PR, whose message offers Comment only (GitHub refuses
     # approving or requesting changes on one's own PR).
     own_pr: bool = False
-    # The job's message was adopted as a live message (tg_live): once a newer one takes its place
-    # (the job's own is deleted, or reads "Moved"), nothing sets buttons on it again.
+    # The job's message was adopted as a live message (tg_live).
     live: bool = False
 
     def to_json(self) -> str:

@@ -134,6 +134,15 @@ async def test_a_message_that_is_gone_loses_its_row(tmp_path):
     tg.gone = {100}                                  # the edit raises RuntimeError("Message to edit not found")
     assert not await live.note("7", SUBJECT, "Approved") and live.row("7", SUBJECT) is None
 
+async def test_only_a_message_telegram_cannot_find_loses_its_row(tmp_path):
+    """"chat not found" says nothing of the message: it is still there."""
+    live, tg, _ = live_rig(tmp_path)
+    await live.adopt("7", SUBJECT, [100], ["card"], None, owner="job:j1")
+    tg.edit_errors = {100: "Bad Request: chat not found"}
+    assert not await live.note("7", SUBJECT, "Approved") and live.row("7", SUBJECT) is not None
+    tg.edit_errors = {100: "Bad Request: message to edit not found"}
+    assert not await live.note("7", SUBJECT, "Approved") and live.row("7", SUBJECT) is None
+
 async def test_a_replaces_row_that_waits_is_left_alone(tmp_path):
     live, tg, _ = live_rig(tmp_path)
     await live.adopt("7", "acme/app#12", [100], ["ask"], [Button("Approve", "sk_ok:r1")], owner="run:r1")
@@ -162,6 +171,14 @@ async def test_settle_drops_the_pending_marks(tmp_path):
     assert live.row("7", SUBJECT).log[0].pending is False
     clock.advance(days=31); live.settle()
     assert live.row("7", SUBJECT) is None
+
+async def test_settle_keeps_an_old_row_with_buttons(tmp_path):
+    """Its buttons still act: the row is what keeps them right."""
+    live, _, clock = live_rig(tmp_path)
+    await live.adopt("7", SUBJECT, [100], ["card"], [Button("Push", "rv_push:j1")], owner="job:j1")
+    await live.adopt("7", "acme/app#13", [200], ["card"], None, owner="job:j2")
+    clock.advance(days=31); live.settle()
+    assert live.row("7", SUBJECT) is not None and live.row("7", "acme/app#13") is None
 
 async def test_a_row_that_cannot_be_read_is_no_row(tmp_path, caplog):
     live, tg, _ = live_rig(tmp_path)

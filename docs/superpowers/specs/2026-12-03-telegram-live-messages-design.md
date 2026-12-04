@@ -151,7 +151,8 @@ row before it calls Telegram, never raises (it logs the exception's class), and 
 - `begin`, `add` and `note` say whether the message shows the entry now, whole. When the edit failed, or the
   entry is left out of the text or cut to fit the limit, they say no, and the caller sends today's message
   instead: an answer never vanishes. A note or a piece they say no to stays in the row for the next edit. An
-  edit Telegram refuses because the message is gone (the operator deleted it) removes the row.
+  edit Telegram refuses because the message is gone (the operator deleted it: "message to edit not found")
+  removes the row; any other error ("chat not found" too) keeps it.
 - **`set_buttons(chat_id, subject, owner, buttons, *, ids=None)`** — only when the row is that owner's; the
   keyboard and the stored buttons change together. With `ids`, only while the live message is the one of those
   ids: a newer message of the same owner keeps its own buttons.
@@ -205,7 +206,8 @@ cannot be deleted loses its keyboard), the old message stays live and gets the s
 message whose new parts are not anchored would take neither a tap nor a reply.
 
 **A restart.** `⏳` marks are dropped from every row at start (`settle()`), without an edit: the next edit of a
-message shows it without them. Rows untouched for 30 days are removed.
+message shows it without them. Rows untouched for 30 days are removed, except a row with buttons: they still
+act, and the row is what keeps them right.
 
 ### The adapter
 
@@ -223,11 +225,15 @@ message shows it without them. Rows untouched for 30 days are removed.
   `collapse(job)`, `turn(...)`, `clear_turn(...)`, `close(...)`. `JobRunner._deliver` calls `card` once every
   part is out. `short` is the message's first two lines and the PR's URL (the title, the counts, the link).
   `card` names in `replaces` the PR's subject and the subjects of the PR's other job kinds whose rows have no
-  button but Diff. A run whose message was adopted is marked (`JobRun.live`): once its message is no longer
-  the live one, nothing sets buttons on it again (it was deleted, or reads "Moved").
+  button but Diff. A run whose message was adopted is marked (`JobRun.live`). Once another owner's message
+  is the live one of its kind, nothing sets buttons on the job's message again (it was deleted, or reads
+  "Moved"); when the kind has no row at all (pruned, or not read) the buttons are set on the message itself,
+  as for a message never adopted.
 - **Moves.** The `job` family's handler anchors every new id to the job and sets `JobRun.message_ids` to them.
-- **A press.** `ReviewerReplies._start` opens a log entry labelled with the command as `grammar.describe` words
-  it, instead of answering the progress line. `ReviewerActions.run` gains `told`, a callback that gets each text
+- **A press.** A post or a push opens a log entry labelled with the command as `grammar.describe` words it,
+  instead of answering the progress line; it does so first thing in the command's tracked task, so the
+  Telegram handler never waits on the layer's lock. A command not started at shutdown has no entry: its
+  progress line is answered, as before. `ReviewerActions.run` gains `told`, a callback that gets each text
   with what it is: `progress` (a line that says work started), an `outcome` (a `PostOutcome`: its state, text,
   and a `brief` with links when it has one), or an `answer`. With `told` given, `say` is not called.
   `ReviewerReplies` puts an outcome's `brief` into the entry; an outcome without one whose text is one line of
@@ -239,7 +245,8 @@ message shows it without them. Rows untouched for 30 days are removed.
 - **Briefs.** `PostOutcome` gains `brief`, set only on a clean `posted` whose text says nothing more than the
   brief: `pushed <sha>` (the hash links the commit), `replies <numbers> posted` (each number links its reply),
   `<EVENT> posted` (the event links the review). An outcome with a "held anyway" note has none, and neither has
-  a review post with a moved anchor, a finding put in the body, a skipped one or more than one review.
+  a review post with a moved anchor, a finding put in the body, a skipped one or more than one review, nor a
+  replies post that names a number posted before it.
 - **Other answers.** `ReviewerReplies._answer` puts an answer about a job into that job's own live message as
   a `note` when it has no buttons and is one line of at most 200 characters; else it is a reply as today. A
   press on a message that is not live (sent before the deploy, or refused adoption) is answered as today, all
@@ -257,12 +264,17 @@ message shows it without them. Rows untouched for 30 days are removed.
   of all its turns that stand (`your turn — merge · your turn — resolve_conflicts`;
   `replies in 3 thread(s) — handle them locally`), their lines joined, and the lines of its new turns (none:
   the change is `quiet`). `ReviewerService._finish` sends each through `ReviewerChat.turn`, which picks the PR's
-  message to carry it: the most recently touched job or run message of the PR, else the PR subject's line. The
+  message to carry it: the most recently touched run message of the PR or message of a job in a postable state
+  (a superseded job's message must not move with its dead buttons; a job that cannot be read counts as not
+  postable), else the PR subject's line. The
   PR's other messages lose their state first, then that message gets it: a card adopted in between carries
   the turn on instead of having it cleared after. A turn the layer could not show (its message was deleted, the
   store failed), its line not sent, is sent as a line: no later poll sees it new again. A PR whose last such
   turn went gets `clear_turn`, and so does a PR new to the board without such a turn (one back after it left
-  keeps no closed state); a PR that left the board, `close` with `the PR is no longer on the board`. The first
+  keeps no closed state). A PR that left the board has its state read on the forge (`pr_full`, in the poll,
+  out of the layer's lock): one no longer open gets `close` with `the PR is no longer on the board`; one still
+  open, or whose state could not be read, only `clear_turn`: leaving the board can be for a while (a review
+  request removed and made again), and its job can come back to `done`. The first
   poll of a repo sends nothing, as today. Without a live layer the lines of the new turns are sent one by one,
   as today.
 - **Poll lines.** The poll-failed and readiness-failed lines go through `line` with the repo's poll subject: a

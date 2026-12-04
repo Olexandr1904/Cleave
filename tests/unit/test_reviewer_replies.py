@@ -1249,10 +1249,27 @@ async def test_a_press_cut_by_shutdown_is_not_left_pending(tmp_path):
         [Linked("interrupted: the daemon is shutting down")], False)
     assert new_texts(rig) == []  # cancelled: no internal error
 
-    await rig.tap("rv_push", rig.job.id, CARD)  # after shutdown: the command never runs
+    # After shutdown the command never runs and no press begins: its progress line is answered,
+    # as before live messages, here a note in the message.
+    await rig.tap("rv_push", rig.job.id, CARD)
     entry = live_row(rig).log[-1]
     assert (entry.label.text, entry.pieces, entry.pending) == (
-        "push", [Linked("not run: the daemon is shutting down")], False)
+        "Checking before pushing.", [], False)
+    assert new_texts(rig) == []
+
+
+async def test_a_tap_does_not_wait_for_the_live_layer(tmp_path):
+    """python-telegram-bot handles one update at a time: a tap must not queue behind a poll
+    moving messages, or an edit waiting out Telegram's rate limit."""
+    rig = await go_live(address_rig(tmp_path))
+    rig.posting.outcomes = PUSH_THEN_REPLIES
+    async with rig.live._lock:
+        await asyncio.wait_for(
+            rig.replies.handle_callback("rv_pushpost", rig.job.id, CHAT, CARD), 1)
+    await rig.replies.wait_idle()
+    [entry] = live_row(rig).log
+    assert (entry.label.text, entry.pieces, entry.pending) == (
+        "push and post", [PUSH_BRIEF, REPLIES_BRIEF], False)
     assert new_texts(rig) == []
 
 

@@ -785,7 +785,9 @@ class Posting:
             text = replies_posted_line(number, [_landed_text(n, by_n[n], planned[n], links) if n in planned
                                                 else tr("{n}: already posted", n=n) for n in numbers])
             held = _held_anyway(result, unknown)
-            brief = None if held else replies_posted_brief(links, numbers)
+            # A number posted before this post: the brief would say it was posted now.
+            earlier = any(n not in planned for n in numbers)
+            brief = None if held or earlier else replies_posted_brief(links, numbers)
             return PostOutcome("posted", text + held, brief)
         problems = [f"#{n}: " + ", ".join(_unseen_text(by_n[n], kind, after, known) for kind in kinds)
                     for n, kinds in missing.items()]

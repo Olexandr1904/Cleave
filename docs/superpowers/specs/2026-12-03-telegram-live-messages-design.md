@@ -131,20 +131,22 @@ text, may be empty), `buttons`, `owner`, `state` (one line, may be empty), `log`
 `LiveMessages(notifier, store, now, local_time)` has these operations. Each takes the layer's one lock, saves the
 row before it calls Telegram, never raises (it logs the exception's class), and returns whether it acted:
 
-- **`adopt(chat_id, subject, message_ids, parts, buttons, *, owner, short="", replaces=())`** — a message that is
-  already out becomes the subject's live message. Every row it takes over (the subject's own, and those of
-  `replaces`) gives its log, merged with the rows oldest-touched first. The state is the subject's own row's, else
-  that of the first row of `replaces` that has one; a closed row gives none. The new message's footer is edited
-  first, then the old messages are retired, whether or not that edit worked. When the footer is not empty the last
-  part is edited to show it. A row with buttons and another family is never taken over: when it is the subject's
-  own row the adoption is refused (returns False, nothing changes, the new message stays an ordinary message); when
-  it is one of `replaces` it is left alone. `take`, when given, is asked under the layer's lock about each
-  `replaces` row and can leave it alone (the reviewer leaves a job message of another kind that still has a button
-  to press).
-- **`begin(chat_id, subject, label)`** — a log entry `— 13:50 <label> → ⏳`, returned as a handle with
-  `add(text, links=())` (a result piece: `— 13:50 <label> → pushed 5a6b7c8d9 · replies 1 2 posted`) and `end()`
-  (drops the ⏳). None when the subject has no live message, or when the entry could not be shown.
-- **`note(chat_id, subject, text, links=())`** — a log entry that is one line: `— 13:50 <text>`.
+- **`adopt(chat_id, subject, message_ids, parts, buttons, *, owner, short="", replaces=(), take=None)`** — a
+  message that is already out becomes the subject's live message. Every row it takes over (the subject's own, and
+  those of `replaces`) gives its log, merged with the rows oldest-touched first. The state is the subject's own
+  row's, else that of the first row of `replaces` that has one; a closed row gives none. The new message's footer
+  is edited first, then the old messages are retired, whether or not that edit worked. When the footer is not
+  empty the last part is edited to show it. A row with buttons and another family is never taken over: when it is
+  the subject's own row the adoption is refused (returns False, nothing changes, the new message stays an ordinary
+  message); when it is one of `replaces` it is left alone. `take`, when given, is asked under the layer's lock
+  about each `replaces` row and can leave it alone (the reviewer leaves a job message of another kind that still
+  has a button to press).
+- **`begin(chat_id, subject, label, owner="")`** — a log entry `— 13:50 <label> → ⏳`, returned as a handle
+  with `add(piece)` (a result piece, a text with or without links:
+  `— 13:50 <label> → pushed 5a6b7c8d9 · replies 1 2 posted`) and `end()` (drops the ⏳). None when the subject
+  has no live message (with `owner`, none of that owner's), or when the entry could not be shown.
+- **`note(chat_id, subject, text, family="", owner="")`** — a log entry that is one line: `— 13:50 <text>`, the
+  text with or without links. With `family`, only in a row of that family; with `owner`, only in that owner's.
 - `begin`, `add` and `note` say whether the message shows the entry now. When the edit failed they say no, and
   the caller sends today's message instead: an answer never vanishes. An edit Telegram refuses because the
   message is gone (the operator deleted it) removes the row.

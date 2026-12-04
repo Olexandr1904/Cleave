@@ -167,7 +167,7 @@ Unrecognized text gets a fallback reply listing what the bot can do. If intent c
 
 ## Inline buttons
 
-For messages that expect discrete choices, Cleave attaches inline keyboard buttons. Pressing a button is equivalent to typing the corresponding free-text — the bot echoes the recorded decision back as a reply to the original message.
+For messages that expect discrete choices, Cleave attaches inline keyboard buttons. Pressing a button is equivalent to typing the corresponding free-text — the bot echoes the recorded decision back as a reply to the original message (on a [live message](#live-messages), as a line of its log).
 
 | Button label | Where it appears | Callback action |
 |---|---|---|
@@ -190,19 +190,19 @@ A **Retry** or **Retry Now** tap on a ticket that is no longer BLOCKED, FAILED o
 
 **Push anyway…** while the repo's forge token is failing is refused at once, without the Yes / No question: `The forge token is failing (see the dashboard): nothing posted.`
 
-A fix message's buttons follow the job's state. After any action on the job, from Telegram or from the dashboard, the buttons of its message are recomputed from the job as it is now: a button of something already done (a push, say) goes, and when nothing can run any more the keyboard is removed.
+A fix message's buttons follow the job's state. After any action on the job, from Telegram or from the dashboard, the buttons of its message are recomputed from the job as it is now: a button of something already done (a push, say) goes, and when nothing can run any more the keyboard is removed. A [live](#live-messages) fix or re-check message with nothing left but **Diff** also shrinks to its first two lines and the PR's link.
 
 ### Actions from the dashboard
 
 The [dashboard](dashboard.md) can do what Telegram does: answer a blocked ticket, retry it (from its stage or a chosen one), skip it, decide a PR comment (fix, won't fix, re-investigate), mark a PR reviewed, and push, post or send a command on a reviewer job. Each one runs through the same code as the Telegram answer, so the outcome is the same.
 
-So that this chat stays the full record, an action taken from the dashboard is announced here as a reply to the message it acted on, in the project's Telegram language:
+So that this chat stays the full record, an action taken from the dashboard is announced here, in the project's Telegram language, as a line of the log of the job's [live message](#live-messages) or as a reply to the message it acted on:
 
 ```
 🖥 Dashboard: push — done
 ```
 
-- A reviewer command replies to the job's message; a PR comment decision to that comment's escalation message; any other ticket action to the ticket's escalation message, else to a message with the ticket header. A push or post adds the commit or review link
+- A reviewer command is a line of the log of the job's message when that is live and the announcement is one line of at most 200 characters (`again: …` and `edit 2: …` repeat your text, which may not be), its outcome word linking the commit or review that landed: `— 13:04 🖥 Dashboard: push — done`. Otherwise it replies to the job's message, the link after it. A PR comment decision replies to that comment's escalation message; any other ticket action to the ticket's escalation message, else to a message with the ticket header. A push or post adds the commit or review link
 - The line is short; the full outcome text is shown in the dashboard
 - A refusal (nothing was done) and a read-only command (`text`, `diff`) are not announced
 - If this announcement cannot be sent, the dashboard action is still done and the failure is logged
@@ -271,17 +271,99 @@ Cleave sends Telegram notifications in these situations:
 
 A typing indicator is shown while the intent parser thinks, so you can tell the bot is listening.
 
+### Live messages
+
+The reviewer's messages and the [skill runs'](skill-flow.md#telegram) are live: a PR, and a ticket before it has a PR, has one message in the chat that changes as things happen, instead of a new message for each event. A press on it (a tap, a typed reply, a command run from the dashboard) is answered inside it, as a line of its log, and a new status for the same PR replaces the message or edits it. The chat then holds one message per live thing, each with its state, its buttons and what was last done to it. There is no setting for this.
+
+**Subjects.** Each live message is about one subject, and a chat has one live message per subject. The daemon log names the subject in its warnings (`Live message acme/app#12/address not edited: …`).
+
+| Subject | Its live message |
+|---|---|
+| `acme/app#12`, a PR | A skill run's message once its PR is open, else the PR's [turn line](#reviewer-lines) |
+| `acme/app#12/review`, `…/recheck`, `…/address`, `…/findings` | The review, re-check, threads or findings message of the PR's latest job of that kind |
+| `acme/app:ACME-512`, a ticket that has no PR yet | A skill run's messages until it opens the PR |
+| `acme/app!poll`, a repo's poll | The repo's poll-failed or readiness-failed line |
+
+**Replaced or edited.** A new message about a subject replaces its live message: it arrives at the bottom of the chat, with sound (quiet hours aside), the old message is deleted, and the new one carries the old one's log and state line over. Everything else is an edit of the message, which never notifies: a press and its result, an answer that fits a line, the buttons following the job's state, a turn while you are looking at the message (below).
+
+A job's message replaces the previous message of its kind on the PR, the PR's own message (its turn line, or the skill run's PR message), and the messages of the PR's other kinds that have no button left but **Diff**. A message that still waits for a press stays beside it: a review waiting for its event buttons beside the re-check of an earlier review, a self-review beside the fix of its findings, a threads fix beside a findings fix. So a PR shows one message, except while two of its jobs both wait for a press. A skill run's message that waits for **Approve** or **Drop** is never replaced by a reviewer message.
+
+**The footer.** Under its text a live message shows two kinds of line, when it has them: the state line, `→` and the PR's turns that stand (or `the PR is no longer on the board`), then the log, oldest first, one line per press or answer: `—`, the host's local time and what was done. One PR from its ticket to its merge turn: a skill run on ACME-512 asks, a new message with **Approve** and **Drop**. **Approve** is tapped: the message is edited, `— 23:06 Approved — the session goes on.` under it and **Drop** alone left. The PR opens: the PR message replaces the question, the log kept. Review threads arrive: the threads message replaces the PR message, the log kept again:
+
+```
+[acme/app] Threads on your PR #412 "ACME-512: …"
+head 1a2b3c4d5 · 2 drafted replies · fix: 1 file, +1 −0 — not built or tested here
+
+1. fixed · …
+2. …
+
+Reply to this message: "push" · "post replies 1 2" · "text 1" · "diff" · "again: …"
+https://github.com/acme-org/acme-app/pull/412
+
+— 23:06 Approved — the session goes on.
+[Push + reply all] [Diff]
+```
+
+**Push + reply all** is tapped, and a minute later the board says the PR can be merged. Both are edits of the same message, which, with nothing left to press but **Diff**, has shrunk to its first two lines and the PR's link:
+
+```
+[acme/app] Threads on your PR #412 "ACME-512: …"
+head 1a2b3c4d5 · 2 drafted replies · fix: 1 file, +1 −0 — not built or tested here
+https://github.com/acme-org/acme-app/pull/412
+
+→ your turn — merge
+— 23:06 Approved — the session goes on.
+— 12:22 push and post → pushed 0f1e2d3c4 · replies 1 2 posted
+[Diff]
+```
+
+Had the turn come an hour later, the same message would have moved to the bottom of the chat, with sound. The log keeps its last 5 entries (a press that still runs is never dropped), and a message that would pass Telegram's 4,096 characters leaves its oldest entries out of the text. A word of an entry can be a link: the hash of a push links the commit, each number of a replies post its reply, the event of a review post the review, the outcome of a dashboard command what landed.
+
+**A press.** A post or a push on a job's live message, tapped or typed (`post 1 2 4 approve`, `post replies 1 3`, `push`, `push and post`), is one entry of its log: `— 12:22 push and post → ⏳` while it runs, then its result in place of the ⏳. No progress line (`Checking before posting: …`) is sent. A clean result is a few words: `pushed 0f1e2d3c4`, `replies 1 2 posted`, `APPROVE posted`. A result that says more but is one line of at most 200 characters (`Already approved #1712 at 26c4929c5. Nothing was done.`) goes into the entry whole. A result you need to read in full (several lines or longer: a partial post, a refusal with its reasons, an unverified post, a push whose text still says which replies to post) is still a reply to the message, as before, and the entry gets its word: `done`, `partly done`, `failed`, `not verified`, `refused` or `nothing to do`.
+
+Every other answer about a job is an entry of its own when it is one line of at most 200 characters: a reply that cannot run (`— 12:22 Unknown number: 12. Nothing was done.`), `Queued a review of #1712 at 26c4929c5.`, `Editing 2: …`, the **No** of an echo, an internal error. It goes to the job's live message whichever of the job's messages you replied to (an edit's result, say). An answer of several lines (`text 2`, `diff`), an answer with buttons (the **Yes** / **No** echo) and anything the message cannot show (its edit failed) are replies, as before. Once you tap **Yes** or **No**, the echo is deleted and what follows goes to the job's message. A command run from the dashboard is an entry too: `— 13:04 🖥 Dashboard: push — done` (see [Actions from the dashboard](#actions-from-the-dashboard)).
+
+**Turns.** A PR's turns that queue no job (`merge`, `resolve_conflicts`, `finish_draft`, `request_review`, and replies in threads that Cleave does not fix) are the state line of the PR's message, all of those that stand joined: `→ your turn — merge · your turn — resolve_conflicts`. They go on the PR's job or skill-run message touched last (sent, pressed or moved), and the PR's other messages lose their state line, so the turns show once. A new turn on a message touched in the last 10 minutes is a silent edit: you are looking at it. On an older message the turn moves it: the message is sent again at the bottom of the chat, with sound (quiet hours aside), and the old one is deleted; its buttons, its log and replies work on the new one. A turn that goes while others stand edits the state line in place, silently, and the last one gone removes it.
+
+A PR without such a message gets its turn line instead ([Reviewer lines](#reviewer-lines)): one message for the PR, a line of text per turn that stands. A new turn sends a new line and deletes the old one, a turn that goes while others stand edits it, and it is deleted when its last turn goes. A job's message that arrives later replaces the line and shows the turns as its state line. A turn the PR's message could not show (it was deleted meanwhile, say) is sent as a line of its own, as before.
+
+When a PR leaves the board, its job messages get the state line `→ the PR is no longer on the board`, lose their buttons for good and shrink; its turn line is deleted. A skill run's message about the PR is left as it is: its **Approve** and **Drop** still act on the run. A PR back on the board loses that state line; its old messages' buttons do not come back.
+
+**Shrinking.** A threads, findings or re-check message with nothing left to press but **Diff** (the fix pushed, every reply posted), and any job message whose job takes no command any more (superseded or stale), shrinks to its first two lines and the PR's link, with its footer. A posted review stays whole: it still takes `post 4`, `text 4` and `fix`.
+
+**Skill runs.** A run's messages are the live message of its ticket, then of its PR ([skill-flow.md](skill-flow.md#messages)): each replaces the run's previous one, an answer to a tap or a reply is a line of its log, and after **Approve** or a reply the message keeps **Drop** while the run can still be dropped. The PR message replaces the run's last message, and, when the reviewer chat is the run's chat, the reviewer's first message for the PR replaces the PR message, the log carried over.
+
+**Never live.** These are ordinary messages, sent as before, and nothing replaces or edits them:
+
+- the staged flow's messages and their answers, and the command answers (`/status`, the switch commands);
+- the comparison's messages;
+- a skill run's result note (`Cleave publishes it now …`), its `worktree left at` line and its `deferred until` line;
+- the reviewer's other lines: a failed or deferred job, a large PR, a missing process document, the login line, the changed Prepare section, an edit's or a draft's result;
+- the lines of posts a restart interrupted ([After a restart](#after-a-restart)): nobody pressed anything, and they ask you to check the PR;
+- an answer of several lines, or of more than 200 characters.
+
+Messages sent before this version of Cleave are not live: a press on one is answered as before, all of it, with replies.
+
+| Limit | What happens |
+|---|---|
+| 5 log entries | The oldest entry goes; a press that still runs stays until it ends |
+| 10 minutes | A turn on a message touched within them is a silent edit; on an older one the message moves to the bottom |
+| 48 hours | Telegram deletes no message older than that: a message replaced then reads `Moved: the newest message about this is below.`, without buttons. A turn line that is only removed, and a part dropped when a message shrinks, stay as they are |
+| 30 days | A live message untouched for that long is forgotten at the next start: it stays in the chat as it is, nothing replaces or edits it any more, and a press on it is answered as before |
+
+A press cut by a restart loses its ⏳ with the message's next edit. A live message you delete yourself is noticed at its next edit: until the next message about it, answers come as replies again.
+
 ### Reviewer lines
 
 For each repo with reviews enabled (see the [Reviews view](dashboard.md#reviews-view)), the reviewer sends one-line messages to `reviewer.telegram_chat_id` in `global.yaml`, or, when that is empty, to the operator chat (`telegram.default_chat_id` in `global.yaml`, else the first project's). They are sent while reviews are paused too.
 
 | Line | When |
 |---|---|
-| `[acme/app] #1720: your turn — merge · https://github.com/acme-org/acme-app/pull/1720` | A new turn of yours that is not a review or a re-check (those queue jobs instead) |
-| `[acme/app] #1718: replies in 3 thread(s) — handle them locally · <PR url>` | New replies to you in review threads |
+| `[acme/app] #1720: your turn — merge · https://github.com/acme-org/acme-app/pull/1720` | A new turn of yours that is not a review or a re-check (those queue jobs instead), on a PR with no live reviewer or skill-run message: one message for the PR, a line of text per turn that stands. A new turn replaces it, a turn that goes while others stand edits it, the last one gone deletes it. On a PR with such a message the turns are its state line instead (see [Live messages](#live-messages)) |
+| `[acme/app] #1718: replies in 3 thread(s) — handle them locally · <PR url>` | New replies to you in review threads; a turn line as above |
 | `[acme/app] #1730 is large (57 files) — no automatic review · <PR url>` | Once per head, after the quiet window, for a PR to review with at least `reviewer.max_files_auto` changed files. **Review now** on the dashboard still queues a review |
-| `[acme/app] readiness command failed: <reason>. Keeping the last board; next try in 10 min.` | The first failed poll of a streak, when the repo's readiness command is what failed. The later failures of the streak send nothing, whatever fails, until a poll succeeds |
-| `[acme/app] poll failed: <reason>. Keeping the last board; next try in 10 min.` | The first failed poll of a streak, when the review clone, a GitHub read or anything else is what failed. The later failures of the streak send nothing, a readiness failure included |
+| `[acme/app] readiness command failed: <reason>. Keeping the last board; next try in 10 min.` | The first failed poll of a streak, when the repo's readiness command is what failed. The later failures of the streak send nothing, whatever fails, until a poll succeeds. It replaces the repo's previous poll-failed or readiness-failed line |
+| `[acme/app] poll failed: <reason>. Keeping the last board; next try in 10 min.` | The first failed poll of a streak, when the review clone, a GitHub read or anything else is what failed. The later failures of the streak send nothing, a readiness failure included. It replaces the repo's previous poll-failed or readiness-failed line |
 | `[acme/app] reviews are off: docs/review/code-review-process.md is not on develop.` | Once, when the base branch has no process document (again if it goes missing after coming back) |
 | `[acme/app] #1712: review failed — <reason>` (or `recheck failed`) | A review or re-check job failed: Prepare could not get the PR ready (the process document or its `reviewer.process.prepare_section` missing, the PR's base is not `reviewer.base_branch`, a prepare step, git, a GitHub read or the readiness command failed), the session failed or ran past `reviewer.jobs.<kind>.timeout_seconds`, it wrote no report (no replies plan for a re-check) or one Cleave cannot read, or it changed its job clone's git config (`the session changed its job clone's git config`: the job clone is removed with the job, so nothing of it is used again). A failed job is queued again on the next poll; after two failures at the same head it is not (**Review now** still queues a review) |
 | `[acme/app] #1712: review deferred — usage limit reached; next try at 14:00 UTC` | The session hit the Claude usage limit. The job runs again at the limit's reset time (an hour later when the CLI gives none), and no other job starts before then. Sent once per streak: again only after a session has ended some other way. A job's third deferral (usage limit or login) fails it instead: `review failed — deferred 3 times (usage limit or login)` |
@@ -321,7 +403,7 @@ https://github.com/acme-org/acme-app/pull/1712
 - **One line per finding**, numbered as in the report: 🔴 🟠 🟡 a confirmed finding (by the report's severity section), ❓ a question, 🟣 a pre-existing issue; then the file name and line, and the session's one-line summary of it (the finding's title when it wrote none)
 - **Dropped** — the candidates the review dropped, each with why; `No findings.` when the report has neither findings nor dropped candidates
 - **Reply hint** and the PR's URL
-- **Buttons** on its last part, one per event, the suggested one first: **Comment**, **Approve**, **Request changes** (in Ukrainian **Коментувати**, **Схвалити**, **Запросити зміни**). A tap posts every confirmed finding with that event at once, as the reply `post` with the event and the confirmed findings' numbers would (the same checks first; its progress line and result answer the message); a question or a pre-existing issue is posted only by number. A review of your own PR offers **Comment** only: GitHub refuses approving or requesting changes on one's own PR. Without a confirmed finding there is no **Comment** (a Summary alone is posted only with an approval or a request for changes), so a self-review with none has no buttons. Once a review of the job is posted, here or on the dashboard, its buttons go; on a review that was superseded or went stale since, the first tap answers why and takes them away
+- **Buttons** on its last part, one per event, the suggested one first: **Comment**, **Approve**, **Request changes** (in Ukrainian **Коментувати**, **Схвалити**, **Запросити зміни**). A tap posts every confirmed finding with that event at once, as the reply `post` with the event and the confirmed findings' numbers would (the same checks first; its result is a line of the message's log when the message is [live](#live-messages), else its progress line and result answer the message); a question or a pre-existing issue is posted only by number. A review of your own PR offers **Comment** only: GitHub refuses approving or requesting changes on one's own PR. Without a confirmed finding there is no **Comment** (a Summary alone is posted only with an approval or a request for changes), so a self-review with none has no buttons. Once a review of the job is posted, here or on the dashboard, its buttons go; on a review that was superseded or went stale since, the first tap answers why and takes them away
 
 A re-check sends the re-check message: the header, the head and the number of drafted replies, then one line per drafted reply, with its number and the session's verdict line (fixed, not fixed, convinced or not convinced · path:line · gist), else the reply's first line; `No replies drafted.` when there is none.
 
@@ -344,7 +426,7 @@ A long message comes in parts: it is split at line ends into messages of at most
 
 ### Replying to reviewer messages
 
-Every message the reviewer sends — its lines, the review and re-check messages, and its answers — is a reply anchor. Reply to one (Telegram's **Reply**, not a new message) and Cleave acts on the reply, or answers why it does nothing. Each answer is a reply to the message you replied to and is anchored like it, so you can reply to an answer too; a long one (a posting result with many replies, say) comes in up to 3 parts, each anchored the same way. A reply to a reviewer message is handled first: it never reaches the ticket pipeline's intent parser, its approvals or the escalation replies (there, the review message's own hint `post 1 2 4 approve` would read as an approval). Replies are read in [allowlisted](#allowlist) chats only. When `reviewer.db` cannot be read, a reply that matches no ticket escalation is answered `Reply not handled: the reviewer's store could not be read; nothing was done.` Cleave records each message as an anchor right after it is sent, trying 3 times 0.2 seconds apart. When that still fails, the message is out but a reply to it is not recognised: the daemon log has an error, and the job's notes on the dashboard say `message <id> is not registered; replies to it are not recognised`.
+Every message the reviewer sends — its lines, the review and re-check messages, and its answers — is a reply anchor. Reply to one (Telegram's **Reply**, not a new message) and Cleave acts on the reply, or answers why it does nothing. When the job's message is [live](#live-messages), a post or a push is a line of its log, and so is an answer of one line of at most 200 characters. Every other answer is a reply to the message you replied to and is anchored like it, so you can reply to an answer too; a long one (a posting result with many replies, say) comes in up to 3 parts, each anchored the same way. A reply to a reviewer message is handled first: it never reaches the ticket pipeline's intent parser, its approvals or the escalation replies (there, the review message's own hint `post 1 2 4 approve` would read as an approval). Replies are read in [allowlisted](#allowlist) chats only. When `reviewer.db` cannot be read, a reply that matches no ticket escalation is answered `Reply not handled: the reviewer's store could not be read; nothing was done.` Cleave records each message as an anchor right after it is sent, trying 3 times 0.2 seconds apart. When that still fails, the message is out but a reply to it is not recognised: the daemon log has an error, and the job's notes on the dashboard say `message <id> is not registered; replies to it are not recognised`.
 
 While a repo is in reviewer mode, a reviewer command sent as a new message rather than a reply (or as a reply to a message that is not the reviewer's), in any chat the ticket pipeline reads, runs nothing and never reaches the ticket pipeline either: one that names numbers (`post 1 2 4 approve`, `text 2`, `edit 2: …`), says `all confirmed`, or is any other command of the table below (`post replies 1 3`, `draft 7`, `review again`, `skip`) is answered `Reply to the reviewer's message to act on it; nothing was done.` A bare event without numbers (`approve`, `апрув`, `request changes`) and every ticket command stay the ticket pipeline's, as before. With no repo in reviewer mode, every message goes to the ticket pipeline as before.
 
@@ -375,7 +457,7 @@ A reply runs at once only when every word in it is in the table below. Case does
 
 Numbers need the post word: `approve 1 2`, or `post` with no number and no event, goes to the model fallback. An event alone takes only the joining words: `approve comments` goes to the fallback too, because a bare approve is never guessed. All of this works while reviews are paused; a review queued by `review again` starts once reviews run.
 
-A reply that cannot run is answered, and nothing from it runs:
+A reply that cannot run is answered (on a job's live message, as a line of its log), and nothing from it runs:
 
 | Answer | When |
 |---|---|
@@ -410,11 +492,11 @@ A reply to a review or re-check message whose job is done or posted, made of oth
 Understood: post 1 2 4 + APPROVE at 26c4929c5. Correct?      [Yes] [No]
 ```
 
-Nothing runs until you tap **Yes**, which runs the echoed command against the job as it is then, checked again. **No** answers `Cancelled: nothing was done.` A tap counts once (`Already handled.` after that), only in the chat of the echo, and only within 15 minutes of it (`Expired: reply again; nothing was done.`). With the claude login failing, the fallback does not run: `claude is not logged in on the host: only exact replies work now; nothing was done.`
+Nothing runs until you tap **Yes**, which runs the echoed command against the job as it is then, checked again. **No** answers `Cancelled: nothing was done.` When the job's message is [live](#live-messages), your tap deletes the echo, and the answer, or the command's line, goes to the job's message. A tap counts once (`Already handled.` after that), only in the chat of the echo, and only within 15 minutes of it (`Expired: reply again; nothing was done.`). With the claude login failing, the fallback does not run: `claude is not logged in on the host: only exact replies work now; nothing was done.`
 
 #### Posting a review
 
-`post …` answers `Checking before posting: post 1 2 4 + APPROVE at 26c4929c5.`, then posts through the repo's own poster tool (`reviewer.poster.review_command`, run from the [review clone](dashboard.md#review-clone) with the forge token), never through the model. Posts run one at a time, across all repos. Cleave checks, in this order, and the first check that fails stops the post before anything is posted:
+`post …` answers `Checking before posting: post 1 2 4 + APPROVE at 26c4929c5.` (on a [live](#live-messages) job message, the line `— 12:22 post 1 2 4 + APPROVE at 26c4929c5 → ⏳` of its log instead), then posts through the repo's own poster tool (`reviewer.poster.review_command`, run from the [review clone](dashboard.md#review-clone) with the forge token), never through the model. Posts run one at a time, across all repos. Cleave checks, in this order, and the first check that fails stops the post before anything is posted:
 
 1. **The job as it is now** — still done or posted; your GitHub login known from a poll (`Waiting for the first poll: nothing posted.`); the numbers checked again, since an identical post may have landed after your reply was checked.
 2. **GitHub's head** — the PR is open (`PR #1712 is closed: nothing posted.`) and still at the reviewed head (`Head moved (26c4929c5 → 8f01a2b3c): nothing posted. Reply "review again" for a review of the new head.`). Every GitHub read before the confirm run (or the approve) that fails stops the post: `GitHub could not be read for #1712 (<error>): nothing posted.`
@@ -439,6 +521,8 @@ The result:
 | `Posting on #1712 ran, but stopped on an internal error (<class>): it may have landed. Check the PR before posting again.` | Unverified: Cleave itself failed once the confirm run (or the approve) had run (details in the daemon log). An approve at that head then needs `anyway` |
 | `Posting stopped on an internal error (<class>); check the PR before posting again.` | Cleave itself failed before the confirm run (details in the daemon log): nothing was posted |
 
+On a [live](#live-messages) job message the result goes into the post's line of its log. A post GitHub shows in full whose answer says nothing more is `APPROVE posted` (`COMMENT posted`, `REQUEST_CHANGES posted`), the event linking the review; `approve no summary` too. A result of one line of at most 200 characters goes in whole. Any other (a post with a moved anchor, a finding in the review body, a number skipped or two reviews, a tool that exited non-zero, a partial or unverified post) is a reply as in the table, and the line gets its word: `done`, `partly done`, `failed` or `not verified`.
+
 A post that landed, in full or in part, sets the job `posted`; you can still post the numbers that did not land from the same message. A job superseded since the post started keeps that state, and so does one stale for another reason than its turn going. A poll that sees your turn gone while a post runs (the post itself takes it away) leaves the job to the post.
 
 #### Never twice
@@ -458,6 +542,8 @@ Cleave records in `reviewer.db` what landed at each head (each finding and wheth
 7. **The confirm run**, then **the post-condition** with the threads command, read up to 3 times: each reply new in its thread, by you, with its text; each resolved thread no longer listed as unresolved; each review-body answer answered. It runs whatever the tool's exit or output, after a timeout too, and records as landed only what the threads command shows; with the tool's report unknown, the answer is unverified and says to check the PR.
 
 The result is `Posted replies on #1712:` with one line per reply (`1: replied <url>`, `3: answered <url>`, `2: already posted`); `Partly posted replies on #1712 — <why>.` with what landed, what only you can finish on GitHub, and `Reply "post replies 3" to post the rest.`; `Not posted on #1712: <why>.`; or one of the unverified answers above.
+
+On a [live](#live-messages) message the result goes into the post's line of its log: a post GitHub shows in full is `replies 1 3 posted`, each number linking its reply, and any other result of one line of at most 200 characters goes in whole. A post whose answer says more (replies left out because GitHub resolved their threads after they were drafted, a tool that exited non-zero) and every longer result are replies as above, and the line gets its word.
 
 #### The body check
 

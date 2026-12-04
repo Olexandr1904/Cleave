@@ -484,7 +484,9 @@ S10. Write the files in this order (the environment file before the repo's YAML:
      4. Check the config: run
         `.venv/bin/python -m integrations.config.setup_cli check-config --config config-live`
         It loads the whole config as the daemon does at its start, with the variables of
-        `.env`, which it reads itself, and prints one JSON object:
+        `.env`, which it reads itself, over this shell's; a variable the config reads that
+        this shell has but `.env` lacks is a failure (the daemon will not see it). It prints
+        one JSON object:
         - `"success": true`: the config loads (`"projects"` and `"repos"` are its counts).
         - `"success": false`: show its `"error"` (and its `"file"` and `"field"`), and say
           `Do not restart the daemon until this is fixed: a config the daemon refuses stops it at its next start, for every project.`
@@ -686,7 +688,8 @@ The orchestrator parses this line to determine stage outcome.
 - NEVER write raw secrets — always use `${ENV_VAR}` references
 - NEVER read `.env` (no Read, `cat`, `grep` or `source` of it): the `list-repo-skills`
   command reads, by itself, the one variable it is given the name of; `check-config` reads it
-  in its own process and prints no value
+  in its own process and prints a value the config reads through `${NAME}` as `${NAME}` (one
+  shorter than four characters is not hidden)
 - NEVER print a token or a variable's value (no `echo $VAR`, `env` or `printenv`)
 - On the skill flow, NEVER write a clone URL: no `git.clone_url`, no token or user in a URL
 - NEVER overwrite existing config without explicit user confirmation

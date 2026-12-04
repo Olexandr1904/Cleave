@@ -207,9 +207,52 @@ def _check(capsys, config: Path, env_file: Path) -> tuple[int, dict, str]:
 
 
 def test_check_config_a_config_that_loads(tmp_path, capsys, monkeypatch):
-    monkeypatch.setenv("GITHUB_TOKEN", "from-env")
-    code, result, _ = _check(capsys, _config(tmp_path), tmp_path / "missing.env")
+    env = tmp_path / ".env"
+    env.write_text("GITHUB_TOKEN=from-file\n")
+    monkeypatch.setenv("GITHUB_TOKEN", "from-shell")
+    code, result, _ = _check(capsys, _config(tmp_path), env)
     assert code == 0 and result == {"success": True, "projects": 1, "repos": 1}
+    assert os.environ["GITHUB_TOKEN"] == "from-shell"
+
+
+def test_check_config_a_variable_only_in_the_shell_is_a_failure(tmp_path, capsys, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("")
+    monkeypatch.setenv("GITHUB_TOKEN", "from-shell")
+    code, result, printed = _check(capsys, _config(tmp_path), env)
+    assert code == 1 and result == {
+        "success": False, "error": f"GITHUB_TOKEN is set in this shell but not in {env}: the daemon will not see it",
+        "field": "GITHUB_TOKEN", "file": None}
+    assert "from-shell" not in printed
+
+    monkeypatch.setenv("FLOW", "staged")
+    code, result, _ = _check(capsys, _config(tmp_path / "two", REPO_YAML + 'ticket_flow: "${FLOW}"\n'), env)
+    assert code == 1 and result["field"] == "FLOW"
+    assert result["error"] == f"FLOW, GITHUB_TOKEN are set in this shell but not in {env}: the daemon will not see them"
+
+
+def test_check_config_the_env_file_wins_over_the_shell(tmp_path, capsys, monkeypatch):
+    config = _config(tmp_path, REPO_YAML + 'ticket_flow: "${FLOW}"\n')
+    env = tmp_path / ".env"
+    env.write_text("GITHUB_TOKEN=s3cr3t-token\nFLOW=nonsense\n")
+    monkeypatch.setenv("FLOW", "staged")
+    code, result, _ = _check(capsys, config, env)
+    assert code == 1 and result["field"] == "ticket_flow" and "(got '${FLOW}')" in result["error"]
+
+    env.write_text("GITHUB_TOKEN=s3cr3t-token\nFLOW=staged\n")
+    monkeypatch.setenv("FLOW", "nonsense")
+    code, result, _ = _check(capsys, config, env)
+    assert code == 0 and result["success"] is True
+    assert os.environ["FLOW"] == "nonsense"
+
+
+def test_check_config_a_name_the_launchd_job_gives_is_no_failure(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("HOME", "/home/octo")
+    config = _config(tmp_path, REPO_YAML.replace("owner: acme", 'owner: "${HOME}"'))
+    env = tmp_path / ".env"
+    env.write_text("GITHUB_TOKEN=s3cr3t-token\n")
+    code, result, _ = _check(capsys, config, env)
+    assert code == 0 and result["success"] is True
 
 
 def test_check_config_a_variable_set_nowhere(tmp_path, capsys):
@@ -249,18 +292,36 @@ def test_check_config_never_prints_a_value_it_resolved(tmp_path, capsys, monkeyp
     assert "(got '${FLOW}')" in result["error"]
     assert "s3cr3t" not in printed
 
-    monkeypatch.setenv("FLOW", "process-flow")   # from the process environment, not the env file
+
+def test_check_config_hides_a_value_it_quotes_escaped(tmp_path, capsys):
+    config = _config(tmp_path, REPO_YAML + "ticket_flow: '\"x${T}'\n")
+    env = tmp_path / ".env"
+    env.write_text("GITHUB_TOKEN=s3cr3t-token\nT=ab'cdef\n")
     code, result, printed = _check(capsys, config, env)
-    assert code == 1 and "(got '${FLOW}')" in result["error"] and "process-flow" not in printed
+    assert code == 1 and result["field"] == "ticket_flow"
+    assert "${T}" in result["error"] and "cdef" not in printed
+
+    env.write_text("GITHUB_TOKEN=s3cr3t-token\nT=ab\\cdef\n")      # a backslash: repr doubles it
+    code, result, printed = _check(capsys, config, env)
+    assert code == 1 and "${T}" in result["error"] and "cdef" not in printed
 
 
-def test_check_config_an_unexpected_error_is_its_class_name(tmp_path, capsys):
+def test_check_config_hides_only_what_the_config_reads(tmp_path, capsys):
+    config = _config(tmp_path, REPO_YAML + 'ticket_flow: "nonsense-staged"\n')
+    env = tmp_path / ".env"
+    env.write_text("GITHUB_TOKEN=s3cr3t-token\nMODE=staged\n")      # MODE is no reference of the config
+    code, result, _ = _check(capsys, config, env)
+    assert code == 1 and "must be 'staged', 'both' or 'skill' (got 'nonsense-staged')" in result["error"]
+
+
+def test_check_config_an_unexpected_error_is_its_class_name(tmp_path, capsys, monkeypatch):
     config = _config(tmp_path, "repo: [unclosed\n")
     code, result, _ = _check(capsys, config, tmp_path / "missing.env")
     assert code == 1 and result["success"] is False and result["error"].startswith("internal error (")
 
     env = tmp_path / ".env"
     env.write_text("AAA_FIRST=fine\nBBB_SECOND=nul\x00byte\n")   # os.environ refuses the second
+    monkeypatch.setenv("AAA_FIRST", "old")                         # _check: it gets "old" back
     code, result, _ = _check(capsys, _config(tmp_path / "other"), env)
     assert code == 1 and result == {"success": False, "error": "internal error (ValueError)"}
 

@@ -159,7 +159,7 @@ def test_a_refusal_is_not_announced(client, store, chat):
 
 
 def test_a_press_on_a_run_not_known_is_refused_without_a_card(client, chat):
-    r = client.post("/api/runs/act", json={"id": "nope", "what": "drop", "version": "v"})
+    r = client.post("/api/runs/act", json={"id": "0123456789ab", "what": "drop", "version": "v"})
     assert r.json() == {"state": "refused", "text": "This skill run is not known; nothing was done.", "card": None}
     assert chat.notes == []
 
@@ -223,7 +223,11 @@ def test_close_of_a_compared_run_is_refused(client, store):
 
 @pytest.mark.parametrize("body", [{}, {"id": 1}, {"id": "x", "what": "merge", "version": "v"},
                                   {"id": "x", "what": "approve"}, {"id": "x", "what": "text", "version": "v"},
-                                  {"id": "x", "what": "approve", "version": 3}, []])
+                                  {"id": "x", "what": "approve", "version": 3}, [],
+                                  {"id": "x", "what": ["approve"], "version": "v"},
+                                  {"id": "x", "what": {"a": 1}, "version": "v"},
+                                  {"id": "ABC", "what": "approve", "version": "v"},
+                                  {"id": "a" * 33, "what": "approve", "version": "v"}])
 def test_a_malformed_press_is_400(client, body):
     r = client.post("/api/runs/act", json=body)
     assert r.status_code == 400 and r.json()["error"]
@@ -300,3 +304,17 @@ def test_a_line_that_fails_does_not_fail_the_press(client, store, chat):
     run = waiting_run(store, ask=(200,))
     r = press(client, run, "approve")
     assert r.status_code == 200 and r.json()["state"] == "done"
+
+
+def test_a_press_whose_id_holds_a_line_break_is_400_and_logs_nothing(client, caplog):
+    with caplog.at_level(logging.INFO):
+        r = client.post("/api/runs/act", json={"id": "abc\nDashboard approve on run forged", "what": "approve",
+                                               "version": "v"})
+    assert r.status_code == 400 and r.json()["error"]
+    assert not any("forged" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.parametrize("run_id", ["abc%0Aforged", "ABC", "a" * 33])
+def test_a_run_id_of_another_shape_is_not_known(client, run_id):
+    r = client.get(f"/api/runs/run?id={run_id}")
+    assert r.status_code == 404 and r.json() == {"error": "run not known"}

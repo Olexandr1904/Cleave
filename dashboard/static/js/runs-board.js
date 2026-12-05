@@ -186,11 +186,18 @@ export function nextDraft(draft, text, shown) {
 export const replyVersion = (draft, shown) => draft.version || shown;
 
 // The draft after the reply's answer: taken, the box empties; refused (stale, or the run moved on), the text stays and
-// the next Send goes with the version shown then (the operator has seen the refusal and the newer message); a failed
-// request keeps it as it was.
-export function draftAfterAnswer(draft, state) {
+// the next Send goes with `version`, the refusal's card's (the run as the operator saw it with the refusal), or the
+// version shown then when the refusal came without a card; a failed request keeps it as it was.
+export function draftAfterAnswer(draft, state, version) {
   if (state === 'done') return { text: '', version: '' };
-  return state === 'refused' ? { text: draft.text, version: '' } : draft;
+  return state === 'refused' ? { text: draft.text, version: version || '' } : draft;
+}
+
+// A focused box's caret, selection and scroll, {start, end, scrollTop}, put back after a redraw: within the text
+// redrawn (`length`, its length), so a redraw never moves the place the operator types at.
+export function caretAfter({ start, end, scrollTop, length }) {
+  const within = n => Math.max(0, Math.min(n, length));
+  return { start: within(start), end: within(Math.max(start, end)), scrollTop };
 }
 
 // The panel of one run, from its detail. `view`: {now, result (the last press's, all of it), draft (the reply box's
@@ -202,6 +209,8 @@ export function panelHtml(detail, view) {
     ? `<pre class="report-content">${esc(detail.text)}</pre>${detail.shown_at
       ? `<div class="reviews-sub">sent ${esc(whenText(detail.shown_at))}</div>` : ''}`
     : '<div class="reviews-empty">No copy is kept here: the message is in Telegram.</div>';
+  const newer = detail.sending
+    ? '<div class="reviews-sub">A newer message is going out to Telegram and is not shown here yet.</div>' : '';
   const reply = (detail.offers || []).includes('reply')
     ? `<div class="review-sec"><h4>Reply</h4><form class="runs-reply" data-run-reply="${esc(detail.id)}"
       data-version="${esc(detail.version)}">
@@ -218,7 +227,7 @@ export function panelHtml(detail, view) {
       <span class="review-spacer"></span>${buttons ? `<div class="runs-actions">${buttons}</div>` : ''}</div>
   </div>
   ${view.result ? `<div class="review-sec">${resultLineHtml(view.result)}</div>` : ''}
-  <div class="review-sec"><h4>The newest message</h4>${message}</div>
+  <div class="review-sec"><h4>The newest message</h4>${newer}${message}</div>
   ${reply}
   <div class="review-sec"><h4>Facts</h4>${factsHtml(detail)}</div>`;
 }

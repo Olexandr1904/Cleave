@@ -222,15 +222,20 @@ test('a reply goes with the version it was typed against', () => {
   draft = B.nextDraft(draft, 'yes, go', 'B');
   assert.deepEqual(draft, { text: 'yes, go', version: 'A' });
   assert.equal(B.replyVersion(draft, 'B'), 'A');
-  // A refused reply (the stale one) keeps the text; the next Send goes with the version shown now.
-  const refused = B.draftAfterAnswer(draft, 'refused');
-  assert.deepEqual(refused, { text: 'yes, go', version: '' });
-  assert.equal(B.replyVersion(refused, 'B'), 'B');
-  assert.equal(B.replyVersion(B.nextDraft(refused, 'yes, go on', 'B'), 'C'), 'B');
+  // A refused reply keeps the text and is pinned to the run as the refusal showed it (its card's version): a newer
+  // message shown later does not move it.
+  const refused = B.draftAfterAnswer(draft, 'refused', 'B');
+  assert.deepEqual(refused, { text: 'yes, go', version: 'B' });
+  assert.equal(B.replyVersion(refused, 'C'), 'B');
+  assert.equal(B.replyVersion(B.nextDraft(refused, 'yes, go on', 'C'), 'C'), 'B');
+  // A refusal without a card (the run not known, or its card not built): the version shown at the next Send.
+  const cardless = B.draftAfterAnswer(draft, 'refused', undefined);
+  assert.deepEqual(cardless, { text: 'yes, go', version: '' });
+  assert.equal(B.replyVersion(cardless, 'C'), 'C');
   // A failed request (network, 500) keeps the draft and its version.
-  assert.deepEqual(B.draftAfterAnswer(draft, 'failed'), draft);
+  assert.deepEqual(B.draftAfterAnswer(draft, 'failed', undefined), draft);
   // A reply taken empties the box; an emptied box starts afresh at the version shown.
-  assert.deepEqual(B.draftAfterAnswer(draft, 'done'), empty);
+  assert.deepEqual(B.draftAfterAnswer(draft, 'done', 'B'), empty);
   const cleared = B.nextDraft(draft, '', 'B');
   assert.deepEqual(cleared, empty);
   assert.equal(B.nextDraft(cleared, 'n', 'C').version, 'C');
@@ -239,4 +244,20 @@ test('a reply goes with the version it was typed against', () => {
 test('panelHtml: the reply box shows the draft\'s text', () => {
   const html = B.panelHtml(card({ offers: ['reply'] }), { now: NOW, draft: { text: 'half typed', version: 'A' } });
   assert.match(html, /<textarea[^>]*>half typed<\/textarea>/);
+});
+
+test('panelHtml: a newer message going out is said above the message', () => {
+  const notice = 'A newer message is going out to Telegram and is not shown here yet.';
+  const sending = B.panelHtml(card({ sending: true, text: 'Which login?' }), { now: NOW });
+  assert.match(sending, new RegExp(`<h4>The newest message</h4><div class="reviews-sub">${notice}</div><pre`));
+  assert.ok(!B.panelHtml(card({ text: 'Which login?' }), { now: NOW }).includes(notice));
+});
+
+test('caretAfter: the caret, the selection and the scroll of a box kept over a redraw, within the text', () => {
+  assert.deepEqual(B.caretAfter({ start: 5, end: 9, scrollTop: 40, length: 20 }), { start: 5, end: 9, scrollTop: 40 });
+  assert.deepEqual(B.caretAfter({ start: 12, end: 12, scrollTop: 0, length: 12 }), { start: 12, end: 12, scrollTop: 0 });
+  // The text grew shorter meanwhile: the caret at its end.
+  assert.deepEqual(B.caretAfter({ start: 8, end: 15, scrollTop: 40, length: 6 }), { start: 6, end: 6, scrollTop: 40 });
+  assert.deepEqual(B.caretAfter({ start: 3, end: 15, scrollTop: 0, length: 6 }), { start: 3, end: 6, scrollTop: 0 });
+  assert.deepEqual(B.caretAfter({ start: 0, end: 0, scrollTop: 0, length: 0 }), { start: 0, end: 0, scrollTop: 0 });
 });

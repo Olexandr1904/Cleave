@@ -7,8 +7,8 @@ import { loadRun, loadRuns, runAct, takeTickets } from './api.js';
 import { showConfirmDialog } from './actions.js';
 import { esc } from './helpers.js';
 import {
-  COLUMNS, boardColumns, cardHtml, draftAfterAnswer, dropConfirm, nextDraft, panelHtml, replyVersion, resultLineHtml,
-  takeAnswerHtml, takeKeys,
+  COLUMNS, boardColumns, cardHtml, caretAfter, draftAfterAnswer, dropConfirm, nextDraft, panelHtml, replyVersion,
+  resultLineHtml, takeAnswerHtml, takeKeys,
 } from './runs-board.js';
 
 const VIEW_HTML = `<div class="reviews-view runs-view">
@@ -51,13 +51,27 @@ function shownResult(id) {
   return results.get(id) || null;
 }
 
-// Replace `el`'s content, keeping its scroll and the keyboard focus on an element that is redrawn.
+// Replace `el`'s content, keeping its scroll and the keyboard focus on an element that is redrawn. A reply being typed
+// keeps its caret, its selection and its scroll (the text is the draft's): a refresh never moves where the operator
+// types.
 function redraw(el, html) {
-  const fk = el.contains(document.activeElement) ? document.activeElement.dataset.fk : null;
+  const active = el.contains(document.activeElement) ? document.activeElement : null;
+  const fk = active?.dataset.fk;
+  const caret = active?.tagName === 'TEXTAREA' ? {
+    start: active.selectionStart, end: active.selectionEnd, scrollTop: active.scrollTop,
+    direction: active.selectionDirection,
+  } : null;
   const top = el.scrollTop;
   el.innerHTML = html;
   el.scrollTop = top;
-  if (fk) el.querySelector(`[data-fk="${CSS.escape(fk)}"]`)?.focus({ preventScroll: true });
+  if (!fk) return;
+  const again = el.querySelector(`[data-fk="${CSS.escape(fk)}"]`);
+  again?.focus({ preventScroll: true });
+  if (caret && again?.tagName === 'TEXTAREA') {
+    const at = caretAfter({ ...caret, length: again.value.length });
+    again.setSelectionRange(at.start, at.end, caret.direction);
+    again.scrollTop = at.scrollTop;
+  }
 }
 
 // ── Board ──
@@ -163,10 +177,14 @@ function closePanel(view) {
 
 // ── Presses ──
 
-// Paint what changed on the card (and the open panel) without waiting for the board's reload.
+// Paint what changed on the card (and the open panel) without waiting for the board's reload. The open panel's
+// buttons and reply box are locked at once, before its detail loads: nothing typed while a Send waits can be lost.
 function paintNow(view, id) {
   paintList(view);
-  if (openId === id) paintPanel(view);
+  if (openId === id) {
+    paintPanel(view);
+    lockRunning(view.querySelector('.review-panel'));
+  }
 }
 
 // A press starts: false, said on the card, while another press on that card waits for its answer.
@@ -197,16 +215,17 @@ async function finish(id, shown) {
 // Approve, Drop, Close or a reply, with the version of the card that was pressed.
 async function press(view, id, what, version, text) {
   if (!start(view, id)) return;
-  let shown;
+  let shown, cardVersion;
   try {
     const answer = await runAct(text == null ? { id, what, version } : { id, what, version, text });
     shown = { state: answer.state, text: answer.text };
+    cardVersion = answer.card?.version;
     // The run as it is now: a refused press redraws its card at once (the reload follows).
     if (answer.card) cards = cards.map(c => (c.id === id ? answer.card : c));
   } catch (err) {
     shown = { state: 'failed', text: String(err.message || err) };
   }
-  if (what === 'reply' && openId === id) draft = draftAfterAnswer(draft, shown.state);
+  if (what === 'reply' && openId === id) draft = draftAfterAnswer(draft, shown.state, cardVersion);
   await finish(id, shown);
 }
 

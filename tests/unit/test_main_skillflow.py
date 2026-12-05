@@ -32,6 +32,7 @@ from integrations.telegram.telegram_adapter import TelegramAdapter
 from main import _build_vcs_adapter, _skill_repos, _start_skill, _stop_background
 from orchestrator.orchestrator import Orchestrator
 from orchestrator.reviewer.db import connect
+from orchestrator.skillflow.actions import SkillActions
 from orchestrator.skillflow.chat import SkillChat
 from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.intake import SkillIntake
@@ -471,6 +472,12 @@ def test_main_wires_the_skill_flow(tmp_path, monkeypatch, capsys):
     language_of = replies.kwargs["language_of"]
     assert language_of("acme/app", "42") == "uk"
     assert language_of("", "7") == "uk" and language_of("", "42") == "en"
+    # The replies act through the layer of a run's actions, on the same store, chat, runner and comparisons; what
+    # it does to a run's message is in the run's project's language.
+    actions = replies.kwargs["actions"]
+    assert isinstance(actions, SkillActions)
+    assert actions._store is store and actions._chat is chat and actions._wake == runner.wake
+    assert actions._comparisons is comparisons and actions._language_of("acme/app") == "uk"
     SkillReplies(*replies.args, **replies.kwargs)
     # The runner recovered at once, looped once the first credential round was done and stopped by its event; the
     # keeper, with nothing to recover, only looped.

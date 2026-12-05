@@ -117,6 +117,18 @@ TEXTS: dict[str, str] = {
     "Dropped. A push of {branch} was started and may have reached the forge; Cleave pushes nothing more.":
         "Скасовано. Пуш {branch} було розпочато, і він міг дійти до GitHub; Cleave більше нічого не пушить.",
     "Dropped. Nothing was pushed.": "Скасовано. Нічого не запушено.",
+    # The layer of a run's actions (orchestrator/skillflow/actions.py): a dashboard press and its line here
+    "Reply": "Відповісти",
+    "Close": "Закрити",
+    "The run has moved on since this card was drawn; nothing was done.":
+        "Запуск змінився відтоді, як цю картку було показано; нічого не зроблено.",
+    "This run is compared with the staged flow: its comparison's verdict ends it; nothing was done.":
+        "Цей запуск порівнюється зі staged flow: його завершить вердикт порівняння; нічого не зроблено.",
+    "Closed. The branch {branch} is on the forge; Cleave pushes nothing more.":
+        "Закрито. Гілка {branch} є на GitHub; Cleave більше нічого не пушить.",
+    "Closed. A push of {branch} was started and may have reached the forge; Cleave pushes nothing more.":
+        "Закрито. Пуш {branch} було розпочато, і він міг дійти до GitHub; Cleave більше нічого не пушить.",
+    "Closed. Nothing was pushed.": "Закрито. Нічого не запушено.",
     "Got it — the session continues with your reply.": "Прийнято — сесія продовжується з вашою відповіддю.",
     "The plan review continues; the stop before code comes next.":
         "Рев'ю плану триває; далі прийде повідомлення про зупинку перед кодом.",

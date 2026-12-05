@@ -1104,6 +1104,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if skill_repos:
         from integrations.llm.claude_code_adapter import ClaudeCodeAdapter
+        from orchestrator.skillflow.actions import SkillActions
         from orchestrator.skillflow.board import ComparisonBoard
         from orchestrator.skillflow.compare_store import ComparisonStore
         from orchestrator.skillflow.intake import SkillIntake
@@ -1148,9 +1149,13 @@ def main(argv: list[str] | None = None) -> int:
             project_repos=lambda project_id: projects[project_id].repos,
         )
         orchestrator.set_skill_intake(skill_intake)
+        # The rules of a run's actions, one for Telegram's replies and the dashboard's board.
+        skill_actions = SkillActions(
+            skill_store, skill_chat, skill_runner.wake, comparisons=comparisons, language_of=_scope_language,
+        )
         skill_replies = SkillReplies(
             skill_store, skill_chat, skill_runner.wake, comparisons=comparisons,
-            wake_keeper=comparison_keeper.wake,
+            wake_keeper=comparison_keeper.wake, actions=skill_actions,
             # An answer about no known run or comparison is in the chat's language.
             language_of=lambda scope, chat_id: (
                 _scope_language(scope) if scope else chat_language(global_config, projects, chat_id)

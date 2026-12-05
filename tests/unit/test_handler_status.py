@@ -266,6 +266,10 @@ class TestSkillRunsBlock:
             "Working (1): ACME-3"
         )
 
+    def test_a_no_change_without_an_outcome_has_no_trailing_colon(self):
+        block = StatusHandler().format_runs([_run("ACME-1", "no_change")])
+        assert block.splitlines()[-1] == "  ACME-1 — no change"
+
     def test_a_long_reason_is_cut_at_80_characters(self):
         block = StatusHandler().format_runs([_run("ACME-1", "stopped", reason="x" * 100)])
         assert block.splitlines()[-1] == "  ACME-1 — stopped: " + "x" * 80 + "…"

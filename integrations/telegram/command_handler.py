@@ -331,7 +331,7 @@ class CommandHandler:
     async def _handle_status(self, intent: ParsedIntent, chat_id: str, workspaces: list[Any], processing_msg_id: int | None = None) -> None:
         ticket_id = intent.params.get("ticket_id")
         if ticket_id:
-            runs = self._skill_runs() if self._skill_runs is not None else []
+            runs, unread = self._read_runs()
             ticket_id, ambiguous = self._resolve_key(ticket_id, workspaces, [run.ticket_id for run in runs])
             if ambiguous:
                 await self._reply(chat_id, ambiguous, processing_msg_id)
@@ -345,6 +345,8 @@ class CommandHandler:
                 msg = self._status_handler.format_run(run)
             else:
                 msg = tr("No active workspace found for {ticket_id}.", ticket_id=ticket_id)
+                if unread:
+                    msg += "\n\n" + unread
             buttons = status_buttons(matches[:1])
         else:
             msg = self._summary_text(workspaces)
@@ -391,8 +393,20 @@ class CommandHandler:
             active_workspaces=active,
             recent_completions=recent,
         )
-        runs = self._status_handler.format_runs(self._skill_runs()) if self._skill_runs is not None else ""
-        return text + "\n\n" + runs if runs else text
+        runs, unread = self._read_runs()
+        block = unread or self._status_handler.format_runs(runs)
+        return text + "\n\n" + block if block else text
+
+    def _read_runs(self) -> tuple[list[SkillRun], str]:
+        """The skill runs for /status, and "" — or none and the line that says they could not be read: a store
+        that cannot be read (locked, disk I/O) leaves the rest of the answer as it was."""
+        if self._skill_runs is None:
+            return [], ""
+        try:
+            return self._skill_runs(), ""
+        except Exception as e:
+            logger.warning("/status: the skill runs could not be read (%s)", type(e).__name__)
+            return [], tr("Skill runs: not read ({error})", error=type(e).__name__)
 
     async def _handle_switch_command(self, command: Any, chat_id: str) -> None:
         projects = self._get_projects()

@@ -26,7 +26,7 @@ If `projects` is empty when the daemon starts, the dashboard still comes up so y
 
 ## Sidebar
 
-- **Tickets** / **Board** / **Reviews** / **Event Log** / **Settings** — top-level navigation
+- **Tickets** / **Board** / **Reviews** / **Comparison** / **Event Log** / **Settings** — top-level navigation
 - **Projects** — auto-derived from workspaces and configured projects; click one to filter the Board to that project
 - **Daemon** — live status block: mode (auto/manual), uptime, current global model
 
@@ -34,7 +34,7 @@ If `projects` is empty when the daemon starts, the dashboard still comes up so y
 
 ## Toolbar
 
-- **View title** — Board / Reviews / Ticket detail / Event Log / Settings
+- **View title** — Tickets / Board / Reviews / Comparison / Ticket detail / Event Log / Settings
 - **Stats** — count of active vs done workspaces (Board view)
 - **Mode indicator** — `AUTO` / `MANUAL`, click-through to toggle
 - **Hide done** — checkbox to remove DONE/ARCHIVED workspaces from the Board
@@ -114,6 +114,8 @@ The [Board view](#board-view) is unchanged: it shows the staged flow's workspace
 
 The times are when the run entered its state, not its last save. A run stored before this version of Cleave has no such time and goes by its last save, which the worktree sweep can move: such an old Done run can come back into the window once.
 
+A run whose stored row cannot be read (a time that cannot be parsed, a field stored in another shape) is left off the board, the other runs are shown, and the daemon log says `Skill run <id> not read: <error>` (the error's class, `ValueError` say). A press on such a run is still answered and its Telegram line still sent; only its card is not redrawn.
+
 In progress has no time limit: every run there waits for someone. Done shows the runs that got there in the last seven days, at most 50; **show older**, above the board, shows the newest 200 Done runs whatever their age. An empty column says `Nothing in progress`, `Nothing done in the last seven days`, or, with show older, `Nothing done`.
 
 A run that ended without a change (`no_change`) stays In progress until you reply to it or close it (**Close**, below). A run with a PR goes to Done and stays there: Cleave does not follow the PR to its merge. From there the PR is run from the [Reviews view](#reviews-view).
@@ -126,7 +128,7 @@ A card shows, top to bottom:
 - the ticket's title
 - one line of state (below)
 - for a run of a repo on `both` whose comparison has not closed: `compared — the verdict is a Telegram tap`
-- for a run with a PR: `PR #214 → Reviews`, which opens the Reviews view at the run's repo (`#/reviews/<project>/<repo>`) when reviewer mode serves it; else `PR #214`, the PR on the forge
+- for a run with a PR: `PR #214 → Reviews`, which opens the Reviews view at the run's repo (`#/reviews/<project>/<repo>`) when reviewer mode serves it; else `PR #214`, the PR on the forge (no link when its address is no web address). The PR's number is on this line only
 - whose move it is and for how long, `waiting for you · 14 min` or `working · 12 min` (in minutes, from an hour in hours, from 48 hours in days); on a Done card, how long ago it got there (`2 h ago`)
 - the answer to the last press on it, its first line (with ` …` when it has more)
 - its buttons; the open card has none, its panel has them
@@ -141,8 +143,8 @@ A card shows, top to bottom:
 | `stopped` | `stopped: <reason>` when Cleave stopped it, `stopped by the skill` when the skill did |
 | `interrupted` | `interrupted by a restart` |
 | `no_change` | `no change: <outcome>` |
-| `pr_open` | `PR #214`, or `draft PR #214` for a compared run |
-| `dropped`, `failed` | `dropped: <reason>` (`dropped: closed by the operator` after Close), `failed: <reason>` |
+| `pr_open` | `PR open`, or `draft PR open` for a compared run whose comparison has not closed (once it has, the PR is an ordinary one) |
+| `dropped`, `failed` | `dropped: <reason>`, `failed: <reason>`; a reason that begins with the word `dropped` or `closed` alone: `dropped by the operator`, `closed by the operator` (after Close) |
 
 A card shows what Telegram got. While a message of the run is still going out to Telegram, the line reads `its message is going out to Telegram` and the panel shows the message before it. Approve and Drop are not offered while the message going out is one that asks (with Telegram's Approve and Drop), and Close is not offered while any is going out; they come with the send.
 
@@ -156,17 +158,18 @@ Which buttons a card has is decided on the server, by the rules Telegram's repli
 | **Drop** | `queued`, `deferred`, `waiting`, `stopped`, `interrupted`; not while a message that asks is going out | Asks `Drop ACME-12? Nothing more is pushed.` first, every time; then what Telegram's Drop does: the run ends as `dropped`, answered `Dropped. Nothing was pushed.` or with the branch that was pushed |
 | **Send** (the panel's reply box) | `waiting`, `stopped`, `interrupted`, `no_change`, also while a message is going out | What a typed reply in Telegram does. `ok` typed in the box is a reply, not an approval: Approve is the button |
 | **Close** | `no_change`, of a run that is not compared, once its message is out | Ends the run (below) |
-| **Take again** | A Done card in `dropped` or `failed`, when the [take field](#taking-a-ticket) is there, the run's repo is on `skill`, and no other run of the ticket has not ended | Takes the card's ticket as the take field does: `Taken: ACME-3`, or the refusal |
+| **Take again** | A Done card in `dropped` or `failed`, when the [take field](#taking-a-ticket) is there, the run's repo is on `skill`, its ticket key has the shape the field takes (`ACME-1`), and no other run of the ticket has not ended | Takes the card's ticket as the take field does: `Taken: ACME-3`, or the refusal |
 
 **Close** is the dashboard's: Telegram's message of a `no_change` run has no such button. It makes the run `dropped`, with the reason `closed by the operator`, and its card goes to Done. The answer is `Closed. Nothing was pushed.`, or, for a branch that was pushed, Drop's wording with `Closed.` in front (`Closed. The branch <branch> is on the forge; Cleave pushes nothing more.`, `Closed. A push of <branch> was started and may have reached the forge; Cleave pushes nothing more.`). The run's worktree is then removed as any dropped run's ([Known limits](skill-flow.md#known-limits), Worktrees); nothing is written to the tracker; the ticket can be taken again. A compared run (a repo on `both`) has no Close: its comparison's verdict ends it, and the verdict stays a tap in Telegram.
 
 ### A press
 
-A press is held by the card it was made on: the card carries the time the run entered its state, and a run that has changed state since is refused with `The run has moved on since this card was drawn; nothing was done.`, and its card is redrawn. That stands where Telegram's rule of the run's newest message stands, so a reply sent from the dashboard has no age limit (Telegram's is 15 minutes). A reply goes with the card as it was when its first character was typed: when a newer message of the run came meanwhile, it is refused so, the text stays in the box, and the next **Send** goes with the card as shown then. An empty reply is not sent (`A reply needs a text: nothing was sent.`); one of more than 4000 characters is refused.
+A press is held by the card it was made on: the card carries the time the run entered its state, and a run that has changed state since is refused with `The run has moved on since this card was drawn; nothing was done.`, and its card is redrawn. That stands where Telegram's rule of the run's newest message stands, so a reply sent from the dashboard has no age limit (Telegram's is 15 minutes). After that refusal on a button, read the redrawn card and press again if the press still applies. A reply goes with the card as it was when its first character was typed: when a newer message of the run came meanwhile, it is refused so, the text stays in the box, and the next **Send** goes with the card the refusal redrew. Any other refusal of a reply keeps the text too, held to the card that refusal redrew: when a newer message comes after it, the next **Send** is refused as above. While a **Send** waits for its answer, the box and **Send** are locked, so nothing typed then can be lost. An empty reply is not sent (`A reply needs a text: nothing was sent.`); one of more than 4000 characters is refused.
 
 While a press waits for its answer its card says `Working…` and its buttons wait; a second press on that card is not sent (`Working… A press on this card still waits for its answer: this one was not sent.`). Presses on different cards run at once. The answer shows on the card (its first line) and in full in the panel, in English, in the words Telegram answers with (`Approved — the session goes on.`, `Got it — the session continues with your reply.`, `Dropped. Nothing was pushed.`), or why nothing was done:
 
 - `The run has moved on since this card was drawn; nothing was done.`
+- `This skill run is not known; nothing was done.`
 - `This run's comparison has its verdict; nothing was done.`
 - `The run is working (running); nothing was done. Reply again when it stops.` or `The run is finished (pr_open); nothing was done.`: the run moved meanwhile, through Telegram or the runner
 - `This run's newest message has not gone out yet; nothing was done. Wait for it.`, also for an Approve of a run with no message that asks in Telegram (one stored before live messages, say)
@@ -182,12 +185,12 @@ Click a card (outside its links and buttons), or press `Enter` on it, to open it
 
 - the card's lines and buttons, and the whole answer to the last press
 - **The newest message**: the run's newest message as Telegram got it (in the project's Telegram language), the session's question or plan with its plan review block, a stop's reason, the gates' output, and when it was sent. The result note, the `worktree left at` line and the `deferred until` line do not replace it. A run stored before this version of Cleave has no copy: `No copy is kept here: the message is in Telegram.`
-- **Reply**: a text box and **Send**, when the run takes a reply. The draft stays across refreshes
+- **Reply**: a text box and **Send**, when the run takes a reply. The draft stays across refreshes, and so does where you type: a refresh keeps the box's caret, selection and scroll. While a message of the run is still going out to Telegram, **The newest message** starts with `A newer message is going out to Telegram and is not shown here yet.`: a reply sent then answers that newer message, as one typed in Telegram would
 - **Facts**: the skill, model, phase, turns, tokens (`<in> in · <out> out`), when it started, the repo, and the run's notes directory on the host
 
 ### Taking a ticket
 
-Under the board, **Take a ticket:** takes tickets by their keys (`ACME-1, ACME-2`: commas, spaces or new lines between them, any case, at most 20), as `analyze ACME-1` takes a ticket of a repo on `skill` ([Taking a ticket by hand](skill-flow.md#taking-a-ticket-by-hand)): under the same pauses, with no trigger label needed. The answer under the field gives the keys taken, then each refusal in the words Telegram gives (`ACME-1: already has a run (waiting)`). A key no tracker knows, or one routed to a repo not on `skill`, is refused with `ACME-1: not found, or its repo is not on the skill flow`: the board never starts the staged flow. A word that is not a key of the shape `ACME-1` is left out (`No ticket key in the field (as ACME-1): nothing was sent.` when none is left), so a tracker whose keys have another shape (Trello's) is taken from in Telegram only.
+Under the board, **Take a ticket:** takes tickets by their keys (`ACME-1, ACME-2`: commas or spaces between them, any case, at most 20; the field is one line, so keys pasted on several lines run together), as `analyze ACME-1` takes a ticket of a repo on `skill` ([Taking a ticket by hand](skill-flow.md#taking-a-ticket-by-hand)): under the same pauses, with no trigger label needed. The answer under the field gives the keys taken, then each refusal in the words Telegram gives (`ACME-1: already has a run (waiting)`). A key no tracker knows, or one routed to a repo not on `skill`, is refused with `ACME-1: not found, or its repo is not on the skill flow`: the board never starts the staged flow. A word that is not a key of the shape `ACME-1` is left out (`No ticket key in the field (as ACME-1): nothing was sent.` when none is left), so a tracker whose keys have another shape (Trello's) is taken from in Telegram only.
 
 The field, and **Take again**, are there only when the daemon serves a repo on `skill`. On a daemon whose repos are on `both`, tickets are taken as before: by the staged poll, and by `analyze` in Telegram.
 

@@ -254,7 +254,7 @@ A good result: a line that holds `No conversation found`. Cleave starts a fresh 
 ```bash
 cd ~/Cleave
 S="$(mktemp -d)/settings.json"
-.venv/bin/python -c 'import json; from pathlib import Path; from orchestrator.skillflow.session import skill_settings_json; print(json.dumps(skill_settings_json([Path(".env").absolute(), Path("config-live").absolute()]), indent=2))' > "$S"
+.venv/bin/python -c 'import json; from pathlib import Path; from orchestrator.skillflow.session import skill_settings_json; print(json.dumps(skill_settings_json([Path(".env").absolute(), Path("config-live").absolute()], interactive=False), indent=2))' > "$S"
 cd "$C"
 SCRUBBED=(env -i HOME="$HOME" PATH="$PATH" USER="$USER" LANG="$LANG" TMPDIR="$TMPDIR"
           GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null)

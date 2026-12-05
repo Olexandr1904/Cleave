@@ -1553,6 +1553,18 @@ class TestStatusOfSkillRuns:
         sent = await self._status(handler, mock_notifier, "status 7")
         assert sent.args[1] == "Several tickets end in 7: ACME-7, WEB-7. Send the full key."
 
+    async def test_a_number_looks_past_the_runs_with_a_pr(self, mock_notifier, mock_mode_handler):
+        # A run with a PR never ends: its key must not make a number that names one workspace ambiguous.
+        workspaces = [_make_workspace("ACME-12", "DEV")]
+        today = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces), mock_notifier,
+                                   "status 12")
+        old = _skill_run("OTHER-12", "pr_open", summary="Fix the export", state_at="2026-12-01T10:00:00+00:00")
+        handler = self._handler(mock_notifier, mock_mode_handler, workspaces, runs=[old])
+        sent = await self._status(handler, mock_notifier, "status 12")
+        assert sent.args[1] == today.args[1] and sent.args[1].startswith("ACME-12\n")
+        sent = await self._status(handler, mock_notifier, "status OTHER-12")
+        assert sent.args[1] == ("OTHER-12 — Fix the export\n\nSkill run: pr_open\nSince: 2026-12-01 10:00 UTC")
+
     async def test_a_key_no_workspace_and_no_run_has(self, mock_notifier, mock_mode_handler):
         handler = self._handler(mock_notifier, mock_mode_handler, runs=[_skill_run("ACME-5", "waiting")])
         sent = await self._status(handler, mock_notifier, "status ACME-8")

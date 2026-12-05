@@ -53,8 +53,12 @@ export function stateLine(card, now) {
     case 'stopped': return card.reason ? `stopped: ${card.reason}` : 'stopped by the skill';
     case 'interrupted': return 'interrupted by a restart';
     case 'no_change': return card.outcome ? `no change: ${card.outcome}` : 'no change';
-    case 'pr_open': return `${card.compared ? 'draft PR' : 'PR'}${card.pr_number ? ` #${card.pr_number}` : ''}`;
-    case 'dropped': case 'failed': return card.reason ? `${card.state}: ${card.reason}` : card.state;
+    // The PR's number is on the link line. A compared run's PR is a draft until its comparison closes.
+    case 'pr_open': return card.compared && card.comparison !== 'closed' ? 'draft PR open' : 'PR open';
+    case 'dropped': case 'failed':
+      // A reason that says how the run ended (`dropped by the operator`, `closed by the operator`) is said alone.
+      if (/^(dropped|closed)\b/.test(card.reason)) return card.reason;
+      return card.reason ? `${card.state}: ${card.reason}` : card.state;
     default: return String(card.state ?? '');
   }
 }
@@ -90,13 +94,12 @@ export function buttonsOf(card) {
     ? { action, label, confirm: dropConfirm(card.ticket_id) } : { action, label }));
 }
 
-// The run's PR: the Reviews view at its repo when reviewer mode serves it, else the PR on the forge; null without a
-// PR or a web address.
+// The run's PR: the Reviews view at its repo when reviewer mode serves it, else the PR on the forge, else its number
+// with no link (no web address); null without a PR.
 export function prLink(card) {
   if (!card.pr_number) return null;
   if (card.pr_in_reviews) return { href: `#/reviews/${card.scope}`, text: `PR #${card.pr_number} → Reviews` };
-  const url = webUrl(card.pr_url);
-  return url ? { href: url, text: `PR #${card.pr_number}` } : null;
+  return { href: webUrl(card.pr_url), text: `PR #${card.pr_number}` };
 }
 
 function linkHtml(cls, href, text, fk) {

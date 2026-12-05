@@ -137,12 +137,12 @@ when it started, the notes directory's path on the host).
 
 | On the card | Shown when | Does |
 |---|---|---|
-| **Approve** | the run takes an approval: `waiting`, `stopped`, `interrupted` | what Telegram's Approve does: the session goes on, or the run continues from its step |
+| **Approve** | the run takes an approval (`waiting`, `stopped`, `interrupted`) and its asking message is out in Telegram | what Telegram's Approve does: the session goes on, or the run continues from its step |
 | **Drop** | the run can be dropped: `queued`, `deferred`, `waiting`, `stopped`, `interrupted` | what Telegram's Drop does. Asked once more before it is sent ("Drop ACME-12? Nothing more is pushed.") |
 | **Reply** (the panel's box) | the run takes a reply: the three above and `no_change` | what a typed reply in Telegram does |
-| **Close** | `no_change`, a run of a repo on `skill` only | new: the run becomes `dropped` with the reason `closed by the operator`, and its card goes to Done. Its worktree is then swept as any dropped run's; the tracker is not written to; the ticket can be taken again. The answer: `Closed. Nothing was pushed.` A compared run has no Close: its comparison's verdict ends it |
+| **Close** | `no_change`, a run of a repo on `skill` only | new: the run becomes `dropped` with the reason `closed by the operator`, and its card goes to Done. Its worktree is then swept as any dropped run's; the tracker is not written to; the ticket can be taken again. The answer: `Closed. Nothing was pushed.`, or Drop's wording for a branch that was pushed. Not while the run's message is still going out. A compared run has no Close: its comparison's verdict ends it |
 | **Take again** | Done cards in `dropped` or `failed` of a repo on `skill`, when the ticket has no other run that has not ended | takes the ticket by its key, as below |
-| **Take a ticket** (the field under the board) | when the daemon serves a repo on `skill` | takes each key that is routed to a served repo on `skill`, as `analyze KEY` does there, and answers with the keys taken and, for each refused, the reason, in the lines Telegram gives. A key routed to another repo is refused (`ACME-1: its repo is not on the skill flow`): the board never starts the staged flow |
+| **Take a ticket** (the field under the board) | when the daemon serves a repo on `skill` | takes each key that is routed to a served repo on `skill`, as `analyze KEY` does there, and answers with the keys taken and, for each refused, the reason, in the lines Telegram gives. A key no tracker knows, or one routed to another repo, is refused (`ACME-1: not found, or its repo is not on the skill flow`): the board never starts the staged flow |
 
 Which buttons a card has is decided on the server, from the same tables the action layer checks, and sent with
 the card; the page draws what it is given.
@@ -172,7 +172,8 @@ board's own words are English, as the rest of the dashboard.
 
 **In Telegram.** After a press that did something, the run's live message gets one log line through
 `SkillChat.note`, in the run's language: `🖥 Dashboard: Approve — Approved — the session goes on.` A refusal is
-not announced. `settle` already leaves the Telegram message with Drop alone, as after a Telegram press.
+not announced. The line goes out after the card got its answer. Whatever the press changes on the Telegram
+message (the Drop button `settle` leaves) is in the run's language too, not the dashboard's. `settle` already leaves the Telegram message with Drop alone, as after a Telegram press.
 
 **In the log.** One line per press in the daemon log, as the Reviews view writes: what, the run, the scope and
 ticket, the outcome, and for a refusal its reason. A reply's text is never in it.

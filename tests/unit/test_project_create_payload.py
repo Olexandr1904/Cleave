@@ -77,6 +77,14 @@ def test_validate_payload_rejects_bad_slug():
     assert "identity.project_id" in exc.value.field_errors
 
 
+@pytest.mark.parametrize("key", ["project_id", "repo_id"])
+def test_validate_payload_rejects_slug_ending_with_a_line_break(key):
+    p = {**VALID_PAYLOAD, "identity": {**VALID_PAYLOAD["identity"], key: "acme\n"}}
+    with pytest.raises(PayloadValidationError) as exc:
+        validate_payload(p)
+    assert f"identity.{key}" in exc.value.field_errors
+
+
 def test_validate_payload_rejects_empty_trigger_labels():
     p = {**VALID_PAYLOAD, "tracker": {
         "provider": "jira",

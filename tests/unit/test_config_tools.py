@@ -140,6 +140,13 @@ class TestReadProjectConfig:
         with pytest.raises(ValueError, match="Invalid project_id"):
             read_project_config(str(tmp_path), bad_id)
 
+    def test_project_id_ending_with_a_line_break_rejected(self, tmp_path):
+        proj_dir = tmp_path / "projects" / "beta\n"
+        proj_dir.mkdir(parents=True)
+        (proj_dir / "project.yaml").write_text("project:\n  id: beta\n")
+        with pytest.raises(ValueError, match="Invalid project_id"):
+            read_project_config(str(tmp_path), "beta\n")
+
 
 class TestWriteProjectConfig:
     def test_writes_project_yaml(self, tmp_path):
@@ -172,6 +179,11 @@ class TestWriteProjectConfig:
         with pytest.raises(ValueError, match="Invalid project_id"):
             write_project_config(str(tmp_path), bad_id, "project: {}\n")
 
+    def test_project_id_ending_with_a_line_break_rejected(self, tmp_path):
+        with pytest.raises(ValueError, match="Invalid project_id"):
+            write_project_config(str(tmp_path), "beta\n", "project: {}\n")
+        assert list(tmp_path.iterdir()) == []
+
 
 class TestWriteRepoConfig:
     def test_writes_repo_yaml(self, tmp_path):
@@ -203,10 +215,20 @@ class TestWriteRepoConfig:
         with pytest.raises(ValueError, match="Invalid project_id"):
             write_repo_config(str(tmp_path), bad_id, "api", "repo: {}\n")
 
+    def test_project_id_ending_with_a_line_break_rejected(self, tmp_path):
+        with pytest.raises(ValueError, match="Invalid project_id"):
+            write_repo_config(str(tmp_path), "acme\n", "api", "repo: {}\n")
+        assert list(tmp_path.iterdir()) == []
+
     @pytest.mark.parametrize("bad_id", ["../etc", "foo/bar", "with space", "", ".."])
     def test_invalid_repo_id_rejected(self, tmp_path, bad_id):
         with pytest.raises(ValueError, match="Invalid repo_id"):
             write_repo_config(str(tmp_path), "acme", bad_id, "repo: {}\n")
+
+    def test_repo_id_ending_with_a_line_break_rejected(self, tmp_path):
+        with pytest.raises(ValueError, match="Invalid repo_id"):
+            write_repo_config(str(tmp_path), "acme", "app\n", "repo: {}\n")
+        assert list(tmp_path.iterdir()) == []
 
 
 class TestRemoveProject:
@@ -250,6 +272,15 @@ class TestRemoveProject:
     def test_invalid_project_id_rejected(self, tmp_path, bad_id):
         with pytest.raises(ValueError, match="Invalid project_id"):
             remove_project(str(tmp_path), bad_id)
+
+    def test_project_id_ending_with_a_line_break_rejected(self, tmp_path):
+        proj_dir = tmp_path / "projects" / "beta\n"
+        proj_dir.mkdir(parents=True)
+        (proj_dir / "project.yaml").write_text("project:\n  id: beta\n")
+        with pytest.raises(ValueError, match="Invalid project_id"):
+            remove_project(str(tmp_path), "beta\n")
+        assert (proj_dir / "project.yaml").exists()
+        assert not (tmp_path / ".backups").exists()
 
     def test_backup_failure_leaves_project_intact(self, tmp_path, monkeypatch):
         import shutil as _shutil

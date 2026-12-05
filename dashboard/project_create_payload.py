@@ -30,7 +30,7 @@ def _require(errors: dict[str, str], obj: dict, key: str, path: str) -> Any:
 def _require_slug(errors: dict[str, str], value: Any, path: str) -> None:
     if value is None:
         return
-    if not isinstance(value, str) or not SLUG_RE.match(value):
+    if not isinstance(value, str) or not SLUG_RE.fullmatch(value):
         errors[path] = "must be lowercase alnum/hyphen slug starting with a letter"
 
 

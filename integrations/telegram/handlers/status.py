@@ -216,14 +216,17 @@ class StatusHandler:
         return "\n".join(lines)
 
     def format_run(self, run: SkillRun) -> str:
-        """One skill run: its key and title, its state, what it waits on or that it works, its PR, and since when it
-        is in its state (left out when its time cannot be read)."""
+        """One skill run: its key and title, its state, what it waits on (and, stopped or interrupted, the step
+        Approve continues from) or the phase it works in, its PR, and since when it is in its state (left out when
+        its time cannot be read)."""
         lines = [f"{run.ticket_id} — {run.summary}" if run.summary else run.ticket_id, "",
                  tr("Skill run: {state}", state=run.state)]
         if run.state in _RUN_WAITS:
             lines.append(_run_wait_line(run))
+            if run.state in ("stopped", "interrupted"):
+                lines.append(tr("Step: {phase}", phase=run.phase))
         elif run.state in _RUN_WORKS:
-            lines.append(tr("Working"))
+            lines.append(tr("Working: {phase}", phase=run.phase))
         if run.pr_url:
             lines.append(f"PR: {run.pr_url}")
         if since := _since(run):

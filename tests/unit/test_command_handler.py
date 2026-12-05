@@ -1507,10 +1507,11 @@ class TestStatusOfSkillRuns:
         assert not sent.kwargs.get("buttons")
 
     async def test_status_of_a_working_run(self, mock_notifier, mock_mode_handler):
-        run = _skill_run("ACME-5", "gates", summary="Add the login page", state_at="2026-12-05T10:00:00+00:00")
+        run = _skill_run("ACME-5", "gates", summary="Add the login page", state_at="2026-12-05T10:00:00+00:00",
+                         phase="review")
         sent = await self._status(self._handler(mock_notifier, mock_mode_handler, runs=[run]), mock_notifier,
                                   "status ACME-5")
-        assert sent.args[1] == ("ACME-5 — Add the login page\n\nSkill run: gates\nWorking\n"
+        assert sent.args[1] == ("ACME-5 — Add the login page\n\nSkill run: gates\nWorking: review\n"
                                 "Since: 2026-12-05 10:00 UTC")
 
     async def test_status_of_a_run_with_a_pr_open(self, mock_notifier, mock_mode_handler):
@@ -1529,14 +1530,14 @@ class TestStatusOfSkillRuns:
         handler = self._handler(mock_notifier, mock_mode_handler, [_make_workspace("ACME-153", "DEV")], runs=[run])
         sent = await self._status(handler, mock_notifier, "status 15")
         assert sent.args[1] == ("ACME-15 — Add the login page\n\nSkill run: interrupted\n"
-                                "Waiting for you: interrupted by a restart\nSince: 2026-12-05 10:00 UTC")
+                                "Waiting for you: interrupted by a restart\nStep: work\nSince: 2026-12-05 10:00 UTC")
 
     async def test_the_newest_run_of_the_ticket_answers(self, mock_notifier, mock_mode_handler):
         runs = [_skill_run("ACME-5", "no_change", outcome="already done", state_at="2026-12-05T10:00:00+00:00"),
                 _skill_run("ACME-5", "queued", state_at="2026-12-05T11:00:00+00:00")]
         sent = await self._status(self._handler(mock_notifier, mock_mode_handler, runs=runs), mock_notifier,
                                   "status ACME-5")
-        assert sent.args[1] == "ACME-5\n\nSkill run: queued\nWorking\nSince: 2026-12-05 11:00 UTC"
+        assert sent.args[1] == "ACME-5\n\nSkill run: queued\nWorking: work\nSince: 2026-12-05 11:00 UTC"
 
     async def test_a_workspace_with_the_key_answers_before_a_run(self, mock_notifier, mock_mode_handler):
         workspaces = [_make_workspace("ACME-5", "BLOCKED", "DEV")]
@@ -1576,7 +1577,12 @@ class TestStatusOfSkillRuns:
         handler = self._handler(mock_notifier, mock_mode_handler, runs=[run], chat_language=lambda chat_id: "uk")
         sent = await self._status(handler, mock_notifier, "status ACME-5")
         assert sent.args[1] == ("ACME-5 — Add the login page\n\nЗапуск skill: stopped\n"
-                                "Чекає на вас: gates still failing\nЗ 2026-12-05 10:00 UTC")
+                                "Чекає на вас: gates still failing\nКрок: work\nВідтоді: 2026-12-05 10:00 UTC")
+        mock_notifier.send_message.reset_mock()
+        run = _skill_run("ACME-5", "running", phase="review", state_at="2026-12-05T10:00:00+00:00")
+        handler = self._handler(mock_notifier, mock_mode_handler, runs=[run], chat_language=lambda chat_id: "uk")
+        sent = await self._status(handler, mock_notifier, "status ACME-5")
+        assert sent.args[1] == "ACME-5\n\nЗапуск skill: running\nПрацює: review\nВідтоді: 2026-12-05 10:00 UTC"
 
 
 class TestStatusOfSkillRunsWords:
@@ -1588,11 +1594,15 @@ class TestStatusOfSkillRunsWords:
         return notifier.send_message.await_args.args[1]
 
     @pytest.mark.parametrize("fields, line", [
-        ({"state": "stopped", "reason": "gates still failing after 2 rounds: test"},
-         "Waiting for you: gates still failing after 2 rounds: test"),
-        ({"state": "stopped"}, "Waiting for you: the skill stopped"),
+        ({"state": "stopped", "reason": "gates still failing after 2 rounds: test", "phase": "gates"},
+         "Waiting for you: gates still failing after 2 rounds: test\nStep: gates"),
+        ({"state": "stopped"}, "Waiting for you: the skill stopped\nStep: work"),
+        ({"state": "interrupted", "phase": "review"}, "Waiting for you: interrupted by a restart\nStep: review"),
+        ({"state": "waiting", "phase": "review"}, "Waiting for you: a question"),     # no step: the question is it
         ({"state": "no_change", "outcome": "already done"}, "Waiting for you: no change — already done"),
         ({"state": "no_change"}, "Waiting for you: no change"),
+        ({"state": "running", "phase": "review"}, "Working: review"),
+        ({"state": "deferred"}, "Working: work"),
     ])
     async def test_the_wait_is_said_once(self, mock_notifier, mock_mode_handler, fields, line):
         run = _skill_run("ACME-5", state_at="2026-12-05T10:00:00+00:00", **fields)
@@ -1603,16 +1613,17 @@ class TestStatusOfSkillRunsWords:
         run = _skill_run("ACME-5", "no_change", outcome="already done", state_at="2026-12-05T10:00:00+00:00")
         text = await self._answer(mock_notifier, mock_mode_handler, run, chat_language=lambda chat_id: "uk")
         assert text == ("ACME-5\n\nЗапуск skill: no_change\nЧекає на вас: без змін — already done\n"
-                        "З 2026-12-05 10:00 UTC")
+                        "Відтоді: 2026-12-05 10:00 UTC")
         mock_notifier.send_message.reset_mock()
         text = await self._answer(mock_notifier, mock_mode_handler, _skill_run("ACME-6", "stopped", state_at="x"),
                                   chat_language=lambda chat_id: "uk")
-        assert text == "ACME-6\n\nЗапуск skill: stopped\nЧекає на вас: skill зупинився"
+        assert text == "ACME-6\n\nЗапуск skill: stopped\nЧекає на вас: skill зупинився\nКрок: work"
 
     async def test_a_time_that_cannot_be_read_is_left_out(self, mock_notifier, mock_mode_handler):
         run = _skill_run("ACME-5", "running", state_at="garbage")
         run.updated_at = ""
-        assert await self._answer(mock_notifier, mock_mode_handler, run) == "ACME-5\n\nSkill run: running\nWorking"
+        assert await self._answer(mock_notifier, mock_mode_handler, run) == ("ACME-5\n\nSkill run: running\n"
+                                                                             "Working: work")
 
 
 class TestStatusWhenTheRunsCannotBeRead:

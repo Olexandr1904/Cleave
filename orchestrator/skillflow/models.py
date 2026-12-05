@@ -12,6 +12,8 @@ FINAL_STATES = ("pr_open", "no_change", "failed", "dropped")
 # A run of the ticket in any other state may still work in the ticket's worktree, and keeps the ticket from
 # getting another run.
 ENDED_STATES = ("dropped", "failed")
+# The board's Done column: a run in these is shown only for a while after it entered its state.
+DONE_STATES = ("pr_open", "dropped", "failed")
 # A run in these still needs the runner and holds a place in the queue; one parked for the operator does not.
 QUEUE_STATES = ("queued", "running", "gates", "deferred")
 # review: a stop before code held for its plan review, until the save that queues its message for the operator.
@@ -86,3 +88,7 @@ class SkillRun:
     # The plan review of the stop before code (planreview.py, the runner): held, hash, step, attempts, readers,
     # titles, text, answer, reviewed, stop_sent; every key optional, a run stored before has none.
     review: dict = field(default_factory=dict)
+    # {"text": str, "at": str}: the newest card message sent about the run, as it went out (translated), and when.
+    # A line sent while the run goes on (an outbox entry with "card": False) is none.
+    shown: dict = field(default_factory=dict)
+    state_at: str = ""    # when the run entered its state; "" for a run stored before

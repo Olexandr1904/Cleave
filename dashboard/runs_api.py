@@ -15,6 +15,7 @@ from starlette.routing import Route
 
 from dashboard.reviews_api import _body
 from orchestrator.skillflow.actions import outcome_text
+from orchestrator.skillflow.runs_board import TAKE_KEY
 from orchestrator.tg_i18n import ENGLISH, telegram_language
 
 logger = logging.getLogger(__name__)
@@ -22,7 +23,6 @@ logger = logging.getLogger(__name__)
 # A card's button names, and the layer's name of each: the reply box is the layer's typed text.
 _PRESSES = {"approve": "approve", "drop": "drop", "reply": "text", "close": "close"}
 _REPLY_LIMIT = 4000   # Telegram's message limit: a reply typed there is never longer
-_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]*-[0-9]+")   # a Jira key; Trello's cards are not taken from the board
 _MAX_KEYS = 20
 # A run's id (SkillStore.add_run: 12 lowercase hex characters); anything else is no run's, and never reaches a log.
 _RUN_ID = re.compile(r"[0-9a-f]{1,32}")
@@ -81,7 +81,7 @@ def build_run_routes(board: Any, actions: Any,
         keys = body.get("keys")
         # The count on the list as sent, before duplicates are dropped.
         if not (isinstance(keys, list) and 1 <= len(keys) <= _MAX_KEYS
-                and all(isinstance(key, str) and _KEY.fullmatch(key.strip()) for key in keys)):
+                and all(isinstance(key, str) and TAKE_KEY.fullmatch(key.strip()) for key in keys)):
             return JSONResponse({"error": f"keys: 1 to {_MAX_KEYS} ticket keys, as ACME-1"}, status_code=400)
         keys = list(dict.fromkeys(key.strip().upper() for key in keys))
         answer = await take(keys)

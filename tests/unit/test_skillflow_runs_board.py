@@ -199,3 +199,10 @@ def test_a_run_whose_card_cannot_be_built_is_skipped_with_a_warning(board, store
         assert board.card(good.id)["id"] == good.id
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert warnings == [f"Skill run {damaged.id} not read: AttributeError"] * 2
+
+
+def test_take_again_only_for_a_key_the_take_accepts(board, store):
+    jira = run_in(store, "dropped", ticket="ACME-1")
+    assert board.card(jira.id)["offers"] == ["take"]
+    for key in ("a1b2c3", "ACME-1x", "#12"):     # a card of another tracker: the take route would refuse it
+        assert board.card(run_in(store, "dropped", ticket=key).id)["offers"] == []

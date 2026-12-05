@@ -1,0 +1,90 @@
+"""Dashboard routes for the Tickets view: the skill runs' cards, a press on one (Approve, Drop, a reply, Close) and the
+take of tickets by key. A press goes through SkillActions, the layer Telegram's replies call; after one that did
+something, the run's live message in Telegram gets one line, sent after the answer."""
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from starlette.background import BackgroundTask
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from dashboard.reviews_api import _body
+from orchestrator.skillflow.actions import outcome_text
+from orchestrator.tg_i18n import ENGLISH, telegram_language
+
+logger = logging.getLogger(__name__)
+
+# A card's button names, and the layer's name of each: the reply box is the layer's typed text.
+_PRESSES = {"approve": "approve", "drop": "drop", "reply": "text", "close": "close"}
+_REPLY_LIMIT = 4000   # Telegram's message limit: a reply typed there is never longer
+_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]*-[0-9]+")   # a Jira key; Trello's cards are not taken from the board
+_MAX_KEYS = 20
+
+
+def build_run_routes(board: Any, actions: Any,
+                     take: Callable[[list[str]], Awaitable[dict[str, list[str]]]] | None = None) -> list[Route]:
+    async def get_runs(request: Request) -> JSONResponse:
+        return JSONResponse(board.overview(request.query_params.get("older") == "1"))
+
+    async def get_run(request: Request) -> JSONResponse:
+        card = board.card(request.query_params.get("id", ""))
+        if card is None:
+            return JSONResponse({"error": "run not known"}, status_code=404)
+        return JSONResponse(card)
+
+    async def act(request: Request) -> JSONResponse:
+        body = await _body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        run_id, pressed, version, text = body.get("id"), body.get("what"), body.get("version"), body.get("text")
+        if not (isinstance(run_id, str) and run_id and pressed in _PRESSES and isinstance(version, str)):
+            return JSONResponse({"error": "a press needs the run's id, what (approve, drop, reply or close) and the"
+                                          " card's version"}, status_code=400)
+        if pressed == "reply":
+            if not isinstance(text, str) or not text.strip():
+                return JSONResponse({"error": "a reply needs a text"}, status_code=400)
+            if len(text) > _REPLY_LIMIT:
+                return JSONResponse({"error": f"a reply is at most {_REPLY_LIMIT} characters"}, status_code=400)
+        what = _PRESSES[pressed]
+        outcome = await actions.act(run_id, what, text=text if what == "text" else "", version=version)
+        with telegram_language(ENGLISH):
+            answer = outcome_text(outcome)
+        card = board.card(run_id)
+        where = f"{card['scope']} {card['ticket_id']}" if card is not None else "not known"
+        result = "done" if outcome.done else f"refused {answer[:300]!r}"
+        # Never the reply's text: only the press, the run and Cleave's own answer to a refusal.
+        logger.info("Dashboard %s on run %s (%s): %s", pressed, run_id, where, result)
+        return JSONResponse(
+            {"state": "done" if outcome.done else "refused", "text": answer, "card": card},
+            # The line in Telegram goes out after the answer: a slow Telegram never holds the card.
+            background=BackgroundTask(actions.announce, what, outcome) if outcome.done else None,
+        )
+
+    async def take_keys(request: Request) -> JSONResponse:
+        body = await _body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        keys = body.get("keys")
+        # The count on the list as sent, before duplicates are dropped.
+        if not (isinstance(keys, list) and 1 <= len(keys) <= _MAX_KEYS
+                and all(isinstance(key, str) and _KEY.fullmatch(key.strip()) for key in keys)):
+            return JSONResponse({"error": f"keys: 1 to {_MAX_KEYS} ticket keys, as ACME-1"}, status_code=400)
+        keys = list(dict.fromkeys(key.strip().upper() for key in keys))
+        answer = await take(keys)
+        logger.info("Dashboard take of %d key(s): %d taken, %d refused", len(keys), len(answer["valid"]),
+                    len(answer["invalid"]))
+        return JSONResponse({"taken": answer["valid"], "refused": answer["invalid"]})
+
+    routes = [
+        Route("/api/runs", get_runs, methods=["GET"]),
+        Route("/api/runs/run", get_run, methods=["GET"]),
+        Route("/api/runs/act", act, methods=["POST"]),
+    ]
+    if take is not None:
+        routes.append(Route("/api/runs/take", take_keys, methods=["POST"]))
+    return routes

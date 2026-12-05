@@ -406,6 +406,9 @@ def create_app(
     reviewer_actions: Any | None = None,
     reviewer_replies: Any | None = None,
     quiet_hours: Any | None = None,
+    runs: Any | None = None,
+    run_actions: Any | None = None,
+    run_take: Any | None = None,
 ) -> Starlette:
     """Create the Starlette dashboard application."""
 
@@ -597,6 +600,10 @@ def create_app(
     if comparisons is not None:
         from dashboard.comparisons_api import build_comparison_routes
         routes.extend(build_comparison_routes(comparisons))
+
+    if runs is not None:
+        from dashboard.runs_api import build_run_routes
+        routes.extend(build_run_routes(runs, run_actions, run_take))
 
     # Project-create route
     from dashboard.project_create import build_create_route

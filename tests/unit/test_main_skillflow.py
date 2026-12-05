@@ -828,3 +828,63 @@ def test_the_staged_poll_is_told_which_tickets_the_skill_flow_worked(tmp_path, m
     asyncio.run(orch._poll_and_create_workspaces())
 
     assert created == ["ACME-2", "ACME-4"]
+
+
+class _RecordingIntake:
+    """Takes every ticket it is given; records (key, scope)."""
+
+    def __init__(self):
+        self.taken: list[tuple[str, str]] = []
+
+    async def take(self, ticket, project_id, repo_id, repo_cfg, tracker, *, explicit):
+        self.taken.append((ticket.id, f"{project_id}/{repo_id}"))
+        return SimpleNamespace(run=object(), reason="")
+
+
+def _board_take_rig(skill=("app",), both=(), staged=("web",)):
+    projects = projects_with(skill=skill, both=both, staged=staged)
+    for repo_id, cfg in projects["acme"].repos.items():
+        cfg.tracker_label = repo_id
+    tracker = FakeTracker()
+    tracker.tickets = {"ACME-1": _ticket("ACME-1", "app"), "ACME-2": _ticket("ACME-2", "web")}
+    skill_repos = [SimpleNamespace(cfg=cfg, scope=f"acme/{repo_id}")
+                   for repo_id, cfg in projects["acme"].repos.items() if cfg.ticket_flow in ("both", "skill")]
+    switches = SimpleNamespace(is_running=lambda name, project_id, repo_id: True, get=lambda name: "running")
+    intake = _RecordingIntake()
+    take = main._board_take(intake, switches, projects=projects, trackers={"acme": tracker}, skill_repos=skill_repos)
+    return take, intake
+
+
+def test_the_boards_take_refuses_what_the_skill_flow_does_not_serve():
+    """A key routed to a repo not on skill, and a key no tracker knows, are refused with the one line: the board never
+    reaches the staged flow (it is given no staged callback)."""
+    take, intake = _board_take_rig()
+    assert isinstance(take, ManualTake)
+    answer = asyncio.run(take(["ACME-1", "ACME-2", "ACME-404"]))
+    assert answer == {"valid": ["ACME-1"], "invalid": ["ACME-2: not found, or its repo is not on the skill flow",
+                                                       "ACME-404: not found, or its repo is not on the skill flow"]}
+    assert intake.taken == [("ACME-1", "acme/app")]
+
+
+def test_the_board_takes_nothing_without_a_served_repo_on_skill():
+    take, _ = _board_take_rig(skill=(), both=("app",))
+    assert take is None
+
+
+@pytest.mark.parametrize("flow, take_scopes", [("skill", {"acme/app"}), ("both", set())])
+def test_main_builds_the_runs_board(tmp_path, monkeypatch, flow, take_scopes):
+    """The board gets the layer, and a take field only where the take's route exists; a run's notes directory is in
+    its repo's skill checkout."""
+    import orchestrator.skillflow.runs_board as runs_board_module
+
+    boards: list[_Built] = []
+    monkeypatch.setattr(runs_board_module, "RunsBoard", lambda *a, **kw: boards.append(_Built(*a, **kw)))
+    _, built, _ = _run_main(tmp_path, monkeypatch, flow=flow)
+    [board] = boards
+    assert isinstance(board.args[1], SkillActions) and board.args[0] is built["runner"].args[1]
+    assert board.kwargs["take_scopes"] == take_scopes
+    assert board.kwargs["ticket_url"]("acme/app", "ACME-1") == ""   # the project tracks no Jira
+    assert board.kwargs["in_reviews"]("acme/app") is False
+    run = SimpleNamespace(scope="acme/app", ticket_id="ACME-1")
+    assert board.kwargs["notes_dir"](run).endswith("/acme/app/ai_instructions/ACME-1")
+    assert board.kwargs["notes_dir"](SimpleNamespace(scope="acme/gone", ticket_id="ACME-1")) == ""

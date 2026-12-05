@@ -92,7 +92,7 @@ def read_project_config(config_dir: str, project_id: str) -> dict[str, Any]:
             hyphens, or underscores (prevents path traversal from LLM-supplied input).
         FileNotFoundError: If the project directory or project.yaml doesn't exist.
     """
-    if not project_id or not PROJECT_ID_PATTERN.match(project_id):
+    if not project_id or not PROJECT_ID_PATTERN.fullmatch(project_id):
         raise ValueError(
             f"Invalid project_id '{project_id}': must contain only alphanumerics, "
             f"hyphens, and underscores."
@@ -132,7 +132,7 @@ def write_project_config(
     Returns:
         Dict with keys: success (bool), path (str), error (str, if failed).
     """
-    if not project_id or not PROJECT_ID_PATTERN.match(project_id):
+    if not project_id or not PROJECT_ID_PATTERN.fullmatch(project_id):
         raise ValueError(
             f"Invalid project_id '{project_id}': must contain only alphanumerics, "
             f"hyphens, and underscores."
@@ -167,12 +167,12 @@ def write_repo_config(
     Returns:
         Dict with keys: success (bool), path (str), error (str, if failed).
     """
-    if not project_id or not PROJECT_ID_PATTERN.match(project_id):
+    if not project_id or not PROJECT_ID_PATTERN.fullmatch(project_id):
         raise ValueError(
             f"Invalid project_id '{project_id}': must contain only alphanumerics, "
             f"hyphens, and underscores."
         )
-    if not repo_id or not PROJECT_ID_PATTERN.match(repo_id):
+    if not repo_id or not PROJECT_ID_PATTERN.fullmatch(repo_id):
         raise ValueError(
             f"Invalid repo_id '{repo_id}': must contain only alphanumerics, "
             f"hyphens, and underscores."
@@ -246,7 +246,7 @@ def remove_project(config_dir: str, project_id: str) -> dict[str, Any]:
     Returns:
         Dict with keys: success (bool), backup_path (str), error (str, if failed).
     """
-    if not project_id or not PROJECT_ID_PATTERN.match(project_id):
+    if not project_id or not PROJECT_ID_PATTERN.fullmatch(project_id):
         raise ValueError(
             f"Invalid project_id '{project_id}': must contain only alphanumerics, "
             f"hyphens, and underscores."

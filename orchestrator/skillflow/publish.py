@@ -71,6 +71,8 @@ class PublishSteps:
         """Cleave's gates on the checked tree. A failing gate goes back to the session, at most gate_rounds times,
         and its fix is checked and gated again; then the run goes on to the push with the commit they passed: the
         head read before they ran, so a commit made while they ran is gated again by the push step."""
+        if run.state != "gates":    # a re-gate of the push step finds the run in its gates already
+            run.state_at = self._stamp()
         run.state = "gates"
         self._save(run)
         self._emit(run)

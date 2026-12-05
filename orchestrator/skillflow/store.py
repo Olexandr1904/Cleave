@@ -6,9 +6,10 @@ import json
 import logging
 import sqlite3
 import threading
+from datetime import datetime
 from uuid import uuid4
 
-from orchestrator.skillflow.models import RUN_STATES, SkillRun
+from orchestrator.skillflow.models import DONE_STATES, RUN_STATES, SkillRun
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ class SkillStore:
 
     def add_run(self, scope: str, ticket_id: str, now: str, **data) -> SkillRun:
         run = SkillRun(uuid4().hex[:12], scope, ticket_id, "queued", "", now, now, **data)
+        run.state_at = now
         self.save(run, now)
         return run
 
@@ -47,6 +49,19 @@ class SkillStore:
 
     def unsent_runs(self) -> list[SkillRun]:
         return self._select("WHERE unsent > 0", ())
+
+    def board(self, done_since: datetime | None, limit: int) -> list[SkillRun]:
+        """Every run not done, oldest first; then at most `limit` done runs that entered their state at or after
+        `done_since` (every one when None), newest first. A run stored before state_at goes by its updated_at."""
+        marks = ", ".join("?" * len(DONE_STATES))
+        done = []
+        for run in self._select(f"WHERE state IN ({marks})", DONE_STATES):
+            # As datetimes: isoformat() drops a zero microsecond, and an offset need not be UTC's.
+            at = datetime.fromisoformat(run.state_at or run.updated_at)
+            if done_since is None or at >= done_since:
+                done.append((at, run))
+        done.sort(key=lambda pair: pair[0], reverse=True)
+        return [*self._select(f"WHERE state NOT IN ({marks})", DONE_STATES), *(run for _, run in done[:limit])]
 
     def save(self, run: SkillRun, now: str) -> None:
         """Write every column and the data: the run's updated_at becomes `now`, its unsent its outbox's length."""
@@ -68,15 +83,19 @@ class SkillStore:
             run = self.run(run_id)
             if run is None or run.state not in from_states:
                 return None
+            if state != run.state:
+                run.state_at = now
             run.state = state
             for name, value in changes.items():
                 setattr(run, name, value)
             self._write(run, now)
         return run
 
-    def drop_sent(self, run_id: str, count: int, now: str, ask_message_ids: list[int] | None = None) -> None:
-        """Remove the first `count` entries of the run's outbox, and set its ask_message_ids when given, on the
-        row as it is now: a reply may have taken the run while its message was going out."""
+    def drop_sent(self, run_id: str, count: int, now: str, ask_message_ids: list[int] | None = None,
+                  shown: str | None = None) -> None:
+        """Remove the first `count` entries of the run's outbox, and set its ask_message_ids when given and its
+        shown to `shown` sent at `now` when given, on the row as it is now: a reply may have taken the run while its
+        message was going out."""
         with self._lock:
             run = self.run(run_id)
             if run is None:
@@ -84,6 +103,8 @@ class SkillStore:
             del run.outbox[:count]
             if ask_message_ids is not None:
                 run.ask_message_ids = list(ask_message_ids)
+            if shown is not None:
+                run.shown = {"text": shown, "at": now}
             self._write(run, now)
 
     def set_ask_message_ids(self, run_id: str, ids: list[int], now: str) -> None:

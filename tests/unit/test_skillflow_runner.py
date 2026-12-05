@@ -14,6 +14,7 @@ import pytest
 from integrations.base.notifier import Button
 from integrations.llm.claude_code_adapter import CLIError, QuotaExhaustedError
 from integrations.llm.llm_interface import LLMResponse
+from orchestrator.skillflow import publish as publish_module
 from orchestrator.skillflow import runner as runner_module
 from orchestrator.skillflow.checkout import CheckoutError
 from orchestrator.skillflow.messages import parked_buttons
@@ -928,3 +929,151 @@ async def test_a_deferred_line_leaves_the_approved_question_live_with_its_drop(t
     await replies.handle_callback("sk_drop", run.id, CHAT_ID, question.message_id)
     assert rig.store.run(run.id).state == "dropped"
     assert rig.live.row(CHAT_ID, "acme/app:ACME-1").buttons == []
+
+
+# --- what the run showed, and when it entered its state ---
+
+def _stored(rig):
+    [run] = rig.store.runs_for_ticket("acme/app", "ACME-1")
+    return run
+
+
+def _at(minutes):
+    return (T0 + timedelta(minutes=minutes)).isoformat()
+
+
+async def test_the_question_as_sent_is_what_the_run_showed(tmp_path):
+    rig = Rig(tmp_path, mode="manual", texts=["Which screen?"])
+    rig.clock.advance(minutes=1)
+    await rig.go()
+    run = _stored(rig)
+    assert run.state == "waiting" and "Which screen?" in rig.notifier.sent[-1].text
+    assert run.shown == {"text": rig.notifier.sent[-1].text, "at": _at(1)}
+
+
+async def test_the_translation_is_what_the_run_showed(tmp_path):
+    rig = Rig(tmp_path, mode="manual", texts=["Plan."], language_of=lambda scope: "uk",
+              translator=CountingTranslator())
+    await rig.go()
+    shown = _stored(rig).shown["text"]
+    assert shown == rig.notifier.sent[-1].text and "План 1." in shown and "Plan." not in shown
+
+
+async def test_shown_survives_the_runners_next_save(tmp_path):
+    rig = Rig(tmp_path, mode="manual")
+    run = rig.store.claim(_stored(rig).id, ("queued",), NOW, "running")
+    await rig.runner._park(run, "waiting", "", lambda r: "Which screen?", buttons=True)
+    rig.clock.advance(minutes=1)
+    rig.runner._save(run)                    # the runner's own object, saved again after the question went out
+    assert _stored(rig).shown == {"text": rig.notifier.sent[-1].text, "at": NOW}
+
+
+async def test_a_line_sent_while_the_run_goes_on_is_not_shown(tmp_path):
+    result = "ACME-1 | fixed | needs user: yes\nCheck the copy on the login screen."
+    rig = Rig(tmp_path, texts=[result, "Committed."])
+    rig.checkout.changed, rig.checkout.states = True, [("ACME-1-fix", "")]
+    rig.write_description("d")
+    at_commit = []
+    rig.llm.after_call[1] = lambda: at_commit.append(_stored(rig).shown)     # the result note is out by then
+    run = await rig.go()
+    note, pr = rig.notifier.sent
+    assert "Check the copy on the login screen." in note.text and at_commit == [{}]
+    assert run.state == "pr_open" and run.shown["text"] == pr.text
+
+
+async def test_a_deferred_line_is_not_shown(tmp_path):
+    limit = QuotaExhaustedError("limit", retry_at=None)
+    rig = Rig(tmp_path, mode="manual", texts=["Which screen?", limit])
+    run = await rig.go()
+    [question] = rig.notifier.sent
+    rig.store.claim(run.id, ("waiting",), NOW, "queued", approved=True)
+    rig.clock.advance(minutes=1)
+    run = await rig.go()
+    assert run.state == "deferred" and "deferred until" in rig.notifier.sent[-1].text
+    assert run.shown == {"text": question.text, "at": NOW}
+
+
+async def test_the_pr_message_that_leaves_tracker_writes_is_shown(tmp_path):
+    rig = Rig(tmp_path, texts=["ACME-1 | fixed | needs user: no", "Committed."], standalone=True)
+    rig.checkout.changed, rig.checkout.states = True, [("ACME-1-fix", "")]
+    rig.write_description("d")
+    rig.tracker.fail_transition = True       # the writes left to the operator: the PR message is sent not live
+    run = await rig.go()
+    [pr] = rig.notifier.sent
+    assert "tracker writes left to you" in pr.text and run.shown["text"] == pr.text
+
+
+async def test_the_recovery_message_is_shown_once_sent(tmp_path):
+    rig = Rig(tmp_path)
+    run = rig.store.claim(_stored(rig).id, ("queued",), NOW, "running")
+    rig.runner.recover()
+    assert _stored(rig).shown == {}
+    rig.clock.advance(minutes=1)
+    await rig.runner.flush_outbox()
+    sent = rig.notifier.sent[-1]
+    assert "interrupted by a restart" in sent.text
+    assert rig.store.run(run.id).shown == {"text": sent.text, "at": _at(1)}
+
+
+def _record_saves(rig):
+    """Every save of a run object, as (state, state_at, updated_at) of the row it wrote."""
+    real, saves = rig.store.save, []
+
+    def save(run, now):
+        real(run, now)
+        stored = rig.store.run(run.id)
+        saves.append((stored.state, stored.state_at, stored.updated_at))
+
+    rig.store.save = save
+    return saves
+
+
+async def test_the_runner_moves_state_at_only_with_the_state(tmp_path, monkeypatch):
+    # queued → running → waiting; a save in the same state (the turn's count, its cost) leaves state_at.
+    (tmp_path / "a").mkdir()
+    rig = Rig(tmp_path / "a", mode="manual", texts=["Which screen?"])
+    saves = _record_saves(rig)
+    rig.llm.on_call = lambda: rig.clock.advance(minutes=1)
+    assert _stored(rig).state_at == NOW
+    rig.clock.advance(minutes=1)
+    await rig.go()
+    assert ("running", _at(1), _at(1)) in saves and ("running", _at(1), _at(2)) in saves
+    assert list(dict.fromkeys((state, at) for state, at, _ in saves)) == [("running", _at(1)), ("waiting", _at(2))]
+
+    # running → gates (publish's own change), and a second gates step of a run already in its gates (the branch
+    # moved while the gates ran) leaves state_at.
+    (tmp_path / "b").mkdir()
+    rig = Rig(tmp_path / "b", texts=["ACME-1 | fixed | needs user: no", "Committed."], gates={"test": "true"})
+    rig.checkout.changed, rig.checkout.states = True, [("ACME-1-fix", "")]
+    rig.write_description("d")
+    saves = _record_saves(rig)
+    rig.llm.on_call = lambda: rig.clock.advance(minutes=1)
+    real, gate_runs = publish_module.run_gates, []
+
+    async def run_gates(worktree, commands, env, **kwargs):
+        gate_runs.append(1)
+        rig.clock.advance(minutes=1)
+        if len(gate_runs) == 1:
+            rig.checkout.sha = "c" * 40      # a commit made while the gates ran
+        return await real(worktree, commands, env, **kwargs)
+
+    monkeypatch.setattr(publish_module, "run_gates", run_gates)
+    rig.clock.advance(minutes=1)
+    run = await rig.go()
+    assert (run.state, run.gated_sha, len(gate_runs)) == ("pr_open", "c" * 40, 2)
+    assert list(dict.fromkeys((state, at) for state, at, _ in saves)) == [
+        ("running", _at(1)), ("gates", _at(3)), ("pr_open", _at(5))]
+    assert {updated for state, _, updated in saves if state == "gates"} == {_at(3), _at(4), _at(5)}
+
+
+async def test_the_worktree_line_of_the_sweep_is_not_shown(tmp_path):
+    rig = Rig(tmp_path, texts=["ACME-1 | stopped: low-confidence | tested: none | review: - | needs user: yes\nWhy…"])
+    run = await rig.go()
+    stop = rig.notifier.sent[-1]
+    assert run.state == "stopped" and run.shown == {"text": stop.text, "at": NOW}
+    rig.store.claim(run.id, ("stopped",), NOW, "dropped")
+    rig.checkout.remove_answer = "contains modified or untracked files"
+    rig.clock.advance(minutes=1)
+    await rig.runner.sweep_dropped(); await rig.runner.flush_outbox()
+    assert "worktree left at" in rig.notifier.sent[-1].text
+    assert rig.store.run(run.id).shown == {"text": stop.text, "at": NOW}

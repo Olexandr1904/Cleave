@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 import logging
+from datetime import datetime
 import pytest
 from orchestrator.reviewer.db import MIGRATIONS, connect
 from orchestrator.skillflow.store import SkillStore
@@ -201,3 +202,80 @@ def test_a_database_of_the_last_version_gets_the_table(tmp_path, monkeypatch):
     conn = connect(path)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
     assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'skill_skips'").fetchone() is not None
+
+# --- what a run showed, and when it entered its state ---
+
+T0, T1, T2, T3 = (f"2026-12-05T{h}:00:00+00:00" for h in (10, 11, 12, 13))
+T_OLD = "2026-12-01T10:00:00+00:00"
+
+def test_a_new_run_enters_its_state_at_its_creation(store):
+    assert store.add_run("acme/app", "ACME-1", "2026-12-05T10:00:00+00:00").state_at == "2026-12-05T10:00:00+00:00"
+
+def test_a_claim_that_changes_the_state_moves_state_at(store):
+    run = store.add_run("acme/app", "ACME-1", T0)
+    assert store.claim(run.id, ("queued",), T1, "running").state_at == T1
+    assert store.run(run.id).state_at == T1
+
+def test_a_claim_that_keeps_the_state_leaves_state_at(store):      # the sweep's `cleaned` claim
+    run = store.add_run("acme/app", "ACME-1", T0)
+    assert store.claim(run.id, ("queued",), T1, "queued", cleaned=True).state_at == T0
+    assert store.run(run.id).state_at == T0
+
+def test_a_sent_message_becomes_what_the_run_showed(store):
+    run = store.add_run("acme/app", "ACME-1", T0, outbox=[{"text": "Q?", "buttons": True}])
+    store.drop_sent(run.id, 1, T1, ask_message_ids=[7], shown="Питання?")
+    assert store.run(run.id).shown == {"text": "Питання?", "at": T1}
+
+def test_a_sent_line_that_is_no_card_message_leaves_shown(store):
+    run = store.add_run("acme/app", "ACME-1", T0, outbox=[{"text": "Q?", "buttons": True},
+                                                          {"text": "a line", "buttons": False, "card": False}])
+    assert store.run(run.id).shown == {}
+    store.drop_sent(run.id, 1, T1, ask_message_ids=[7], shown="Q?")
+    store.drop_sent(run.id, 1, T2)
+    got = store.run(run.id)
+    assert (got.shown, got.outbox) == ({"text": "Q?", "at": T1}, [])
+
+def test_other_saves_leave_state_at(store):
+    run = store.add_run("acme/app", "ACME-1", T0, outbox=[{"text": "a", "buttons": True},
+                                                          {"text": "b", "buttons": False}])
+    store.keep_translation(run.id, "a", "а", T1)
+    store.mark_parts(run.id, [500], T1)
+    store.set_ask_message_ids(run.id, [500], T2)
+    store.drop_sent(run.id, 1, T3, ask_message_ids=[500, 501])
+    got = store.run(run.id)
+    assert (got.state, got.state_at, got.updated_at) == ("queued", T0, T3)
+
+def test_a_run_stored_before_has_no_shown_and_no_state_at(store):
+    run = store.add_run("acme/app", "ACME-1", T0, skill="fix-this")
+    store._conn.execute("UPDATE skill_runs SET data = ? WHERE id = ?", (json.dumps({"skill": "fix-this"}), run.id))
+    got = store.run(run.id)
+    assert (got.skill, got.shown, got.state_at) == ("fix-this", {}, "")
+
+def _in_state(store, key, created, state, state_at, updated):
+    run = store.add_run("acme/app", key, created)
+    run.state, run.state_at = state, state_at
+    store.save(run, updated)
+    return run
+
+def test_the_board_reads_every_open_run_and_the_done_window(store):
+    queued = _in_state(store, "ACME-1", T0, "queued", T0, T0)
+    waiting = _in_state(store, "ACME-2", T1, "waiting", T1, T1)
+    no_change = _in_state(store, "ACME-3", T0, "no_change", T0, T0)
+    pr_open = _in_state(store, "ACME-4", T0, "pr_open", T1, T3)           # the sweep moved its updated_at
+    dropped = _in_state(store, "ACME-5", T0, "dropped", T2, T2)
+    failed = _in_state(store, "ACME-6", T_OLD, "failed", T_OLD, T3)       # done before the window
+    stored_before = _in_state(store, "ACME-7", T0, "dropped", "", T3)     # no state_at: its updated_at counts
+    window = datetime.fromisoformat(T1)
+    # Open: oldest first by created_at (ties by insertion); done: newest first, capped.
+    assert [r.id for r in store.board(done_since=window, limit=2)] == [
+        queued.id, no_change.id, waiting.id, stored_before.id, dropped.id]
+    # The window's start is in it; a run done before it is not.
+    assert [r.id for r in store.board(done_since=window, limit=10)][3:] == [stored_before.id, dropped.id, pr_open.id]
+    assert [r.id for r in store.board(done_since=None, limit=10)][3:] == [
+        stored_before.id, dropped.id, pr_open.id, failed.id]
+
+def test_the_board_compares_times_not_strings(store):
+    # As strings, 12:00+02:00 would be after 10:00:00.5 UTC; it is 10:00 UTC, before it.
+    run = _in_state(store, "ACME-1", T0, "dropped", "2026-12-05T12:00:00+02:00", T3)      # 10:00 UTC
+    assert store.board(done_since=datetime.fromisoformat("2026-12-05T10:00:00.500000+00:00"), limit=5) == []
+    assert [r.id for r in store.board(done_since=datetime.fromisoformat(T0), limit=5)] == [run.id]

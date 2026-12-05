@@ -270,7 +270,8 @@ class SkillRunner(PublishSteps, ReviewSteps):
                 return
             # An approval counts only on the message that asked for it, on any of its parts.
             asked = ids if buttons and ids else None
-            self._store.drop_sent(run.id, 1, self._stamp(), ask_message_ids=asked)
+            shown = text if entry.get("card", True) else None
+            self._store.drop_sent(run.id, 1, self._stamp(), ask_message_ids=asked, shown=shown)
             if entry.get("live", True):
                 await self._chat.adopt(run, ids, text, buttons)
 
@@ -301,7 +302,7 @@ class SkillRunner(PublishSteps, ReviewSteps):
                     outbox = self._store.run(run.id).outbox
                     # No live message: it would delete the run's last one, a PR's with its link.
                     line = worktree_left_line(run, worktree, why)
-                    changes["outbox"] = [*outbox, {"text": line, "buttons": False, "live": False}]
+                    changes["outbox"] = [*outbox, {"text": line, "buttons": False, "live": False, "card": False}]
             # A dropped run and a released open PR are final for the replies: this claim can take it from no one.
             self._store.claim(run.id, (run.state,), self._stamp(), run.state, **changes)
 
@@ -430,9 +431,10 @@ class SkillRunner(PublishSteps, ReviewSteps):
         run.deferrals += 1
         if run.deferrals >= MAX_DEFERRALS:
             raise Stop(_DEFERRED_TOO_OFTEN)
-        # No live message: it would replace the question the operator may still want to drop.
+        # No live message: it would replace the question the operator may still want to drop; and no card message,
+        # the question stays what the run shows.
         await self._park(run, "deferred", reason, None if self._from_deferred else deferred_line,
-                         retry_at=retry_at.isoformat(), live=False)
+                         retry_at=retry_at.isoformat(), live=False, card=False)
         raise Deferred
 
     async def _read_turn(self, repo: SkillRepo, run: SkillRun, text: str, *, review: str | None = None) -> None:
@@ -505,36 +507,46 @@ class SkillRunner(PublishSteps, ReviewSteps):
 
     def _change(self, run: SkillRun, state: str, reason: str, retry_at: str = "",
                 message: Callable[[SkillRun], str] | None = None, buttons: bool = False,
-                live: bool = True) -> None:
+                live: bool = True, card: bool = True) -> None:
         """Move the run to `state`, its message (built from the run as it now is) in its outbox, saved together;
-        and the event. A message not `live` is sent and not adopted as the run's live message."""
+        and the event. A message not `live` is sent and not adopted as the run's live message; one not `card` does
+        not become what the run shows."""
+        stamp = self._stamp()
+        if state != run.state:
+            run.state_at = stamp
         run.state, run.reason, run.retry_at = state, reason, retry_at
-        run.updated_at = self._stamp()  # deferred_line reads it
+        run.updated_at = stamp  # deferred_line reads it
         if message is not None:
             entry = {"text": message(run), "buttons": buttons}
-            run.outbox.append(entry if live else {**entry, "live": False})
+            if not live:
+                entry["live"] = False
+            if not card:
+                entry["card"] = False
+            run.outbox.append(entry)
         self._store.save(run, run.updated_at)
         self._emit(run)
 
     async def _park(self, run: SkillRun, state: str, reason: str, message: Callable[[SkillRun], str] | None = None,
-                    *, buttons: bool = False, retry_at: str = "", live: bool = True) -> None:
+                    *, buttons: bool = False, retry_at: str = "", live: bool = True, card: bool = True) -> None:
         """Move the run out of running (parked, deferred or ended) and send its message. This is the object's last
         save: a reply may take the run from here on."""
-        self._change(run, state, reason, retry_at, message, buttons, live)
+        self._change(run, state, reason, retry_at, message, buttons, live, card)
         await self._flush(run)
 
     async def _say(self, run: SkillRun, text: str) -> None:
         """A line for the operator while the run goes on. It is no live message: the run's next
-        message would delete it unread."""
-        run.outbox.append({"text": text, "buttons": False, "live": False})
+        message would delete it unread; and no card message."""
+        run.outbox.append({"text": text, "buttons": False, "live": False, "card": False})
         self._save(run)
         await self._flush(run)
 
     async def _flush(self, run: SkillRun) -> None:
         await self.flush_outbox()
-        # What went out is gone from the stored outbox: a later save of this object must not bring it back.
+        # What went out is gone from the stored outbox, and is what the run shows: a later save of this object must
+        # not undo either.
         if (stored := self._store.run(run.id)) is not None:
             run.outbox, run.unsent, run.ask_message_ids = stored.outbox, stored.unsent, stored.ask_message_ids
+            run.shown = stored.shown
 
     async def _fail(self, run: SkillRun, reason: str) -> None:
         """Fail the run as the store has it: the object may be ahead of its row (a save that raised half-way)."""

@@ -1107,6 +1107,7 @@ def main(argv: list[str] | None = None) -> int:
     skill_actions = None
     runs_board = None
     board_take = None
+    open_runs = None
     comparison_keeper = None
     comparison_board = None
     from orchestrator.skillflow.chat import SkillChat
@@ -1126,6 +1127,8 @@ def main(argv: list[str] | None = None) -> int:
         return _language_of(scope.split("/", 1)[0])
 
     if skill_repos:
+        from functools import partial
+
         from dashboard.reviews_api import _jira_url
         from integrations.llm.claude_code_adapter import ClaudeCodeAdapter
         from orchestrator.skillflow.actions import SkillActions
@@ -1133,6 +1136,7 @@ def main(argv: list[str] | None = None) -> int:
         from orchestrator.skillflow.compare_store import ComparisonStore
         from orchestrator.skillflow.intake import SkillIntake
         from orchestrator.skillflow.keeper import ComparisonKeeper
+        from orchestrator.skillflow.models import ENDED_STATES, RUN_STATES
         from orchestrator.skillflow.replies import SkillReplies
         from orchestrator.skillflow.runner import SkillRunner
         from orchestrator.skillflow.runs_board import RunsBoard
@@ -1175,6 +1179,8 @@ def main(argv: list[str] | None = None) -> int:
             project_repos=lambda project_id: projects[project_id].repos,
         )
         orchestrator.set_skill_intake(skill_intake)
+        # The runs /status counts: every one not ended, a run with a PR among them.
+        open_runs = partial(skill_store.in_states, tuple(s for s in RUN_STATES if s not in ENDED_STATES))
         # The rules of a run's actions, one for Telegram's replies and the dashboard's board.
         skill_actions = SkillActions(
             skill_store, skill_chat, skill_runner.wake, comparisons=comparisons, language_of=_scope_language,
@@ -1294,6 +1300,7 @@ def main(argv: list[str] | None = None) -> int:
                 # Never None: with an empty allowlist the reviewer reads no chat at all.
                 reviewer_chat_ids=allowed_chat_ids,
                 skill=skill_replies,
+                skill_runs=open_runs,
             )
             command_handler._wake_fn = lambda: orchestrator._wake_event.set()
             orchestrator.set_poll_listener(command_handler.update_last_poll_time)

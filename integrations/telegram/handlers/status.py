@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from integrations.base.notifier import Button
+from orchestrator.skillflow.models import SkillRun
 from orchestrator.tg_i18n import N_, detail, model_text, tr
 
 logger = logging.getLogger(__name__)
@@ -26,18 +27,35 @@ _FRIENDLY = {
 STOPPED_STATES = ("BLOCKED", "FAILED", "DEFERRED")
 _REASON_CHARS = 160  # of the one line of why a ticket stopped
 _INDENT = "     "
+# The skill runs /status counts: those that wait for the operator, and those that work. A run in any other state the
+# reader gives (pr_open) is in neither.
+_RUN_WAITS = ("waiting", "stopped", "interrupted", "no_change")
+_RUN_WORKS = ("queued", "running", "gates", "deferred")
+_RUN_REASON_CHARS = 80
 
 
 def _stage_name(state: str | None) -> str:
     return tr(_FRIENDLY[state]) if state in _FRIENDLY else (state or "?")
 
 
-def _first_line(text: Any) -> str:
-    """The first non-empty line of `text` (not a str: ""), cut to _REASON_CHARS with an ellipsis."""
+def _first_line(text: Any, chars: int = _REASON_CHARS) -> str:
+    """The first non-empty line of `text` (not a str: ""), cut to `chars` with an ellipsis."""
     if not isinstance(text, str):
         return ""
     line = next((line.strip() for line in text.splitlines() if line.strip()), "")
-    return line[:_REASON_CHARS] + "…" if len(line) > _REASON_CHARS else line
+    return line[:chars] + "…" if len(line) > chars else line
+
+
+def _run_waits_for(run: SkillRun) -> str:
+    """What a run that waits for the operator waits on. Its reason and outcome are the skill flow's own words."""
+    if run.state == "waiting":
+        return tr("a question")
+    if run.state == "stopped":
+        reason = _first_line(run.reason, _RUN_REASON_CHARS)
+        return tr("stopped: {reason}", reason=reason) if reason else tr("stopped by the skill")
+    if run.state == "interrupted":
+        return tr("interrupted by a restart")
+    return tr("no change: {outcome}", outcome=_first_line(run.outcome, _RUN_REASON_CHARS))
 
 
 def _retry_time(retry_at: Any) -> str:
@@ -157,6 +175,36 @@ class StatusHandler:
         else:
             lines.append(tr("Recent: none"))
 
+        return "\n".join(lines)
+
+    def format_runs(self, runs: list[SkillRun]) -> str:
+        """The skill runs that wait for the operator, a line each, and those that work, on one line; "" when none
+        waits or works."""
+        waiting = [run for run in runs if run.state in _RUN_WAITS]
+        working = [run for run in runs if run.state in _RUN_WORKS]
+        if not waiting and not working:
+            return ""
+        lines = [tr("Skill runs")]
+        if waiting:
+            lines.append(tr("Waiting for you ({n}):", n=len(waiting)))
+            lines += [f"  {run.ticket_id} — {_run_waits_for(run)}" for run in waiting]
+        if working:
+            lines.append(tr("Working ({n}): {keys}", n=len(working), keys=", ".join(r.ticket_id for r in working)))
+        return "\n".join(lines)
+
+    def format_run(self, run: SkillRun) -> str:
+        """One skill run: its key and title, its state, what it waits on or that it works, its PR, and since when it
+        is in its state (a run stored before state_at: since its last save)."""
+        lines = [f"{run.ticket_id} — {run.summary}" if run.summary else run.ticket_id, "",
+                 tr("Skill run: {state}", state=run.state)]
+        if run.state in _RUN_WAITS:
+            lines.append(tr("Waiting for you: {what}", what=_run_waits_for(run)))
+        elif run.state in _RUN_WORKS:
+            lines.append(tr("Working"))
+        if run.pr_url:
+            lines.append(f"PR: {run.pr_url}")
+        since = datetime.fromisoformat(run.state_at or run.updated_at).astimezone(timezone.utc)
+        lines.append(tr("Since: {time} UTC", time=since.strftime("%Y-%m-%d %H:%M")))
         return "\n".join(lines)
 
     def format_drill_down(self, workspace: Any) -> str:

@@ -18,6 +18,7 @@ from integrations.telegram.switch_commands import (
 )
 from orchestrator import tg_format, ticket_actions
 from orchestrator.reviewer.grammar import parse_reply
+from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.replies import SKILL_OFF
 from orchestrator.switches import GLOBAL, switch_scopes
 from orchestrator.tg_i18n import ENGLISH, N_, detail, telegram_language, tr
@@ -117,6 +118,7 @@ class CommandHandler:
         reviewer: Any | None = None,
         reviewer_chat_ids: set[str] | None = None,
         skill: Any | None = None,
+        skill_runs: Callable[[], list[SkillRun]] | None = None,
         language_of: Callable[[str], str] | None = None,
         chat_language: Callable[[str], str] | None = None,
     ) -> None:
@@ -127,6 +129,8 @@ class CommandHandler:
         self._switches = switches
         self._reviewer = reviewer
         self._skill = skill
+        # The skill runs not ended (a run with a PR among them), oldest first; None: no skill flow on this daemon.
+        self._skill_runs = skill_runs
         # The chats the reviewer's replies and taps are read in. Never "every chat": unlike allowed_chat_ids, none
         # (or an empty set) is no chat, so an empty allowlist leaves the reviewer off.
         self._reviewer_chat_ids: set[str] = set(reviewer_chat_ids or ())
@@ -306,11 +310,13 @@ class CommandHandler:
         }
 
     @staticmethod
-    def _resolve_key(key: str, workspaces: list[Any]) -> tuple[str, str]:
+    def _resolve_key(
+        key: str, workspaces: list[Any], other_keys: tuple[str, ...] | list[str] = (),
+    ) -> tuple[str, str]:
         """The active ticket a typed key names, and "" — or the key and why no ticket is chosen. A key names a
         ticket in any case, or by its number alone when exactly one ticket ends in it; a key that names none comes
-        back upper-cased, for the "not found" answer."""
-        keys = [ws.state.ticket_id for ws in workspaces]
+        back upper-cased, for the "not found" answer. `other_keys` (the skill runs') are tickets too."""
+        keys = list(dict.fromkeys([ws.state.ticket_id for ws in workspaces] + list(other_keys)))
         if exact := next((k for k in keys if k.lower() == key.lower()), None):
             return exact, ""
         if key.isdigit():
@@ -325,13 +331,18 @@ class CommandHandler:
     async def _handle_status(self, intent: ParsedIntent, chat_id: str, workspaces: list[Any], processing_msg_id: int | None = None) -> None:
         ticket_id = intent.params.get("ticket_id")
         if ticket_id:
-            ticket_id, ambiguous = self._resolve_key(ticket_id, workspaces)
+            runs = self._skill_runs() if self._skill_runs is not None else []
+            ticket_id, ambiguous = self._resolve_key(ticket_id, workspaces, [run.ticket_id for run in runs])
             if ambiguous:
                 await self._reply(chat_id, ambiguous, processing_msg_id)
                 return
             matches = [ws for ws in workspaces if ws.state.ticket_id == ticket_id]
+            # A workspace has the first say; else the newest run of the ticket (the reader gives the oldest first).
+            run = next((run for run in reversed(runs) if run.ticket_id == ticket_id), None)
             if matches:
                 msg = self._status_handler.format_drill_down(matches[0])
+            elif run is not None:
+                msg = self._status_handler.format_run(run)
             else:
                 msg = tr("No active workspace found for {ticket_id}.", ticket_id=ticket_id)
             buttons = status_buttons(matches[:1])
@@ -373,13 +384,15 @@ class CommandHandler:
         poll_ago = now - self._last_poll_time
         active = self._listed(workspaces)
         recent = self._recent_completions_fn() if self._recent_completions_fn else []
-        return self._status_handler.format_summary(
+        text = self._status_handler.format_summary(
             mode=self._mode_handler.get_mode(),
             uptime_seconds=uptime,
             last_poll_ago_seconds=poll_ago,
             active_workspaces=active,
             recent_completions=recent,
         )
+        runs = self._status_handler.format_runs(self._skill_runs()) if self._skill_runs is not None else ""
+        return text + "\n\n" + runs if runs else text
 
     async def _handle_switch_command(self, command: Any, chat_id: str) -> None:
         projects = self._get_projects()

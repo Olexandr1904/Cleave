@@ -1456,3 +1456,112 @@ async def test_a_reply_to_the_pr_message_is_reviewed_through_ticket_actions(monk
     handler._wake_fn.assert_called_once()
     [(chat_id, text)] = [c.args for c in notifier.send_message.await_args_list]
     assert chat_id == "12345" and text.endswith("\nGot it. Fetching PR comments now.")
+
+
+def _skill_run(ticket_id, state, **fields):
+    from orchestrator.skillflow.models import SkillRun
+    return SkillRun(id=f"run-{ticket_id}", scope="acme/app", ticket_id=ticket_id, state=state, retry_at="",
+                    created_at="2026-12-05T09:00:00+00:00", updated_at="2026-12-05T09:30:00+00:00", **fields)
+
+
+class TestStatusOfSkillRuns:
+    """/status counts the skill runs the reader gives; `status KEY` answers for a run when no workspace has the key."""
+
+    def _handler(self, notifier, mode_handler, workspaces=(), runs=None, **kwargs):
+        parser = AsyncMock()
+        parser.parse = AsyncMock(return_value=ParsedIntent(intent="unknown", params={}, reply=""))
+        return CommandHandler(intent_parser=parser, notifier=notifier, mode_handler=mode_handler,
+                              active_workspaces_fn=lambda: list(workspaces),
+                              skill_runs=None if runs is None else (lambda: list(runs)), **kwargs)
+
+    async def _status(self, handler, notifier, text="/status"):
+        notifier.send_message.reset_mock()
+        await handler.handle_message(text, "12345")
+        return notifier.send_message.await_args
+
+    async def test_the_summary_without_runs_is_todays(self, mock_notifier, mock_mode_handler):
+        workspaces = [_make_workspace("ACME-1", "DEV")]
+        today = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces), mock_notifier)
+        no_runs = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces, runs=[]),
+                                     mock_notifier)
+        with_pr = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces,
+                                                   runs=[_skill_run("ACME-9", "pr_open")]), mock_notifier)
+        assert no_runs.args[1] == today.args[1] and with_pr.args[1] == today.args[1]
+        assert today.args[1].endswith("Recent: none")
+
+    async def test_the_summary_with_runs_ends_with_their_block(self, mock_notifier, mock_mode_handler):
+        workspaces = [_make_workspace("ACME-1", "DEV")]
+        today = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces), mock_notifier)
+        runs = [_skill_run("ACME-2", "waiting"), _skill_run("ACME-3", "running")]
+        sent = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces, runs=runs),
+                                  mock_notifier)
+        assert sent.args[1] == today.args[1] + (
+            "\n\nSkill runs\nWaiting for you (1):\n  ACME-2 — a question\nWorking (1): ACME-3")
+
+    async def test_status_of_a_waiting_run(self, mock_notifier, mock_mode_handler):
+        run = _skill_run("ACME-5", "waiting", summary="Add the login page", state_at="2026-12-05T10:00:00+00:00")
+        sent = await self._status(self._handler(mock_notifier, mock_mode_handler, runs=[run]), mock_notifier,
+                                  "status ACME-5")
+        assert sent.args[1] == ("ACME-5 — Add the login page\n\nSkill run: waiting\n"
+                                "Waiting for you: a question\nSince: 2026-12-05 10:00 UTC")
+        assert not sent.kwargs.get("buttons")
+
+    async def test_status_of_a_working_run(self, mock_notifier, mock_mode_handler):
+        run = _skill_run("ACME-5", "gates", summary="Add the login page", state_at="2026-12-05T10:00:00+00:00")
+        sent = await self._status(self._handler(mock_notifier, mock_mode_handler, runs=[run]), mock_notifier,
+                                  "status ACME-5")
+        assert sent.args[1] == ("ACME-5 — Add the login page\n\nSkill run: gates\nWorking\n"
+                                "Since: 2026-12-05 10:00 UTC")
+
+    async def test_status_of_a_run_with_a_pr_open(self, mock_notifier, mock_mode_handler):
+        # stored before state_at: since when falls back to updated_at
+        run = _skill_run("ACME-6", "pr_open", summary="Fix the export",
+                         pr_url="https://forge.example.com/acme/app/pull/3")
+        sent = await self._status(self._handler(mock_notifier, mock_mode_handler, runs=[run]), mock_notifier,
+                                  "status acme-6")
+        assert sent.args[1] == ("ACME-6 — Fix the export\n\nSkill run: pr_open\n"
+                                "PR: https://forge.example.com/acme/app/pull/3\nSince: 2026-12-05 09:30 UTC")
+        assert not sent.kwargs.get("buttons")
+
+    async def test_status_of_a_run_by_its_number_alone(self, mock_notifier, mock_mode_handler):
+        run = _skill_run("ACME-15", "interrupted", summary="Add the login page",
+                         state_at="2026-12-05T10:00:00+00:00")
+        handler = self._handler(mock_notifier, mock_mode_handler, [_make_workspace("ACME-153", "DEV")], runs=[run])
+        sent = await self._status(handler, mock_notifier, "status 15")
+        assert sent.args[1] == ("ACME-15 — Add the login page\n\nSkill run: interrupted\n"
+                                "Waiting for you: interrupted by a restart\nSince: 2026-12-05 10:00 UTC")
+
+    async def test_the_newest_run_of_the_ticket_answers(self, mock_notifier, mock_mode_handler):
+        runs = [_skill_run("ACME-5", "no_change", outcome="already done", state_at="2026-12-05T10:00:00+00:00"),
+                _skill_run("ACME-5", "queued", state_at="2026-12-05T11:00:00+00:00")]
+        sent = await self._status(self._handler(mock_notifier, mock_mode_handler, runs=runs), mock_notifier,
+                                  "status ACME-5")
+        assert sent.args[1] == "ACME-5\n\nSkill run: queued\nWorking\nSince: 2026-12-05 11:00 UTC"
+
+    async def test_a_workspace_with_the_key_answers_before_a_run(self, mock_notifier, mock_mode_handler):
+        workspaces = [_make_workspace("ACME-5", "BLOCKED", "DEV")]
+        today = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces), mock_notifier,
+                                   "status 5")
+        sent = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces,
+                                                runs=[_skill_run("ACME-5", "waiting")]), mock_notifier, "status 5")
+        assert sent.args[1] == today.args[1] and sent.args[1].startswith("ACME-5\n\nStage: BLOCKED")
+        assert [b.action for b in sent.kwargs["buttons"]] == ["retry:ACME-5", "retry_pick:ACME-5", "skip:ACME-5"]
+
+    async def test_a_number_a_workspace_and_a_run_end_in_names_neither(self, mock_notifier, mock_mode_handler):
+        handler = self._handler(mock_notifier, mock_mode_handler, [_make_workspace("ACME-7", "DEV")],
+                                runs=[_skill_run("WEB-7", "waiting")])
+        sent = await self._status(handler, mock_notifier, "status 7")
+        assert sent.args[1] == "Several tickets end in 7: ACME-7, WEB-7. Send the full key."
+
+    async def test_a_key_no_workspace_and_no_run_has(self, mock_notifier, mock_mode_handler):
+        handler = self._handler(mock_notifier, mock_mode_handler, runs=[_skill_run("ACME-5", "waiting")])
+        sent = await self._status(handler, mock_notifier, "status ACME-8")
+        assert sent.args[1] == "No active workspace found for ACME-8."
+
+    async def test_a_run_s_answer_in_ukrainian(self, mock_notifier, mock_mode_handler):
+        run = _skill_run("ACME-5", "stopped", summary="Add the login page", reason="gates still failing",
+                         state_at="2026-12-05T10:00:00+00:00")
+        handler = self._handler(mock_notifier, mock_mode_handler, runs=[run], chat_language=lambda chat_id: "uk")
+        sent = await self._status(handler, mock_notifier, "status ACME-5")
+        assert sent.args[1] == ("ACME-5 — Add the login page\n\nЗапуск skill: stopped\n"
+                                "Чекає на вас: зупинено: gates still failing\nЗ 2026-12-05 10:00 UTC")

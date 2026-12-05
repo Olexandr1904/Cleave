@@ -25,6 +25,7 @@ DENY = (
     "Bash(git push:*)", "Bash(git fetch:*)", "Bash(git pull:*)", "Bash(git ls-remote:*)",
     "Bash(git remote:*)", "Bash(git config:*)", "Bash(git credential:*)",
     "Read(~/.git-credentials)", "Read(~/.netrc)", "Read(~/.config/gh/**)",
+    "Read(~/.config/glab-cli/**)", "Read(~/Library/Application Support/glab-cli/**)",
 )
 # A manual run's session that passes a skill `unattended` skips the skill's stop before code (seen live: sessions
 # added it themselves). The hook reads the call's JSON on stdin; exit 2 refuses the call and hands the session the

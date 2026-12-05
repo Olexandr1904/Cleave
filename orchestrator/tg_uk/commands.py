@@ -147,6 +147,18 @@ TEXTS: dict[str, str] = {
     "Blocked on: {reason}": "Заблоковано на: {reason}",
     "Last error: {error}": "Остання помилка: {error}",
     "Last error: none": "Остання помилка: немає",
+    "Skill runs": "Запуски skill",
+    "Waiting for you ({n}):": "Чекають на вас ({n}):",
+    "Working ({n}): {keys}": "Працюють ({n}): {keys}",
+    "a question": "питання",
+    "stopped: {reason}": "зупинено: {reason}",
+    "stopped by the skill": "зупинено самим skill",
+    "interrupted by a restart": "перервано перезапуском",
+    "no change: {outcome}": "без змін: {outcome}",
+    "Skill run: {state}": "Запуск skill: {state}",
+    "Waiting for you: {what}": "Чекає на вас: {what}",
+    "Working": "Працює",
+    "Since: {time} UTC": "З {time} UTC",
     # integrations/telegram/intent_parser.py
     "I didn't understand that. I can do: status checks, analyze tickets, approve/reject steps, "
     "switch modes, unanswered comment recall.":

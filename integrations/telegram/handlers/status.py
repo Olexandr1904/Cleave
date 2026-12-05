@@ -55,7 +55,30 @@ def _run_waits_for(run: SkillRun) -> str:
         return tr("stopped: {reason}", reason=reason) if reason else tr("stopped by the skill")
     if run.state == "interrupted":
         return tr("interrupted by a restart")
-    return tr("no change: {outcome}", outcome=_first_line(run.outcome, _RUN_REASON_CHARS))
+    outcome = _first_line(run.outcome, _RUN_REASON_CHARS)
+    return tr("no change: {outcome}", outcome=outcome) if outcome else tr("no change")
+
+
+def _run_wait_line(run: SkillRun) -> str:
+    """What a run waits on, under the line that names its state: the state is not said again."""
+    if run.state == "stopped":
+        reason = _first_line(run.reason, _RUN_REASON_CHARS)
+        what = reason or tr("the skill stopped")
+    elif run.state == "no_change":
+        outcome = _first_line(run.outcome, _RUN_REASON_CHARS)
+        what = tr("no change — {outcome}", outcome=outcome) if outcome else tr("no change")
+    else:
+        what = _run_waits_for(run)
+    return tr("Waiting for you: {what}", what=what)
+
+
+def _since(run: SkillRun) -> str:
+    """When the run entered its state (a run stored before state_at: its last save), as UTC; "" when unreadable."""
+    try:
+        at = datetime.fromisoformat(run.state_at or run.updated_at)
+    except (TypeError, ValueError):
+        return ""
+    return at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
 
 
 def _retry_time(retry_at: Any) -> str:
@@ -194,17 +217,17 @@ class StatusHandler:
 
     def format_run(self, run: SkillRun) -> str:
         """One skill run: its key and title, its state, what it waits on or that it works, its PR, and since when it
-        is in its state (a run stored before state_at: since its last save)."""
+        is in its state (left out when its time cannot be read)."""
         lines = [f"{run.ticket_id} — {run.summary}" if run.summary else run.ticket_id, "",
                  tr("Skill run: {state}", state=run.state)]
         if run.state in _RUN_WAITS:
-            lines.append(tr("Waiting for you: {what}", what=_run_waits_for(run)))
+            lines.append(_run_wait_line(run))
         elif run.state in _RUN_WORKS:
             lines.append(tr("Working"))
         if run.pr_url:
             lines.append(f"PR: {run.pr_url}")
-        since = datetime.fromisoformat(run.state_at or run.updated_at).astimezone(timezone.utc)
-        lines.append(tr("Since: {time} UTC", time=since.strftime("%Y-%m-%d %H:%M")))
+        if since := _since(run):
+            lines.append(tr("Since: {time} UTC", time=since))
         return "\n".join(lines)
 
     def format_drill_down(self, workspace: Any) -> str:

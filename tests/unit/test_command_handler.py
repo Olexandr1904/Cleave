@@ -1564,4 +1564,83 @@ class TestStatusOfSkillRuns:
         handler = self._handler(mock_notifier, mock_mode_handler, runs=[run], chat_language=lambda chat_id: "uk")
         sent = await self._status(handler, mock_notifier, "status ACME-5")
         assert sent.args[1] == ("ACME-5 — Add the login page\n\nЗапуск skill: stopped\n"
-                                "Чекає на вас: зупинено: gates still failing\nЗ 2026-12-05 10:00 UTC")
+                                "Чекає на вас: gates still failing\nЗ 2026-12-05 10:00 UTC")
+
+
+class TestStatusOfSkillRunsWords:
+    """`status KEY` of a run names what it waits on once, under its state; a time it cannot read is left out."""
+
+    async def _answer(self, notifier, mode_handler, run, **kwargs):
+        handler = TestStatusOfSkillRuns()._handler(notifier, mode_handler, runs=[run], **kwargs)
+        await handler.handle_message(f"status {run.ticket_id}", "12345")
+        return notifier.send_message.await_args.args[1]
+
+    @pytest.mark.parametrize("fields, line", [
+        ({"state": "stopped", "reason": "gates still failing after 2 rounds: test"},
+         "Waiting for you: gates still failing after 2 rounds: test"),
+        ({"state": "stopped"}, "Waiting for you: the skill stopped"),
+        ({"state": "no_change", "outcome": "already done"}, "Waiting for you: no change — already done"),
+        ({"state": "no_change"}, "Waiting for you: no change"),
+    ])
+    async def test_the_wait_is_said_once(self, mock_notifier, mock_mode_handler, fields, line):
+        run = _skill_run("ACME-5", state_at="2026-12-05T10:00:00+00:00", **fields)
+        text = await self._answer(mock_notifier, mock_mode_handler, run)
+        assert text == f"ACME-5\n\nSkill run: {fields['state']}\n{line}\nSince: 2026-12-05 10:00 UTC"
+
+    async def test_the_wait_in_ukrainian(self, mock_notifier, mock_mode_handler):
+        run = _skill_run("ACME-5", "no_change", outcome="already done", state_at="2026-12-05T10:00:00+00:00")
+        text = await self._answer(mock_notifier, mock_mode_handler, run, chat_language=lambda chat_id: "uk")
+        assert text == ("ACME-5\n\nЗапуск skill: no_change\nЧекає на вас: без змін — already done\n"
+                        "З 2026-12-05 10:00 UTC")
+        mock_notifier.send_message.reset_mock()
+        text = await self._answer(mock_notifier, mock_mode_handler, _skill_run("ACME-6", "stopped", state_at="x"),
+                                  chat_language=lambda chat_id: "uk")
+        assert text == "ACME-6\n\nЗапуск skill: stopped\nЧекає на вас: skill зупинився"
+
+    async def test_a_time_that_cannot_be_read_is_left_out(self, mock_notifier, mock_mode_handler):
+        run = _skill_run("ACME-5", "running", state_at="garbage")
+        run.updated_at = ""
+        assert await self._answer(mock_notifier, mock_mode_handler, run) == "ACME-5\n\nSkill run: running\nWorking"
+
+
+class TestStatusWhenTheRunsCannotBeRead:
+    """A store that cannot be read leaves /status as it was before the runs, with one line saying so."""
+
+    def _handler(self, notifier, mode_handler, workspaces=(), **kwargs):
+        def unreadable():
+            raise sqlite3.OperationalError("database is locked")
+        handler = TestStatusOfSkillRuns()._handler(notifier, mode_handler, workspaces, **kwargs)
+        handler._skill_runs = unreadable
+        return handler
+
+    async def _status(self, handler, notifier, text):
+        notifier.send_message.reset_mock()
+        await handler.handle_message(text, "12345")
+        return notifier.send_message.await_args
+
+    async def test_the_summary_is_todays_and_one_line(self, mock_notifier, mock_mode_handler, caplog):
+        workspaces = [_make_workspace("ACME-1", "DEV")]
+        today = await self._status(TestStatusOfSkillRuns()._handler(mock_notifier, mock_mode_handler, workspaces),
+                                   mock_notifier, "/status")
+        with caplog.at_level(logging.WARNING):
+            sent = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces), mock_notifier,
+                                      "/status")
+        assert sent.args[1] == today.args[1] + "\n\nSkill runs: not read (OperationalError)"
+        assert "OperationalError" in caplog.text and "database is locked" not in caplog.text
+
+    async def test_a_workspace_s_key_gets_its_drill_down_unchanged(self, mock_notifier, mock_mode_handler):
+        workspaces = [_make_workspace("ACME-5", "BLOCKED", "DEV")]
+        today = await self._status(TestStatusOfSkillRuns()._handler(mock_notifier, mock_mode_handler, workspaces),
+                                   mock_notifier, "status 5")
+        sent = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces), mock_notifier,
+                                  "status 5")
+        assert sent.args[1] == today.args[1] and sent.kwargs["buttons"] == today.kwargs["buttons"]
+
+    async def test_an_unknown_key_gets_todays_answer_and_the_line(self, mock_notifier, mock_mode_handler):
+        sent = await self._status(self._handler(mock_notifier, mock_mode_handler), mock_notifier, "status ACME-8")
+        assert sent.args[1] == "No active workspace found for ACME-8.\n\nSkill runs: not read (OperationalError)"
+
+    async def test_the_line_in_ukrainian(self, mock_notifier, mock_mode_handler):
+        handler = self._handler(mock_notifier, mock_mode_handler, chat_language=lambda chat_id: "uk")
+        sent = await self._status(handler, mock_notifier, "status ACME-8")
+        assert sent.args[1].endswith("\n\nЗапуски skill: не прочитано (OperationalError)")

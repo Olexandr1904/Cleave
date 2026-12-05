@@ -1410,6 +1410,38 @@ span.reviews-ticket { color: #6e7681; }
   .reviews-btn, .reviews-repo-chip { min-height: 40px; }
 }
 
+/* ── Tickets tab: the Reviews board's columns, cards and panel, two columns of skill runs ── */
+.reviews-board.runs-board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.reviews-col.is-progress { --col: #e3b341; }
+.reviews-col.is-done { --col: #3fb950; }
+.runs-top { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+.runs-older { color: #8b949e; font-size: 12px; }
+.runs-title { color: inherit; text-decoration: none; }
+a.runs-title:hover { text-decoration: underline; }
+/* The state line: whose move it is, or how the run ended */
+.reviews-jobline.is-you { color: #e3b341; }
+.reviews-jobline.is-pr { color: #56d364; }
+.reviews-jobline.is-dropped { color: #8b949e; }
+.runs-state span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.runs-compare { margin-top: 4px; color: #d2a8ff; font-size: 11.5px; }
+.runs-pr { margin-top: 6px; }
+/* A card's buttons always show: each is one of the run's Telegram actions */
+.runs-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.reviews-card .runs-actions { margin-top: 8px; padding-top: 8px; border-top: 1px solid #21262d; }
+.reviews-card.open .runs-actions { display: none; }  /* its panel has them */
+.review-result.is-taken { color: #56d364; border-color: #2ea043; }
+.runs-take { margin-top: 14px; }
+.runs-take-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: #c9d1d9; font-size: 12px; }
+.runs-take-result { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.runs-reply { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.runs-reply textarea { width: 100%; resize: vertical; }
+.runs-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; }
+.runs-facts dt { color: #8b949e; }
+.runs-facts dd { margin: 0; color: #c9d1d9; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .reviews-board.runs-board { grid-template-columns: minmax(0, 1fr); }  /* the columns stack, In progress first */
+}
+
 /* ── Comparison tab: the tally of verdicts, then one row per comparison ── */
 .comparison-view { padding: 12px 16px 32px; }
 .comparison-tally { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }

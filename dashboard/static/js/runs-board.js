@@ -1,0 +1,211 @@
+// runs-board.js — the Tickets view's model: which column a skill run is in and in what order, a card's lines, its
+// buttons, the card and the panel as HTML. Pure functions of the /api/runs cards: no DOM and no fetch, so Node can
+// test them (tests/js/runs-board.test.mjs). runs.js draws the board and answers every press on its card.
+// Every value of a card came from a session, a ticket or a forge: it is escaped, and every attribute is double-quoted
+// (esc does not escape ').
+
+import { esc } from './helpers.js';
+import { resultLineHtml } from './reviews-board.js';
+
+export { resultLineHtml };
+
+export const COLUMNS = [{ key: 'progress', title: 'In progress' }, { key: 'done', title: 'Done' }];
+
+const STEPS = { read: 'the reader reads the plan', answer: 'the author answers', relay: 'the stop is on its way' };
+const BUTTONS = [['approve', 'Approve'], ['drop', 'Drop'], ['close', 'Close'], ['take', 'Take again']];
+const KEY = /^[A-Z][A-Z0-9_]*-[0-9]+$/;  // a Jira key, as the take route checks it
+
+const ms = iso => Date.parse(iso) || 0;
+const pad = n => String(n).padStart(2, '0');
+
+// Only a web address goes into an href: a URL from a tracker or a forge could be anything.
+const webUrl = url => (/^https?:\/\//.test(String(url ?? '')) ? String(url) : '');
+
+// In progress: the runs that wait for the operator first, the longest wait on top, then the others, the oldest first.
+// Done: the newest first.
+export function boardColumns(cards) {
+  const cols = { progress: [], done: [] };
+  for (const card of cards) cols[card.column === 'done' ? 'done' : 'progress'].push(card);
+  const you = card => (card.waits_for === 'you' ? 0 : 1);
+  cols.progress.sort((a, b) => you(a) - you(b) || ms(a.since) - ms(b.since));
+  cols.done.sort((a, b) => ms(b.since) - ms(a.since));
+  return cols;
+}
+
+function localClock(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? '' : `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// The card's one line of state.
+export function stateLine(card, now) {
+  if (card.sending) return 'its message is going out to Telegram';
+  switch (card.state) {
+    case 'queued': return 'queued';
+    case 'running':
+      if (card.phase === 'review') {
+        return card.review_step ? `plan review: ${STEPS[card.review_step] || card.review_step}` : 'plan review';
+      }
+      return card.phase ? `working: ${card.phase}` : 'working';
+    case 'gates': return 'gates';
+    case 'deferred': return localClock(card.retry_at) ? `deferred until ${localClock(card.retry_at)}` : 'deferred';
+    case 'waiting': return 'asked you';
+    case 'stopped': return card.reason ? `stopped: ${card.reason}` : 'stopped by the skill';
+    case 'interrupted': return 'interrupted by a restart';
+    case 'no_change': return card.outcome ? `no change: ${card.outcome}` : 'no change';
+    case 'pr_open': return `${card.compared ? 'draft PR' : 'PR'}${card.pr_number ? ` #${card.pr_number}` : ''}`;
+    case 'dropped': case 'failed': return card.reason ? `${card.state}: ${card.reason}` : card.state;
+    default: return String(card.state ?? '');
+  }
+}
+
+// A compared run is ended by its comparison's verdict, a tap in Telegram: no Close on its card, this line instead.
+export function compareLine(card) {
+  return card.compared && card.comparison !== 'closed' ? 'compared — the verdict is a Telegram tap' : '';
+}
+
+function duration(since, now) {
+  const t = Date.parse(since);
+  if (isNaN(t)) return '';
+  const minutes = Math.max(0, Math.floor((now - t) / 60000));
+  if (minutes < 60) return `${minutes} min`;
+  return minutes < 48 * 60 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 1440)} d`;
+}
+
+// Whose move it is and since when; '' for a Done card.
+export function moveText(card, now) {
+  const who = { you: 'waiting for you', cleave: 'working' }[card.waits_for];
+  if (!who) return '';
+  const since = duration(card.since, now);
+  return since ? `${who} · ${since}` : who;
+}
+
+// The card's buttons, from what the server offers. A reply is the panel's box, not a button.
+export function buttonsOf(card) {
+  const offers = card.offers || [];
+  return BUTTONS.filter(([action]) => offers.includes(action)).map(([action, label]) => (action === 'drop'
+    ? { action, label, confirm: `Drop ${card.ticket_id}? Nothing more is pushed.` } : { action, label }));
+}
+
+// The run's PR: the Reviews view at its repo when reviewer mode serves it, else the PR on the forge; null without a
+// PR or a web address.
+export function prLink(card) {
+  if (!card.pr_number) return null;
+  if (card.pr_in_reviews) return { href: `#/reviews/${card.scope}`, text: `PR #${card.pr_number} → Reviews` };
+  const url = webUrl(card.pr_url);
+  return url ? { href: url, text: `PR #${card.pr_number}` } : null;
+}
+
+function linkHtml(cls, href, text, fk) {
+  if (!href) return `<span class="${cls}">${esc(text)}</span>`;
+  const external = href.startsWith('#') ? '' : ' target="_blank" rel="noopener noreferrer"';
+  return `<a class="${cls}" href="${esc(href)}"${external} data-fk="${esc(fk)}">${esc(text)}</a>`;
+}
+
+function buttonsHtml(card, where) {
+  return buttonsOf(card).map(b => `<button class="reviews-btn${b.action === 'approve' ? ' primary' : ''}"
+    data-run-act="${b.action}" data-run-id="${esc(card.id)}" data-version="${esc(card.version)}"
+    data-fk="${where}:${b.action}:${esc(card.id)}">${esc(b.label)}</button>`).join('');
+}
+
+// The line's colour: whose move it is, or how the run ended.
+function tone(card) {
+  if (card.state === 'pr_open') return 'is-pr';
+  if (card.state === 'failed' || card.state === 'dropped') return `is-${card.state}`;
+  if (card.waits_for === 'you') return 'is-you';
+  return card.state === 'queued' || card.state === 'deferred' ? `is-${card.state}` : 'is-running';
+}
+
+function linesHtml(card, now) {
+  const compare = compareLine(card);
+  const pr = prLink(card);
+  return `<div class="reviews-jobline runs-state ${tone(card)}"><span class="reviews-dot"></span><span>${
+    esc(stateLine(card, now))}</span></div>${compare ? `<div class="runs-compare">${esc(compare)}</div>` : ''}${
+    pr ? `<div class="runs-pr">${linkHtml('reviews-num', pr.href, pr.text, `pr:${card.id}`)}</div>` : ''}`;
+}
+
+// A result as its card shows it: the first line only (the panel shows it whole).
+function cardResult(result) {
+  const [first, ...rest] = String(result.text ?? '').split('\n');
+  return { ...result, text: rest.some(line => line.trim()) ? `${first} …` : first };
+}
+
+function since(card, now) {
+  const move = moveText(card, now);
+  if (move) return move;
+  const ago = duration(card.since, now);
+  return ago ? `${ago} ago` : '';
+}
+
+// One card. `view`: {now, result (the last press's {state, text} on this card, or Working… while it waits)}.
+export function cardHtml(card, view) {
+  const url = webUrl(card.ticket_url);
+  const buttons = buttonsHtml(card, 'card');
+  const result = view.result ? resultLineHtml(cardResult(view.result)) : '';
+  return `<article class="reviews-card runs-card" tabindex="0" data-run-card="${esc(card.id)}" data-fk="row:${esc(card.id)}">
+    <div class="reviews-card-head">${linkHtml('reviews-ticket', url, card.ticket_id, `tk:${card.id}`)}<span
+      class="reviews-flag">${esc(card.skill)}</span></div>
+    <div class="reviews-card-title">${linkHtml('runs-title', url, card.summary || card.ticket_id, `title:${card.id}`)}</div>
+    ${linesHtml(card, view.now)}
+    <div class="reviews-card-foot"><span class="reviews-move">${esc(since(card, view.now))}</span></div>
+    ${result}${buttons ? `<div class="runs-actions">${buttons}</div>` : ''}
+  </article>`;
+}
+
+function whenText(iso) {
+  const d = new Date(iso);
+  if (!iso || isNaN(d)) return String(iso ?? '');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${localClock(iso)}`;
+}
+
+function factsHtml(detail) {
+  const facts = [
+    ['Skill', detail.skill], ['Model', detail.model], ['Phase', detail.phase], ['Turns', detail.turns],
+    ['Tokens', `${detail.tokens_in ?? 0} in · ${detail.tokens_out ?? 0} out`], ['Started', whenText(detail.started_at)],
+    ['Repo', detail.scope], ['Notes', detail.notes_dir],
+  ].filter(([, value]) => value !== '' && value != null);
+  return `<dl class="runs-facts">${facts.map(([name, value]) => `<dt>${name}</dt><dd>${esc(value)}</dd>`).join('')}</dl>`;
+}
+
+// The panel of one run, from its detail. `view`: {now, result (the last press's, all of it), draft (the reply box's
+// text, kept across redraws)}.
+export function panelHtml(detail, view) {
+  const url = webUrl(detail.ticket_url);
+  const buttons = buttonsHtml(detail, 'panel');
+  const message = detail.has_text && detail.text
+    ? `<pre class="report-content">${esc(detail.text)}</pre>${detail.shown_at
+      ? `<div class="reviews-sub">sent ${esc(whenText(detail.shown_at))}</div>` : ''}`
+    : '<div class="reviews-empty">No copy is kept here: the message is in Telegram.</div>';
+  const reply = (detail.offers || []).includes('reply')
+    ? `<div class="review-sec"><h4>Reply</h4><form class="runs-reply" data-run-reply="${esc(detail.id)}"
+      data-version="${esc(detail.version)}">
+      <textarea class="reviews-search" name="reply" rows="3" data-fk="reply:${esc(detail.id)}"
+        aria-label="Reply to the session">${esc(view.draft || '')}</textarea>
+      <button class="reviews-btn primary" type="submit">Send</button></form></div>` : '';
+  return `<div class="review-panel-head">
+    <div class="review-panel-row"><button class="reviews-btn ghost" data-run-close data-fk="close">← Back</button>
+      ${linkHtml('reviews-ticket', url, detail.ticket_id, `tk:panel:${detail.id}`)}<span class="reviews-flag">${
+      esc(detail.skill)}</span></div>
+    <h3 class="review-panel-title" id="run-panel-title">${esc(detail.summary || detail.ticket_id)}</h3>
+    ${linesHtml(detail, view.now)}
+    <div class="review-panel-row"><span class="review-panel-move">${esc(since(detail, view.now))}</span>
+      <span class="review-spacer"></span>${buttons ? `<div class="runs-actions">${buttons}</div>` : ''}</div>
+  </div>
+  ${view.result ? `<div class="review-sec">${resultLineHtml(view.result)}</div>` : ''}
+  <div class="review-sec"><h4>The newest message</h4>${message}</div>
+  ${reply}
+  <div class="review-sec"><h4>Facts</h4>${factsHtml(detail)}</div>`;
+}
+
+// The keys typed in the take field: split on commas, spaces and new lines, upper-cased, each once; junk dropped.
+export function takeKeys(text) {
+  const keys = String(text ?? '').split(/[\s,;]+/).map(key => key.toUpperCase()).filter(key => KEY.test(key));
+  return [...new Set(keys)];
+}
+
+// The take route's answer under the field: the keys taken, then each refusal as the server worded it.
+export function takeAnswerHtml(answer) {
+  const taken = answer.taken || [];
+  return (taken.length ? resultLineHtml({ state: 'taken', text: taken.join(', ') }) : '')
+    + (answer.refused || []).map(line => resultLineHtml({ state: 'refused', text: line })).join('');
+}

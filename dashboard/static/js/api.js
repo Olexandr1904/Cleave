@@ -198,3 +198,26 @@ export async function reviewAction(scope, number, jobId, body) {
 export async function reviewConfirm(id, yes) {
   return postReview('/api/reviews/confirm', { confirmation: id, yes });
 }
+
+// The Tickets view's cards: {runs, take}; null when the daemon has no skill flow (the routes do not exist).
+export async function loadRuns(older = false) {
+  const resp = await fetch(older ? '/api/runs?older=1' : '/api/runs');
+  if (resp.status === 404) return null;
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  return resp.json();
+}
+
+// One run's card with the panel's detail; a run not known is an error ("run not known").
+export async function loadRun(id) {
+  return getReview(`/api/runs/run?id=${encodeURIComponent(id)}`);
+}
+
+// A press on a card: {id, what: approve|drop|reply|close, version, text?} → {state, text, card}.
+export async function runAct(body) {
+  return postReview('/api/runs/act', body);
+}
+
+// The board's take: {taken, refused}.
+export async function takeTickets(keys) {
+  return postReview('/api/runs/take', { keys });
+}

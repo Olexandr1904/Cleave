@@ -6,7 +6,10 @@
 import { loadRun, loadRuns, runAct, takeTickets } from './api.js';
 import { showConfirmDialog } from './actions.js';
 import { esc } from './helpers.js';
-import { COLUMNS, boardColumns, buttonsOf, cardHtml, panelHtml, resultLineHtml, takeAnswerHtml, takeKeys } from './runs-board.js';
+import {
+  COLUMNS, boardColumns, cardHtml, draftAfterAnswer, dropConfirm, nextDraft, panelHtml, replyVersion, resultLineHtml,
+  takeAnswerHtml, takeKeys,
+} from './runs-board.js';
 
 const VIEW_HTML = `<div class="reviews-view runs-view">
   <div class="reviews-main">
@@ -33,7 +36,8 @@ let available = true;    // false when the daemon has no skill flow (a 404)
 let takeOn = false;      // the overview's `take`: the field under the board is drawn
 let older = false;       // "show older": the newest 200 Done cards instead of the last seven days
 let openId = null;       // the run in the side panel; null while it is closed
-let draft = '';          // the reply box's text, kept across the panel's redraws
+const NO_DRAFT = { text: '', version: '' };
+let draft = NO_DRAFT;    // the reply box's {text, version typed against}, kept across the panel's redraws
 let listLoads = 0;       // a newer load makes an older one's answer stale
 let panelLoads = 0;
 let taking = false;
@@ -141,7 +145,7 @@ async function paintPanel(view) {
 }
 
 function openRun(view, row) {
-  if (openId !== row.dataset.runCard) draft = '';
+  if (openId !== row.dataset.runCard) draft = NO_DRAFT;
   openId = row.dataset.runCard;
   paintList(view);
   paintPanel(view);  // Back is drawn before it awaits the detail
@@ -151,7 +155,7 @@ function openRun(view, row) {
 function closePanel(view) {
   const id = openId;
   openId = null;
-  draft = '';
+  draft = NO_DRAFT;
   paintList(view);
   paintPanel(view);
   view.querySelector(`[data-run-card="${CSS.escape(id || '')}"]`)?.focus();
@@ -199,10 +203,10 @@ async function press(view, id, what, version, text) {
     shown = { state: answer.state, text: answer.text };
     // The run as it is now: a refused press redraws its card at once (the reload follows).
     if (answer.card) cards = cards.map(c => (c.id === id ? answer.card : c));
-    if (what === 'reply' && answer.state === 'done' && openId === id) draft = '';
   } catch (err) {
     shown = { state: 'failed', text: String(err.message || err) };
   }
+  if (what === 'reply' && openId === id) draft = draftAfterAnswer(draft, shown.state);
   await finish(id, shown);
 }
 
@@ -223,8 +227,8 @@ async function takeAgain(view, id, ticket) {
 function onAct(view, btn) {
   const id = btn.dataset.runId;
   const what = btn.dataset.runAct;
-  const card = cards.find(c => c.id === id);
   if (what === 'take') {
+    const card = cards.find(c => c.id === id);
     if (card) takeAgain(view, id, card.ticket_id);
     else {
       results.set(id, { state: 'refused', text: 'This card left the board: nothing was sent.' });
@@ -233,9 +237,9 @@ function onAct(view, btn) {
     return;
   }
   const version = btn.dataset.version;
-  const button = card && buttonsOf(card).find(b => b.action === what);
-  if (button && button.confirm) {
-    showConfirmDialog(button.confirm, '', button.label, () => press(view, id, what, version));
+  if (what === 'drop') {
+    // Every Drop asks first, from the pressed button alone: the list's copy of the card may be older than the panel's.
+    showConfirmDialog(dropConfirm(btn.dataset.ticket), '', 'Drop', () => press(view, id, what, version));
     // The dialog takes the focus: Enter on the button behind it would open a second one.
     document.querySelector('.dialog-overlay #dlg-cancel')?.focus();
   } else {
@@ -243,7 +247,8 @@ function onAct(view, btn) {
   }
 }
 
-// The panel's Send: the reply, with the version the panel was drawn with.
+// The panel's Send: the reply, with the version it was typed against (replyVersion): a newer question shown since makes
+// the server refuse it as stale, the text staying in the box.
 function onReply(view, form) {
   const id = form.dataset.runReply;
   const text = form.elements.reply.value;
@@ -252,7 +257,7 @@ function onReply(view, form) {
     paintNow(view, id);
     return;
   }
-  press(view, id, 'reply', form.dataset.version, text);
+  press(view, id, 'reply', replyVersion(draft, form.dataset.version), text);
 }
 
 // The field under the board: the keys typed, taken; the taken keys and each refusal under it.
@@ -335,12 +340,14 @@ function mount(content) {
   const view = content.querySelector('.runs-view');
   cards = [];
   openId = null;
-  draft = '';
+  draft = NO_DRAFT;
   view.querySelector('[data-run-older]').checked = older;
   view.addEventListener('click', e => onClick(view, e));
   view.addEventListener('submit', e => onSubmit(view, e));
   view.addEventListener('change', e => onChange(view, e));
-  view.addEventListener('input', e => { if (e.target.name === 'reply') draft = e.target.value; });
+  view.addEventListener('input', e => {
+    if (e.target.name === 'reply') draft = nextDraft(draft, e.target.value, e.target.form.dataset.version);
+  });
   if (!keysBound) {
     document.addEventListener('keydown', onKey);
     PHONE.addEventListener('change', () => {

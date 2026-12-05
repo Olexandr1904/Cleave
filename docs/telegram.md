@@ -84,7 +84,7 @@ Fixed commands pause and resume the ticket pipeline and reviewer mode, show the 
 | `reviews pause` / `reviews start` | Pause / resume reviews globally |
 | any of the above + a repo id, e.g. `tickets pause app` or `reviews start acme/app` | Same, for one repo (`repo` or `project/repo`) |
 | `status`, `/status` | The switch block (tickets and reviews, global and per repo), then the pipeline summary (see [The status summary](#the-status-summary)) |
-| `status ACME-12`, `/status 12` | The ticket's detail: stage, branch, Jira URL, PR URL, iteration counts, what blocked it |
+| `status ACME-12`, `/status 12` | The ticket's detail: stage, branch, Jira URL, PR URL, iteration counts, what blocked it; for a ticket with no staged workspace, its [skill run](skill-flow.md#status) that has not ended |
 | `retry ACME-12`, `/retry 12` | Re-run a BLOCKED, FAILED or DEFERRED ticket from the furthest stage its reports show it reached (back to the judge that blocked it) |
 | `retry ACME-12 from <stage>` | Re-run it from that stage: `analysis`, `plan_review`, `dev`, `scope_check` (or `scope check`), `code_review`, `qa`, `push` (or `pushed`) |
 
@@ -137,6 +137,26 @@ The line under a blocked ticket is the first line of its escalation's question (
 | **Skip** | Past the stage it stopped at, to the next one, as the `skip` reply to its escalation |
 
 A tap on a ticket that runs again (or cannot go there from where it is) answers `ACME-1 is DEV now: nothing was done.`
+
+On a daemon with the [skill flow](skill-flow.md), the summary ends with a block of the skill runs: those that wait for you, a line each with what it waits on (`a question`, `stopped: <reason>`, `stopped by the skill`, `interrupted by a restart`, `no change: <outcome>`), and those that work, by key on one line. A run with a PR is not counted. No block when no run waits or works; `Skill runs: not read (<error>)` when the runs cannot be read.
+
+```
+Skill runs
+Waiting for you (2):
+  ACME-1 — a question
+  ACME-2 — stopped: gates still failing after 2 rounds: test
+Working (1): ACME-3
+```
+
+`status ACME-5` for a ticket with no staged workspace answers for its newest run that has not ended, with no buttons:
+
+```
+ACME-5 — Add the login page
+
+Skill run: waiting
+Waiting for you: a question
+Since: 2026-12-05 10:00 UTC
+```
 
 ---
 

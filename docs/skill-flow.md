@@ -292,7 +292,7 @@ Send `analyze ACME-1` (or `pick up ACME-1`; several keys at once work too; a [fr
 
 The take's steps are the scan's, but it differs in four ways: it runs again a ticket whose runs have all ended (`dropped` or `failed`); it ignores skips, workspace directories and Cleave's PR comment; it ignores the project's queue limit (`max_concurrent_tickets`); and it needs no trigger label and ignores the ignore labels. It refuses a ticket that has a run that has not ended, or an active staged workspace, under any repo of its project.
 
-A ticket with a `pr_open` run cannot be run again with `analyze`: that run never ends, since neither Approve nor Drop is taken in that state. A `no_change` run takes no Drop either; a reply sets it working again, and Drop is taken from its next message that carries the button.
+A ticket with a `pr_open` run cannot be run again with `analyze`: that run never ends, since neither Approve nor Drop is taken in that state. A `no_change` run takes no Drop either; a reply sets it working again, and Drop is taken from its next message that carries the button. Or close it on the dashboard ([The run's card on the dashboard](#the-runs-card-on-the-dashboard)): it ends as `dropped`.
 
 The answer has `Queued 1 ticket(s) for analysis: ACME-1` for the keys taken and `Could not queue:` for the others, each refused key on a line of its own, `  - ACME-1: <reason>`; one answer can hold both. The reasons:
 
@@ -350,9 +350,15 @@ The status line and the `Gates:` line are as on `both`. The other lines vary:
 
 Three of a run's messages promise a comparison on `both`. On `skill` they read as the rows marked `skill` in the [message table](#messages) show: a result on its way to the PR says `(commit, gates, PR)` and `Next: the PR message.`; a run with no change closes with `A reply resumes the session with what you add.`; a failed run closes with `The run has ended. Send "analyze ACME-1" to run the ticket again.`, or, when its PR was opened before it failed, `The run has ended; its PR stands: <url>. Send "analyze ACME-1" to run the ticket again: that opens another PR.` With the PR message above, every other message is as on `both`.
 
-### No dashboard card yet
+### The run's card on the dashboard
 
-A ticket on a `skill` repo has no card on the dashboard yet: it has no workspace for the Board view and no comparison for the Comparison section. Follow it in Telegram, or list the runs with the query in [Where things live on the host](#where-things-live-on-the-host).
+A run has a card in the dashboard's [Tickets view](dashboard.md#tickets-view), on a repo on `skill` as on `both`: **In progress** while it works or waits for you, **Done** once it has its PR, is dropped or has failed. The card has the buttons of the run's Telegram message, by the same rules ([Replies and buttons](#replies-and-buttons)), and shows the run's newest message as Telegram got it. A run stored before this version of Cleave has no text on its card: its message is in Telegram. The Board view shows no run: it has the staged flow's workspaces only.
+
+- A run with a PR goes to Done and stays there: Cleave does not follow it to its merge. From there the PR is run from the [Reviews view](dashboard.md#reviews-view): the card links there when reviewer mode serves the repo, else to the PR on the forge.
+- A run that ended without a change (`no_change`) stays In progress until you reply to it or close it. **Close** is the dashboard's alone (the run's Telegram message has no such button): the run becomes `dropped` with the reason `closed by the operator`, its worktree is removed as any dropped run's, and nothing is written to the tracker. A compared run has no Close: its comparison's verdict ends it, and the verdict stays a tap in Telegram.
+- The field under the board takes tickets by key, as `analyze` does on a repo on `skill` ([Taking a ticket by hand](#taking-a-ticket-by-hand)), and a Done card that was dropped or failed has **Take again**. Both are there only when the daemon serves a repo on `skill`: on a daemon whose repos are on `both`, tickets are taken as before, by the staged poll and by `analyze` in Telegram.
+
+To list every run, whatever its age, use the query in [Where things live on the host](#where-things-live-on-the-host).
 
 ### Moving a repo between the flows
 
@@ -455,7 +461,9 @@ At start the runner waits for the first round of credential checks (two minutes 
 | `no_change` | The skill finished with nothing to change. Final, unless you reply. |
 | `pr_open` | The PR is open (a draft on `both`). Final. |
 | `failed` | An error in Cleave itself. Final. |
-| `dropped` | You dropped it, or a comparison verdict other than skill ended it (`comparison verdict: staged`). Final. |
+| `dropped` | You dropped it (or closed it on the dashboard), or a comparison verdict other than skill ended it (`comparison verdict: staged`). Final. |
+
+On the dashboard's [Tickets view](dashboard.md#tickets-view), a run's card is **In progress** in `queued`, `running`, `gates`, `deferred`, `waiting`, `stopped`, `interrupted` and `no_change`, and **Done** in `pr_open`, `dropped` and `failed`.
 
 A run moves through four steps: work, commit, gates, push. A manual run of a Cleave skill also has a review step, from the turn that ends in its stop before code until you get that stop's message ([Plan review](#plan-review)). It parks in the step it stopped at, and Approve continues it from there.
 
@@ -501,7 +509,7 @@ Every message starts with the ticket and the skill, `ACME-1 · skill run (fix-th
 
 The first line says what happened and whether you need to do anything now: `waiting for you` when the run waits for a reply or a tap, `nothing to do now` when nothing you could send would move it. Only the last part of a long message carries the closing line and the buttons, so the first line says this on its own. The closing line says what a reply and each button do in the run's state or, when there is nothing to do, what Cleave does next and which message comes next.
 
-**Language.** Cleave's own lines, in a run's messages, the comparison's, the answers to your replies and taps, and the button labels, follow the project's `telegram.language` (`en` or `uk`; `global.yaml`'s when the project sets none; see [telegram.md](telegram.md#language)). An answer about no run or comparison Cleave knows follows the chat's language. The skill's own text is translated when the message is sent, as other model-written text is (see [telegram.md](telegram.md#language)): once, before its first part goes out, and kept with the run, so a resend sends the same parts. The session itself still writes English, and so do its files, commits and PR description. Sent as they are, never translated: the status line (the first line of the skill's text, when it is the status line for the ticket, goes out as the skill wrote it; only the rest of the text is translated), a run's outcome, and every reason (git, forge and gate output, why a run or a verdict stopped). In Ukrainian the two sides keep their names `staged` and `skill`, as in the config. The tables below give the English. Text written to the forge and the tracker, the stored texts and the dashboard stay English.
+**Language.** Cleave's own lines, in a run's messages, the comparison's, the answers to your replies and taps, and the button labels, follow the project's `telegram.language` (`en` or `uk`; `global.yaml`'s when the project sets none; see [telegram.md](telegram.md#language)). An answer about no run or comparison Cleave knows follows the chat's language. The skill's own text is translated when the message is sent, as other model-written text is (see [telegram.md](telegram.md#language)): once, before its first part goes out, and kept with the run, so a resend sends the same parts. The session itself still writes English, and so do its files, commits and PR description. Sent as they are, never translated: the status line (the first line of the skill's text, when it is the status line for the ticket, goes out as the skill wrote it; only the rest of the text is translated), a run's outcome, and every reason (git, forge and gate output, why a run or a verdict stopped). In Ukrainian the two sides keep their names `staged` and `skill`, as in the config. The tables below give the English. Text written to the forge and the tracker, the stored texts and the dashboard stay English, but for the run's newest message, which its dashboard card shows as Telegram got it.
 
 | When | Message | Buttons |
 |---|---|---|
@@ -560,6 +568,22 @@ A run `stopped` or `interrupted` in its review step takes Approve and a text rep
 Every reply and tap gets one answer: what was done (`ACME-1 · Approved — the session goes on.`, `ACME-1 · Got it — the session continues with your reply.`, `ACME-1 · Continuing from the gates step.`, `ACME-1 · Dropped. Nothing was pushed.`), or why nothing was (the run is working or finished, that is not its newest message, its newest has not gone out yet, the reply is too old). So a second Approve (a typed `ok`, or a tap on a message from before this version of Cleave, which keeps its buttons) is answered that the run is working, and nothing is done twice. On a live message Approve is gone after the first tap, and Drop alone stays (below). The answer is a line of the log of the run's [live message](#messages), without the ticket key (`— 23:06 Approved — the session goes on.`), whichever of the run's messages you replied to. It is a reply to your message, as above, when it has more than one line or 200 characters, when the run's own message is not the live one (a message sent before live messages, say), or when that message cannot show it whole (see [Live messages](telegram.md#live-messages)).
 
 After Approve or a reply, the message that asked keeps **Drop** alone while the run can still be dropped (a tap on it while the run works is answered so), and the run's next message replaces it. After **Drop** the run is final: the message stays, with no buttons and the `Dropped. …` line in its log. Only the message that asked changes: a newer message of the run keeps its own buttons.
+
+**From the dashboard.** Approve, Drop and a reply on a run's card in the [Tickets view](dashboard.md#tickets-view) go by the same rules and the table above, and give the same answers, in English on the card. One rule differs: in place of the run's newest message, a press is held by the card it was made on, which carries the time the run entered its state; a run that has changed state since is refused (`The run has moved on since this card was drawn; nothing was done.`). So a reply sent from the dashboard has no age limit. Approve also needs the run's message that asks to be out in Telegram. The card adds **Close** for a `no_change` run that is not compared: the run ends as `dropped` (`closed by the operator`), answered `Closed. Nothing was pushed.` or with Drop's words for a pushed branch. A press that did something gets one line in the log of the run's live message, in the run's language: `🖥 Dashboard: Approve — Approved — the session goes on.`
+
+### `/status`
+
+The summary of [`/status`](telegram.md#the-status-summary) ends with a block of the runs that wait for you, with each one's key and what it waits on, and the runs that work, by key on one line. A run with a PR is not counted: nothing there tells an open PR from a merged one.
+
+```
+Skill runs
+Waiting for you (2):
+  ACME-1 — a question
+  ACME-2 — stopped: gates still failing after 2 rounds: test
+Working (1): ACME-3
+```
+
+`status ACME-5` answers for a run of the ticket that has not ended (its newest) when no staged workspace has the key: its state, what it waits on or `Working`, its PR, and since when it is in its state, with no buttons (the run's message has them). When the runs cannot be read, the answer says `Skill runs: not read (<error>)`.
 
 ## What Cleave checks before it publishes
 
@@ -729,7 +753,7 @@ A repo's environment file is not under this directory: it sits in the config dir
 
 The courier is a small bare repository of Cleave's own, next to the checkout. It borrows the checkout's objects and is made anew once per prepare and once per push. Both go through it, so the git calls that carry the token never read the checkout's own `.git/config`, which the session can write. Cleave removes and remakes only a courier it made (it holds a `cleave-courier` file); anything else at that path stops the run until you remove it.
 
-To list the runs and why each parked (the dashboard shows the comparisons, not the runs):
+To list every run and why each parked (the dashboard's [Tickets view](dashboard.md#tickets-view) shows the Done runs of the last seven days only, at most 50, or the newest 200):
 
 ```bash
 sqlite3 -readonly ~/CleaveData/reviewer/reviewer.db \
@@ -769,7 +793,9 @@ A restart does not stop a verdict: the next start carries out a `deciding` compa
 - **A `both` repo skipped at start while another repo is served.** Its open comparisons' staged workspaces stay parked as compared until the repo is served again; only a warning at start says so.
 - **Worktrees.** Only the worktree of a dropped run, of the skill run a verdict chose (released), or of a run on `skill` whose PR is open (released at once), is removed, never forced, and only when no other run of the ticket that has not ended works there; when git refuses (changes, untracked files) it stays and you get a line. The worktree of a run that ends any other way stays in the checkout until you remove it (`git -C <checkout> worktree remove <path>`).
 - **A dropped or released run's local branch stays in the checkout.** Removing the worktree does not delete its branch.
-- **A ticket with a `pr_open` run is not run again.** `analyze` refuses it (`already has a run (pr_open)`), and nothing ends such a run: neither Approve nor Drop is taken in that state. A `no_change` run is dropped only after a reply has set it working again (see [Taking a ticket by hand](#taking-a-ticket-by-hand)).
+- **A ticket with a `pr_open` run is not run again.** `analyze` refuses it (`already has a run (pr_open)`), and nothing ends such a run: neither Approve nor Drop is taken in that state. A `no_change` run is dropped only after a reply has set it working again (see [Taking a ticket by hand](#taking-a-ticket-by-hand)), or, when it is not compared, closed on the dashboard ([The run's card on the dashboard](#the-runs-card-on-the-dashboard)).
+- **A run with a PR is not followed to its merge.** Its card goes to Done on the dashboard and stays there, whether the PR is open, merged or closed; the PR is followed in the Reviews view when reviewer mode serves its repo.
+- **The board's take never starts the staged flow.** A key the dashboard's take field (or Take again) cannot route to a repo on `skill` is refused (`ACME-1: not found, or its repo is not on the skill flow`); send `analyze ACME-1` in Telegram for it.
 - **Other open PRs.** The open PRs that carry the ticket key, listed in the host notes, are read from one page of 100 open PRs (merge requests on GitLab).
 - **Switched off.** When the daemon serves no repo (none on `both` or `skill`, every such repo skipped at start, or a dry run) but Telegram is on, a reply to an old skill-run or comparison message, and a tap on one of their buttons, is answered `The skill flow is off on this daemon; nothing was done.` in the chat's language, and is never read as a command. This holds once the daemon's database has any skill-run or comparison message; a daemon that never sent one reads every reply as before.
 - **The look for a repo's own skills can say "none" wrongly in two rare cases.** `/add-project` reads `.claude` through the forge's API: on GitHub, a `.claude` of more than 1,000 entries (the most the forge lists for a directory) may hide its `skills`; on GitLab, a `.claude` that is a symbolic link to a directory is not listed. After "none" the agent asks no skill question and writes Cleave's two; when you know the repo has skills of its own, set `bug_skill` and `task_skill` in the repo's YAML by hand.

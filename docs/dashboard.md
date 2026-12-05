@@ -15,7 +15,7 @@ The dashboard runs in-process with the daemon — when you start Cleave (`./run.
 - **Disable:** `dashboard.enabled: false` in `global.yaml`
 - **Who can reach it:** `dashboard.allowed_networks`, a list of CIDR ranges. Default: `["127.0.0.0/8", "::1/128", "100.64.0.0/10", "fd7a:115c:a1e0::/48"]` (the host itself and the Tailscale ranges). A peer outside the list gets `403 Forbidden`, whatever `dashboard.host` binds to. Add a range to open the dashboard to another network
 - **Which names it answers:** a request must name the dashboard (its `Host` header) by an IP address, `localhost`, a Tailscale name (`*.ts.net`), this machine's hostname in full or short (`box.local` or `box`), or a name in `dashboard.allowed_hosts` (a list, default empty); any other `Host`, or none, gets `403 Forbidden`. That stops a DNS-rebinding page, whose own name points at this host, from reaching the dashboard through the operator's browser. Add a name to reach the dashboard by another DNS name. Checked with `allowed_networks`
-- **Cross-site writes:** on every route, a write (`POST`/`PUT`/`PATCH`/`DELETE`) whose `Origin` or `Sec-Fetch-Site` header names another site is refused with `403 cross-site request refused`. The reviews routes (`/api/reviews/…`) and `PUT /api/settings/telegram-language` also refuse a body not sent as `Content-Type: application/json`, which another site's page cannot send without a CORS preflight. curl, which sends neither header, passes
+- **Cross-site writes:** on every route, a write (`POST`/`PUT`/`PATCH`/`DELETE`) whose `Origin` or `Sec-Fetch-Site` header names another site is refused with `403 cross-site request refused`. The reviews routes (`/api/reviews/…`), the Tickets view's writes (`/api/runs/…`) and `PUT /api/settings/telegram-language` also refuse a body not sent as `Content-Type: application/json`, which another site's page cannot send without a CORS preflight. curl, which sends neither header, passes
 - **Database:** `dashboard.db_path` (default `data/events.db`) — SQLite event store
 - **Auto-refresh:** every 30 s, toggle off via the **Auto (30s)** checkbox
 - **URL hash routing:** the active view is saved in the URL hash, so refreshing keeps you on the same page
@@ -26,7 +26,7 @@ If `projects` is empty when the daemon starts, the dashboard still comes up so y
 
 ## Sidebar
 
-- **Board** / **Reviews** / **Event Log** / **Settings** — top-level navigation
+- **Tickets** / **Board** / **Reviews** / **Event Log** / **Settings** — top-level navigation
 - **Projects** — auto-derived from workspaces and configured projects; click one to filter the Board to that project
 - **Daemon** — live status block: mode (auto/manual), uptime, current global model
 
@@ -96,6 +96,100 @@ Credentials are re-checked in the background every 15 minutes, and immediately a
 - `⚠️ <label>: no access (HTTP 403). <fix>`
 - `✅ <label>: working again.`
 - `⏳ The claude login on the host expires 2026-11-24 12:00. Log in again on the host in a GUI terminal.`
+
+---
+
+## Tickets view
+
+**Tickets** in the sidebar (`#/tickets`) has a card for every [skill run](skill-flow.md), of a repo on `ticket_flow: skill` or `both`: what it is doing, whose move it is, and the buttons of its Telegram message. Each press is answered on its card. The view refreshes with the toolbar's **Refresh** and **Auto (30s)**, and after every press; the Board's **Hide done** and **+ New Project** are not shown on it. On a daemon that serves no repo on `skill` or `both` it says `This daemon runs no skill flow: there are no skill runs to show.`
+
+The [Board view](#board-view) is unchanged: it shows the staged flow's workspaces, and no skill run.
+
+### Columns
+
+| Column | A run is in it in the states | Order |
+|---|---|---|
+| **In progress** | `queued`, `running`, `gates`, `deferred`, `waiting`, `stopped`, `interrupted`, `no_change` | the runs that wait for you (`waiting`, `stopped`, `interrupted`, `no_change`) first, the longest wait on top; then the working ones, the oldest first |
+| **Done** | `pr_open`, `dropped`, `failed` | the newest first |
+
+The times are when the run entered its state, not its last save. A run stored before this version of Cleave has no such time and goes by its last save, which the worktree sweep can move: such an old Done run can come back into the window once.
+
+In progress has no time limit: every run there waits for someone. Done shows the runs that got there in the last seven days, at most 50; **show older**, above the board, shows the newest 200 Done runs whatever their age. An empty column says `Nothing in progress`, `Nothing done in the last seven days`, or, with show older, `Nothing done`.
+
+A run that ended without a change (`no_change`) stays In progress until you reply to it or close it (**Close**, below). A run with a PR goes to Done and stays there: Cleave does not follow the PR to its merge. From there the PR is run from the [Reviews view](#reviews-view).
+
+### A card
+
+A card shows, top to bottom:
+
+- the ticket key and the skill (`fix-this`); the key and the title link to the ticket when the run's project tracks tickets in Jira
+- the ticket's title
+- one line of state (below)
+- for a run of a repo on `both` whose comparison has not closed: `compared — the verdict is a Telegram tap`
+- for a run with a PR: `PR #214 → Reviews`, which opens the Reviews view at the run's repo (`#/reviews/<project>/<repo>`) when reviewer mode serves it; else `PR #214`, the PR on the forge
+- whose move it is and for how long, `waiting for you · 14 min` or `working · 12 min` (in minutes, from an hour in hours, from 48 hours in days); on a Done card, how long ago it got there (`2 h ago`)
+- the answer to the last press on it, its first line (with ` …` when it has more)
+- its buttons; the open card has none, its panel has them
+
+| State | The line of state |
+|---|---|
+| `queued` | `queued` |
+| `running` | `working: <phase>` (`work`, `commit`, `push`); in a plan review `plan review: the reader reads the plan`, `plan review: the author answers` or `plan review: the stop is on its way` |
+| `gates` | `gates` |
+| `deferred` | `deferred until 14:05` (the browser's local time) |
+| `waiting` | `asked you` |
+| `stopped` | `stopped: <reason>` when Cleave stopped it, `stopped by the skill` when the skill did |
+| `interrupted` | `interrupted by a restart` |
+| `no_change` | `no change: <outcome>` |
+| `pr_open` | `PR #214`, or `draft PR #214` for a compared run |
+| `dropped`, `failed` | `dropped: <reason>` (`dropped: closed by the operator` after Close), `failed: <reason>` |
+
+A card shows what Telegram got. While a message of the run is still going out to Telegram, the line reads `its message is going out to Telegram` and the panel shows the message before it. Approve and Drop are not offered while the message going out is one that asks (with Telegram's Approve and Drop), and Close is not offered while any is going out; they come with the send.
+
+### Buttons
+
+Which buttons a card has is decided on the server, by the rules Telegram's replies and taps go by (`SkillActions`). A run whose comparison has its verdict has none.
+
+| Button | When it appears | What it does |
+|---|---|---|
+| **Approve** | `waiting`, `stopped`, `interrupted`, once the run's message that asks is out in Telegram | What Telegram's Approve does ([Replies and buttons](skill-flow.md#replies-and-buttons)): the session goes on, or the run continues from its step |
+| **Drop** | `queued`, `deferred`, `waiting`, `stopped`, `interrupted`; not while a message that asks is going out | Asks `Drop ACME-12? Nothing more is pushed.` first, every time; then what Telegram's Drop does: the run ends as `dropped`, answered `Dropped. Nothing was pushed.` or with the branch that was pushed |
+| **Send** (the panel's reply box) | `waiting`, `stopped`, `interrupted`, `no_change`, also while a message is going out | What a typed reply in Telegram does. `ok` typed in the box is a reply, not an approval: Approve is the button |
+| **Close** | `no_change`, of a run that is not compared, once its message is out | Ends the run (below) |
+| **Take again** | A Done card in `dropped` or `failed`, when the [take field](#taking-a-ticket) is there, the run's repo is on `skill`, and no other run of the ticket has not ended | Takes the card's ticket as the take field does: `Taken: ACME-3`, or the refusal |
+
+**Close** is the dashboard's: Telegram's message of a `no_change` run has no such button. It makes the run `dropped`, with the reason `closed by the operator`, and its card goes to Done. The answer is `Closed. Nothing was pushed.`, or, for a branch that was pushed, Drop's wording with `Closed.` in front (`Closed. The branch <branch> is on the forge; Cleave pushes nothing more.`, `Closed. A push of <branch> was started and may have reached the forge; Cleave pushes nothing more.`). The run's worktree is then removed as any dropped run's ([Known limits](skill-flow.md#known-limits), Worktrees); nothing is written to the tracker; the ticket can be taken again. A compared run (a repo on `both`) has no Close: its comparison's verdict ends it, and the verdict stays a tap in Telegram.
+
+### A press
+
+A press is held by the card it was made on: the card carries the time the run entered its state, and a run that has changed state since is refused with `The run has moved on since this card was drawn; nothing was done.`, and its card is redrawn. That stands where Telegram's rule of the run's newest message stands, so a reply sent from the dashboard has no age limit (Telegram's is 15 minutes). A reply goes with the card as it was when its first character was typed: when a newer message of the run came meanwhile, it is refused so, the text stays in the box, and the next **Send** goes with the card as shown then. An empty reply is not sent (`A reply needs a text: nothing was sent.`); one of more than 4000 characters is refused.
+
+While a press waits for its answer its card says `Working…` and its buttons wait; a second press on that card is not sent (`Working… A press on this card still waits for its answer: this one was not sent.`). Presses on different cards run at once. The answer shows on the card (its first line) and in full in the panel, in English, in the words Telegram answers with (`Approved — the session goes on.`, `Got it — the session continues with your reply.`, `Dropped. Nothing was pushed.`), or why nothing was done:
+
+- `The run has moved on since this card was drawn; nothing was done.`
+- `This run's comparison has its verdict; nothing was done.`
+- `The run is working (running); nothing was done. Reply again when it stops.` or `The run is finished (pr_open); nothing was done.`: the run moved meanwhile, through Telegram or the runner
+- `This run's newest message has not gone out yet; nothing was done. Wait for it.`, also for an Approve of a run with no message that asks in Telegram (one stored before live messages, say)
+- `This run is compared with the staged flow: its comparison's verdict ends it; nothing was done.` for Close on a compared run
+
+**In Telegram.** After a press that did something, the run's [live message](telegram.md#live-messages) gets one line of its log, in the run's Telegram language, after the card has its answer: `🖥 Dashboard: Approve — Approved — the session goes on.` (`Approve`, `Drop`, `Reply` or `Close`). A refusal is not announced. Beyond that line, a press changes the run's message only as a tap in Telegram does: after Approve or a reply the message that asked keeps Drop alone. No line is sent when the run has no live message or the line is longer than 200 characters; the log then says `Skill run <id>: the dashboard's line is not in its live message`. A line that fails never fails the press.
+
+**In the log.** Each press is one line of the daemon log: `Dashboard approve on run 3f2a9c1b7d10 (acme/app ACME-12): done`, or `refused '<the answer>'`; the press is `approve`, `drop`, `reply` or `close`. A reply's text is never logged. A take logs `Dashboard take of 2 key(s): 1 taken, 1 refused`.
+
+### The panel
+
+Click a card (outside its links and buttons), or press `Enter` on it, to open its run in a side panel, as a PR opens in the Reviews view; **← Back** or `Esc` closes it. The panel shows:
+
+- the card's lines and buttons, and the whole answer to the last press
+- **The newest message**: the run's newest message as Telegram got it (in the project's Telegram language), the session's question or plan with its plan review block, a stop's reason, the gates' output, and when it was sent. The result note, the `worktree left at` line and the `deferred until` line do not replace it. A run stored before this version of Cleave has no copy: `No copy is kept here: the message is in Telegram.`
+- **Reply**: a text box and **Send**, when the run takes a reply. The draft stays across refreshes
+- **Facts**: the skill, model, phase, turns, tokens (`<in> in · <out> out`), when it started, the repo, and the run's notes directory on the host
+
+### Taking a ticket
+
+Under the board, **Take a ticket:** takes tickets by their keys (`ACME-1, ACME-2`: commas, spaces or new lines between them, any case, at most 20), as `analyze ACME-1` takes a ticket of a repo on `skill` ([Taking a ticket by hand](skill-flow.md#taking-a-ticket-by-hand)): under the same pauses, with no trigger label needed. The answer under the field gives the keys taken, then each refusal in the words Telegram gives (`ACME-1: already has a run (waiting)`). A key no tracker knows, or one routed to a repo not on `skill`, is refused with `ACME-1: not found, or its repo is not on the skill flow`: the board never starts the staged flow. A word that is not a key of the shape `ACME-1` is left out (`No ticket key in the field (as ACME-1): nothing was sent.` when none is left), so a tracker whose keys have another shape (Trello's) is taken from in Telegram only.
+
+The field, and **Take again**, are there only when the daemon serves a repo on `skill`. On a daemon whose repos are on `both`, tickets are taken as before: by the staged poll, and by `analyze` in Telegram.
 
 ---
 
@@ -345,6 +439,8 @@ Read endpoints (`GET`):
 - `/api/switches` — running/paused switches (also `PUT` with `{"mode": "tickets"|"reviews", "state": "running"|"paused", "scope": "*"|"<project>/<repo>"}`)
 - `/api/reviews` — per repo with reviews enabled: status, reason, poll times, your login (`me`), the Jira base URL of its project (`jira_url`, `""` when the project does not track tickets in Jira) and the `my_turn` / `waiting` PRs. Each PR carries its row's job (`job`: its newest review, re-check or address job), its newest review whatever job is newer (`review`: state, head, findings, start and finish times, duration and API-equivalent cost), its newest fix job of either kind (`fix`: `kind` — `address` or `findings` —, state, head, start time, whether it made a fix, whether that fix was pushed, whether a post of it is under way and whether it touches protected files, `protected`), whether Fix now applies (`can_fix`), whether Fix findings… applies (`can_fix_findings`) and the reviewers Re-request asks (`rerequest`: who asked for changes on an older head, from the status command's `request_review` turns). The board is computed in the browser from these (the `/api/reviews` routes exist only when at least one repo has reviews enabled)
 - `/api/reviews/pr?scope=<project>/<repo>&number=<PR number>` — one PR for the detail view: its board row, its jobs (newest first), the newest review report (parsed and raw), the newest re-check's drafted replies, the newest findings job's verdicts (`verdicts_job`, `verdicts`, and the review they fix, `verdicts_review`), the fix, patch and pushed commit of the newest fix job of either kind (`fix`, `fix_patch`, `pushed_sha`, and that job, `fix_job`), each number's post state (`number_states`, `reply_states`) and the PR's posts; 400 without a scope or with a number that is not an integer, 404 for a PR with neither a board row nor a job
+- `/api/runs` — the Tickets view's cards: `{"runs": [<card>, …], "take": true|false}`, every run In progress and the Done runs of the last seven days (at most 50); `?older=1` gives the newest 200 Done runs instead. A card holds the run's id, ticket, skill, state, phase, column, whose move it is (`waits_for`), its `version` (the time it entered its state, which a press sends back), whether a message is going out (`sending`), its PR, and the buttons it offers (`offers`: `approve`, `drop`, `reply`, `close`, `take`). `take` says whether the take route exists. The `/api/runs` routes exist only when the daemon serves a repo on `skill` or `both`; the page reads their `404` as no skill flow
+- `/api/runs/run?id=<run id>` — one card with the panel's detail: the newest message as sent (`text`, `shown_at`; `has_text` false for a run stored before this version), the model, turns, tokens, start time and notes directory; `404` `run not known` for an id that is no run's or is not a short hex token
 - `/api/workspaces` — every workspace from disk (`<project>/<repo>/tickets/<id>/` and `<project>/<repo>/setup/`), with state.json + report/meta listings. `disk_bytes` is the size a background thread last measured (a request remeasures one older than 5 minutes for a later load), `null` before the first measurement after a restart
 - `/api/workspaces/{ticket_id}/report/{filename}?folder=reports|meta|logs` — fetch one file
 - `/api/settings/model` — global default model (also `PUT` to change)
@@ -367,6 +463,8 @@ Write endpoints (`POST`):
 - `/api/reviews/action` — body `{"scope", "number", "job_id"}` and exactly one of `"command": {…}` (a button's command) or `"text": "<command>"` (typed): a push, post or reply command on a job, answered `{"state", "texts", "command"}` with its outcome, or `{"state": "confirm", "question", "confirmation"}` for a command the model understood, to answer at `/api/reviews/confirm` (body `{"confirmation": "<id>", "yes": true|false}`). A refusal (why the command cannot run, in the words Telegram answers with; at confirm also `Cancelled`, `Already handled` or `Expired`) is a `200` with `{"state": "refused", "texts": ["<why>"]}`; `400` for a bad body, `404` for an unknown job or a confirmation that is not the dashboard's. Present only with reviews enabled. The ticket routes above refuse with a `400` and `{"status": "error", "message": "<why>"}` instead
 - `/api/reviews/pr-move` — body `{"scope", "number", "move"}` with `move` `request_review` (and `"reviewers": ["<login>", …]`, 1 to 10, never the author), `ready`, or `merge` (and `"method": "merge"|"squash"|"rebase"`, `"head": "<the head the board showed, 7+ characters>"`): a move on GitHub, answered `{"state": "done"|"refused"|"failed"|"unverified", "text"}`. It runs only while the PR's board row names it as your turn (`request_review`, `finish_draft`, `merge`); `failed` when GitHub refuses it, `unverified` when GitHub does not answer (it may have landed: `check #<n> on GitHub before trying again`). After a move the repo is polled within a minute, even when a poll was running at the time. `400` for a bad body or an unknown move, `404` for a PR not on the board. `GET /api/reviews/candidates?scope=&number=` (`{"candidates": [{"login", "reason"}]}`) and `GET /api/reviews/merge-options?scope=` (`{"methods", "default"}`) feed the dialogs; `502` with GitHub's status when GitHub fails
 - `/api/reviews/review-now`, `/api/reviews/skip`, `/api/reviews/fix-now` and `/api/reviews/fix-findings` (fix-now only queues the PR's address job, fix-findings its findings job; pushing and posting go through `/api/reviews/action`) — body `{"scope": "<project>/<repo>", "number": <PR number>}`; 404 for a PR not on the board (or a repo no longer configured), 409 from review-now when a review at that head is already queued, running or deferred, 409 from fix-now with `already queued` (a fix of either kind is pending), `a post is under way` or `not fixable: <why>` (`no address_doc`, `not your PR`, `no thread turn`, `a ticket workspace holds it`, `held by a comparison`), 409 from fix-findings with `already queued`, `a post is under way` or `not fixable: <why>` (`no address_doc`, `not your PR`, `a ticket workspace holds it`, `held by a comparison`, `no finished self-review at this head`, `no confirmed findings`); 403 `cross-site request refused` under the cross-site rule in [Starting and reaching it](#starting-and-reaching-it)
+- `/api/runs/act` — body `{"id", "what": "approve"|"drop"|"reply"|"close", "version", "text"}`, `text` for a reply only (1 to 4000 characters, not white space alone): a press on a run's card ([A press](#a-press)), answered `{"state": "done"|"refused", "text", "card"}` with the answer and the run's card as it is now. A refusal is a `200`; `400` for a bad body (`a press needs the run's id, what (approve, drop, reply or close) and the card's version`, `a reply needs a text`, `a reply is at most 4000 characters`)
+- `/api/runs/take` — body `{"keys": ["ACME-1", …]}`, 1 to 20 keys of the shape `ACME-1`: takes the tickets ([Taking a ticket](#taking-a-ticket)), answered `{"taken": [<keys>], "refused": ["ACME-1: <reason>", …]}`; `400` `keys: 1 to 20 ticket keys, as ACME-1`. It exists only when the daemon serves a repo on `skill`. Both write routes refuse `403` `cross-site request refused` under the same rule as the reviews routes
 
 ---
 

@@ -24,6 +24,8 @@ _PRESSES = {"approve": "approve", "drop": "drop", "reply": "text", "close": "clo
 _REPLY_LIMIT = 4000   # Telegram's message limit: a reply typed there is never longer
 _KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]*-[0-9]+")   # a Jira key; Trello's cards are not taken from the board
 _MAX_KEYS = 20
+# A run's id (SkillStore.add_run: 12 lowercase hex characters); anything else is no run's, and never reaches a log.
+_RUN_ID = re.compile(r"[0-9a-f]{1,32}")
 
 
 def build_run_routes(board: Any, actions: Any,
@@ -32,7 +34,8 @@ def build_run_routes(board: Any, actions: Any,
         return JSONResponse(board.overview(request.query_params.get("older") == "1"))
 
     async def get_run(request: Request) -> JSONResponse:
-        card = board.card(request.query_params.get("id", ""))
+        run_id = request.query_params.get("id", "")
+        card = board.card(run_id) if _RUN_ID.fullmatch(run_id) else None
         if card is None:
             return JSONResponse({"error": "run not known"}, status_code=404)
         return JSONResponse(card)
@@ -42,7 +45,8 @@ def build_run_routes(board: Any, actions: Any,
         if isinstance(body, JSONResponse):
             return body
         run_id, pressed, version, text = body.get("id"), body.get("what"), body.get("version"), body.get("text")
-        if not (isinstance(run_id, str) and run_id and pressed in _PRESSES and isinstance(version, str)):
+        if not (isinstance(run_id, str) and _RUN_ID.fullmatch(run_id) and isinstance(pressed, str)
+                and pressed in _PRESSES and isinstance(version, str)):
             return JSONResponse({"error": "a press needs the run's id, what (approve, drop, reply or close) and the"
                                           " card's version"}, status_code=400)
         if pressed == "reply":

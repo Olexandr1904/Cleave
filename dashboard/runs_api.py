@@ -58,8 +58,13 @@ def build_run_routes(board: Any, actions: Any,
         outcome = await actions.act(run_id, what, text=text if what == "text" else "", version=version)
         with telegram_language(ENGLISH):
             answer = outcome_text(outcome)
-        card = board.card(run_id)
-        where = f"{card['scope']} {card['ticket_id']}" if card is not None else "not known"
+        try:
+            card = board.card(run_id)
+        except Exception as e:   # the layer has answered: the answer and the line go out without the card
+            logger.warning("Skill run %s: its card not built: %s", run_id, type(e).__name__)
+            card = None
+        known = card or (outcome.run and {"scope": outcome.run.scope, "ticket_id": outcome.run.ticket_id})
+        where = f"{known['scope']} {known['ticket_id']}" if known else "not known"
         result = "done" if outcome.done else f"refused {answer[:300]!r}"
         # Never the reply's text: only the press, the run and Cleave's own answer to a refusal.
         logger.info("Dashboard %s on run %s (%s): %s", pressed, run_id, where, result)

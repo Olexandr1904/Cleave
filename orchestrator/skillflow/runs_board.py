@@ -4,6 +4,7 @@ It changes no run: a press goes through SkillActions, whose offers() say which a
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
@@ -12,6 +13,8 @@ from orchestrator.skillflow.actions import SkillActions, version_of
 from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.models import DONE_STATES, ENDED_STATES, SkillRun
 from orchestrator.skillflow.store import SkillStore
+
+logger = logging.getLogger(__name__)
 
 DONE_WINDOW = timedelta(days=7)
 DONE_LIMIT, OLDER_LIMIT = 50, 200
@@ -42,13 +45,15 @@ class RunsBoard:
             runs = self._store.board(None, OLDER_LIMIT)
         else:
             runs = self._store.board(self._now() - DONE_WINDOW, DONE_LIMIT)
-        return {"runs": [self._card(run) for run in runs], "take": bool(self._take_scopes)}
+        cards = (self._built(run, self._card) for run in runs)
+        return {"runs": [card for card in cards if card is not None], "take": bool(self._take_scopes)}
 
     def card(self, run_id: str) -> dict | None:
         """The run's card with the panel's detail; None for a run not known or not read."""
         run = self._store.run(run_id)
-        if run is None:
-            return None
+        return None if run is None else self._built(run, self._detail)
+
+    def _detail(self, run: SkillRun) -> dict:
         return {
             **self._card(run),
             "text": run.shown.get("text", ""), "shown_at": run.shown.get("at", ""), "model": run.model,
@@ -75,6 +80,15 @@ class RunsBoard:
             "pr_number": run.pr_number, "pr_url": run.pr_url, "pr_in_reviews": self._in_reviews(run.scope),
             "offers": offers, "has_text": bool(run.shown.get("text")),
         }
+
+    def _built(self, run: SkillRun, build: Callable[[SkillRun], dict]) -> dict | None:
+        # A row the store read but whose card cannot be built (a `shown` or `review` stored as null or a list) is
+        # skipped as the store skips a damaged row: one run must not take the page down.
+        try:
+            return build(run)
+        except (ValueError, TypeError, AttributeError) as e:
+            logger.warning("Skill run %s not read: %s", run.id, type(e).__name__)
+            return None
 
     def _takes_again(self, run: SkillRun) -> bool:
         """A dropped or failed run whose ticket the board may take again: its scope is served and no run of the

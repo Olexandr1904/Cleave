@@ -57,7 +57,14 @@ class SkillStore:
         done = []
         for run in self._select(f"WHERE state IN ({marks})", DONE_STATES):
             # As datetimes: isoformat() drops a zero microsecond, and an offset need not be UTC's.
-            at = datetime.fromisoformat(run.state_at or run.updated_at)
+            try:
+                at = datetime.fromisoformat(run.state_at or run.updated_at)
+                if at.utcoffset() is None:
+                    raise TypeError("a time without an offset")
+            except (ValueError, TypeError) as e:
+                # A damaged row is skipped as _readable skips one: the board must not fail for it.
+                logger.warning("Skill run %s not read: %s", run.id, type(e).__name__)
+                continue
             if done_since is None or at >= done_since:
                 done.append((at, run))
         done.sort(key=lambda pair: pair[0], reverse=True)

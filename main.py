@@ -362,6 +362,26 @@ def _analyze_callback(
     )
 
 
+def _board_take(
+    intake, switches, *, projects: dict[str, LoadedProject], trackers: Mapping, skill_repos: list[SkillRepo],
+) -> Callable[[list[str]], Awaitable[dict[str, list[str]]]] | None:
+    """The dashboard board's take of tickets by key: a ticket routed to a repo on skill goes to the
+    intake's entrance, as "analyze KEY" takes it, under the same pauses; every other key is refused,
+    for the board never reaches the staged flow. None when no served repo is on skill."""
+    if not any(repo.cfg.ticket_flow == "skill" for repo in skill_repos):
+        return None
+    from orchestrator.skillflow.manual import ManualTake
+
+    async def refused(keys: list[str]) -> dict[str, list[str]]:
+        # ManualTake's keys for the staged path: no tracker knows them, or their repo is not on skill.
+        return {"valid": [], "invalid": [f"{key}: not found, or its repo is not on the skill flow" for key in keys]}
+
+    return ManualTake(
+        projects, trackers, intake, staged=refused, is_running=_tickets_running(switches),
+        paused_globally=lambda: switches.get("tickets") == "paused",
+    )
+
+
 def _reviewer_chat(
     notifier, global_config: GlobalConfig, projects: dict[str, LoadedProject], store=None, translator=None,
     live=None,
@@ -1084,6 +1104,9 @@ def main(argv: list[str] | None = None) -> int:
     skill_runner = None
     skill_intake = None
     skill_replies = None
+    skill_actions = None
+    runs_board = None
+    board_take = None
     comparison_keeper = None
     comparison_board = None
     from orchestrator.skillflow.chat import SkillChat
@@ -1103,6 +1126,7 @@ def main(argv: list[str] | None = None) -> int:
         return _language_of(scope.split("/", 1)[0])
 
     if skill_repos:
+        from dashboard.reviews_api import _jira_url
         from integrations.llm.claude_code_adapter import ClaudeCodeAdapter
         from orchestrator.skillflow.actions import SkillActions
         from orchestrator.skillflow.board import ComparisonBoard
@@ -1111,7 +1135,9 @@ def main(argv: list[str] | None = None) -> int:
         from orchestrator.skillflow.keeper import ComparisonKeeper
         from orchestrator.skillflow.replies import SkillReplies
         from orchestrator.skillflow.runner import SkillRunner
+        from orchestrator.skillflow.runs_board import RunsBoard
         from orchestrator.skillflow.sides import Workspaces
+        from orchestrator.skillflow.steps import fill
 
         comparisons = ComparisonStore(skill_conn)
         skill_chat = SkillChat(notifier, skill_store, translator=translator, live=live)
@@ -1160,6 +1186,34 @@ def main(argv: list[str] | None = None) -> int:
             language_of=lambda scope, chat_id: (
                 _scope_language(scope) if scope else chat_language(global_config, projects, chat_id)
             ),
+        )
+        # The dashboard's board of the runs, and its take of tickets by key: built here, not with
+        # Telegram's command handler, so a daemon whose notifier is not Telegram's has them too.
+        board_take = _board_take(
+            skill_intake, switches, projects=projects, trackers=trackers, skill_repos=skill_repos,
+        )
+        reviewed = _reviewed_scopes(reviewer_contexts)
+        skill_repo_of = {repo.scope: repo for repo in skill_repos}
+
+        def _run_ticket_url(scope: str, key: str) -> str:
+            """The ticket's page in its project's Jira, "" elsewhere; read from the live projects."""
+            base = _jira_url(projects, scope.split("/", 1)[0])
+            return f"{base}/browse/{key}" if base else ""
+
+        def _run_notes_dir(run) -> str:
+            """The run's notes directory in its repo's skill checkout, "" for a scope no served repo has."""
+            repo = skill_repo_of.get(run.scope)
+            if repo is None:
+                return ""
+            return str(repo.checkout.path / fill(repo.cfg.skill_flow.notes_dir, run.ticket_id))
+
+        runs_board = RunsBoard(
+            skill_store, skill_actions, comparisons=comparisons, ticket_url=_run_ticket_url,
+            in_reviews=reviewed.__contains__,
+            # The take's field never shows without its route.
+            take_scopes=(frozenset(repo.scope for repo in skill_repos if repo.cfg.ticket_flow == "skill")
+                         if board_take is not None else frozenset()),
+            notes_dir=_run_notes_dir,
         )
         print(f"  Skill flow: {len(skill_repos)} repo(s)")
     elif notifier is not None:
@@ -1395,6 +1449,9 @@ def main(argv: list[str] | None = None) -> int:
                 credential_health=credential_health,
                 reviewer=reviewer,
                 comparisons=comparison_board,
+                runs=runs_board,
+                run_actions=skill_actions,
+                run_take=board_take,
                 allowed_networks=global_config.dashboard.allowed_networks,
                 allowed_hosts=global_config.dashboard.allowed_hosts,
                 wake=lambda: orchestrator._wake_event.set(),

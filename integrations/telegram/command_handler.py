@@ -312,15 +312,18 @@ class CommandHandler:
     @staticmethod
     def _resolve_key(
         key: str, workspaces: list[Any], other_keys: tuple[str, ...] | list[str] = (),
+        numbered_keys: tuple[str, ...] | list[str] = (),
     ) -> tuple[str, str]:
         """The active ticket a typed key names, and "" — or the key and why no ticket is chosen. A key names a
         ticket in any case, or by its number alone when exactly one ticket ends in it; a key that names none comes
-        back upper-cased, for the "not found" answer. `other_keys` (the skill runs') are tickets too."""
-        keys = list(dict.fromkeys([ws.state.ticket_id for ws in workspaces] + list(other_keys)))
+        back upper-cased, for the "not found" answer. `other_keys` (the skill runs') are tickets too; of those, the
+        number alone looks only at `numbered_keys`."""
+        workspace_keys = [ws.state.ticket_id for ws in workspaces]
+        keys = list(dict.fromkeys(workspace_keys + list(other_keys)))
         if exact := next((k for k in keys if k.lower() == key.lower()), None):
             return exact, ""
         if key.isdigit():
-            ending = [k for k in keys if k.rpartition("-")[2] == key]
+            ending = [k for k in dict.fromkeys(workspace_keys + list(numbered_keys)) if k.rpartition("-")[2] == key]
             if len(ending) == 1:
                 return ending[0], ""
             if ending:
@@ -332,7 +335,10 @@ class CommandHandler:
         ticket_id = intent.params.get("ticket_id")
         if ticket_id:
             runs, unread = self._read_runs()
-            ticket_id, ambiguous = self._resolve_key(ticket_id, workspaces, [run.ticket_id for run in runs])
+            # A run with a PR open never ends: a number alone looks past it, or its key would pile up for ever.
+            ticket_id, ambiguous = self._resolve_key(
+                ticket_id, workspaces, [run.ticket_id for run in runs],
+                [run.ticket_id for run in runs if run.state != "pr_open"])
             if ambiguous:
                 await self._reply(chat_id, ambiguous, processing_msg_id)
                 return

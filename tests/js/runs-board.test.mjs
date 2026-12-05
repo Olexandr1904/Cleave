@@ -133,7 +133,7 @@ test('cardHtml and panelHtml: hostile text from a session, a ticket or a forge s
       text: evil, model: evil, notes_dir: evil, started_at: evil, shown_at: evil,
     });
     const result = { state: evil, text: evil };
-    const html = B.cardHtml(hostile, { now: NOW, result }) + B.panelHtml(hostile, { now: NOW, result, draft: evil })
+    const html = B.cardHtml(hostile, { now: NOW, result }) + B.panelHtml(hostile, { now: NOW, result, draft: { text: evil, version: '' } })
       + B.cardHtml({ ...hostile, state: 'no_change' }, { now: NOW }) + B.cardHtml({ ...hostile, state: 'running', phase: 'review' }, { now: NOW });
     assert.doesNotMatch(html, /<script/i, evil);
     assert.doesNotMatch(html, /<img/i, evil);
@@ -182,4 +182,47 @@ test('takeAnswerHtml: the taken keys and each refusal line, escaped', () => {
   assert.doesNotMatch(html, /<script/);
   assert.ok(html.includes('&lt;script&gt;'));
   assert.doesNotMatch(B.takeAnswerHtml({ taken: [], refused: ['ACME-9: x'] }), /taken/);
+});
+
+test('every Drop button carries its ticket for the confirmation, escaped, on the card and in the panel', () => {
+  for (const ticket of ['ACME-12', ...HOSTILE]) {
+    const run = card({ ticket_id: ticket, offers: ['approve', 'drop', 'reply'] });
+    for (const html of [B.cardHtml(run, { now: NOW }), B.panelHtml(run, { now: NOW })]) {
+      const drops = html.match(/<button[^>]*data-run-act="drop"[^>]*>/g) || [];
+      assert.equal(drops.length, 1, html);
+      const attr = drops[0].match(/data-ticket="([^"]*)"/);
+      assert.ok(attr, drops[0]);
+      assert.equal(attr[1], ticket.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;'));
+      assert.doesNotMatch(html, /<script|<img/);
+    }
+  }
+  assert.equal(B.dropConfirm('ACME-12'), 'Drop ACME-12? Nothing more is pushed.');
+  assert.equal(B.buttonsOf(card({ ticket_id: 'ACME-12', offers: ['drop'] }))[0].confirm, B.dropConfirm('ACME-12'));
+});
+
+test('a reply goes with the version it was typed against', () => {
+  const empty = { text: '', version: '' };
+  // The first character is typed while the panel shows version A: the draft keeps A as the detail moves to B.
+  let draft = B.nextDraft(empty, 'y', 'A');
+  draft = B.nextDraft(draft, 'yes, go', 'B');
+  assert.deepEqual(draft, { text: 'yes, go', version: 'A' });
+  assert.equal(B.replyVersion(draft, 'B'), 'A');
+  // A refused reply (the stale one) keeps the text; the next Send goes with the version shown now.
+  const refused = B.draftAfterAnswer(draft, 'refused');
+  assert.deepEqual(refused, { text: 'yes, go', version: '' });
+  assert.equal(B.replyVersion(refused, 'B'), 'B');
+  assert.equal(B.replyVersion(B.nextDraft(refused, 'yes, go on', 'B'), 'C'), 'B');
+  // A failed request (network, 500) keeps the draft and its version.
+  assert.deepEqual(B.draftAfterAnswer(draft, 'failed'), draft);
+  // A reply taken empties the box; an emptied box starts afresh at the version shown.
+  assert.deepEqual(B.draftAfterAnswer(draft, 'done'), empty);
+  const cleared = B.nextDraft(draft, '', 'B');
+  assert.deepEqual(cleared, empty);
+  assert.equal(B.nextDraft(cleared, 'n', 'C').version, 'C');
+});
+
+test('panelHtml: the reply box shows the draft\'s text', () => {
+  const html = B.panelHtml(card({ offers: ['reply'] }), { now: NOW, draft: { text: 'half typed', version: 'A' } });
+  assert.match(html, /<textarea[^>]*>half typed<\/textarea>/);
 });

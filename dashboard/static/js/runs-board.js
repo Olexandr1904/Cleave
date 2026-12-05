@@ -80,11 +80,14 @@ export function moveText(card, now) {
   return since ? `${who} · ${since}` : who;
 }
 
+// Drop's confirmation: it is asked before every Drop, whatever the list says the card offers.
+export const dropConfirm = ticket => `Drop ${ticket}? Nothing more is pushed.`;
+
 // The card's buttons, from what the server offers. A reply is the panel's box, not a button.
 export function buttonsOf(card) {
   const offers = card.offers || [];
   return BUTTONS.filter(([action]) => offers.includes(action)).map(([action, label]) => (action === 'drop'
-    ? { action, label, confirm: `Drop ${card.ticket_id}? Nothing more is pushed.` } : { action, label }));
+    ? { action, label, confirm: dropConfirm(card.ticket_id) } : { action, label }));
 }
 
 // The run's PR: the Reviews view at its repo when reviewer mode serves it, else the PR on the forge; null without a
@@ -104,7 +107,8 @@ function linkHtml(cls, href, text, fk) {
 
 function buttonsHtml(card, where) {
   return buttonsOf(card).map(b => `<button class="reviews-btn${b.action === 'approve' ? ' primary' : ''}"
-    data-run-act="${b.action}" data-run-id="${esc(card.id)}" data-version="${esc(card.version)}"
+    data-run-act="${b.action}" data-run-id="${esc(card.id)}" data-version="${esc(card.version)}"${
+      b.action === 'drop' ? ` data-ticket="${esc(card.ticket_id)}"` : ''}
     data-fk="${where}:${b.action}:${esc(card.id)}">${esc(b.label)}</button>`).join('');
 }
 
@@ -167,8 +171,27 @@ function factsHtml(detail) {
   return `<dl class="runs-facts">${facts.map(([name, value]) => `<dt>${name}</dt><dd>${esc(value)}</dd>`).join('')}</dl>`;
 }
 
+// The reply box's draft, {text, version}: the version is the one the panel showed when its first character was typed,
+// so a reply typed against one question is never sent as the answer to a newer one (the server refuses it as stale).
+// An emptied box starts afresh.
+export function nextDraft(draft, text, shown) {
+  if (!text) return { text: '', version: '' };
+  return { text, version: draft.text && draft.version ? draft.version : shown };
+}
+
+// The version a Send goes with: the draft's, or the one shown when the draft has none (after a refusal).
+export const replyVersion = (draft, shown) => draft.version || shown;
+
+// The draft after the reply's answer: taken, the box empties; refused (stale, or the run moved on), the text stays and
+// the next Send goes with the version shown then (the operator has seen the refusal and the newer message); a failed
+// request keeps it as it was.
+export function draftAfterAnswer(draft, state) {
+  if (state === 'done') return { text: '', version: '' };
+  return state === 'refused' ? { text: draft.text, version: '' } : draft;
+}
+
 // The panel of one run, from its detail. `view`: {now, result (the last press's, all of it), draft (the reply box's
-// text, kept across redraws)}.
+// {text, version}, kept across redraws)}.
 export function panelHtml(detail, view) {
   const url = webUrl(detail.ticket_url);
   const buttons = buttonsHtml(detail, 'panel');
@@ -180,7 +203,7 @@ export function panelHtml(detail, view) {
     ? `<div class="review-sec"><h4>Reply</h4><form class="runs-reply" data-run-reply="${esc(detail.id)}"
       data-version="${esc(detail.version)}">
       <textarea class="reviews-search" name="reply" rows="3" data-fk="reply:${esc(detail.id)}"
-        aria-label="Reply to the session">${esc(view.draft || '')}</textarea>
+        aria-label="Reply to the session">${esc(view.draft?.text || '')}</textarea>
       <button class="reviews-btn primary" type="submit">Send</button></form></div>` : '';
   return `<div class="review-panel-head">
     <div class="review-panel-row"><button class="reviews-btn ghost" data-run-close data-fk="close">← Back</button>

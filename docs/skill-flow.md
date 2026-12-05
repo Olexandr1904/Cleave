@@ -356,7 +356,7 @@ A run has a card in the dashboard's [Tickets view](dashboard.md#tickets-view), o
 
 - A run with a PR goes to Done and stays there: Cleave does not follow it to its merge. From there the PR is run from the [Reviews view](dashboard.md#reviews-view): the card links there when reviewer mode serves the repo, else to the PR on the forge.
 - A run that ended without a change (`no_change`) stays In progress until you reply to it or close it. **Close** is the dashboard's alone (the run's Telegram message has no such button): the run becomes `dropped` with the reason `closed by the operator`, its worktree is removed as any dropped run's, and nothing is written to the tracker. A compared run has no Close: its comparison's verdict ends it, and the verdict stays a tap in Telegram.
-- The field under the board takes tickets by key, as `analyze` does on a repo on `skill` ([Taking a ticket by hand](#taking-a-ticket-by-hand)), and a Done card that was dropped or failed has **Take again**. Both are there only when the daemon serves a repo on `skill`: on a daemon whose repos are on `both`, tickets are taken as before, by the staged poll and by `analyze` in Telegram.
+- The field under the board takes tickets by key, as `analyze` does on a repo on `skill` ([Taking a ticket by hand](#taking-a-ticket-by-hand)), and a Done card that was dropped or failed has **Take again** when its key has the shape the field takes (`ACME-1`). Both are there only when the daemon serves a repo on `skill`: on a daemon whose repos are on `both`, tickets are taken as before, by the staged poll and by `analyze` in Telegram.
 
 To list every run, whatever its age, use the query in [Where things live on the host](#where-things-live-on-the-host).
 
@@ -583,7 +583,7 @@ Waiting for you (2):
 Working (1): ACME-3
 ```
 
-`status ACME-5` answers for a run of the ticket that has not ended (its newest) when no staged workspace has the key: its state, what it waits on or `Working`, its PR, and since when it is in its state, with no buttons (the run's message has them). When the runs cannot be read, the answer says `Skill runs: not read (<error>)`.
+`status ACME-5` answers for a run of the ticket that has not ended (its newest) when no staged workspace has the key: its state; what it waits on, and for a `stopped` or `interrupted` run the step **Approve** continues from (`Step: gates`), or, for a run that works, its phase (`Working: work`); its PR; and since when it is in its state, with no buttons (the run's message has them). A key typed as its number alone (`status 12`) looks past the runs with a PR open, which never end: it names the one active workspace or run ending in `-12`, and the full key still finds a run with a PR. When the runs cannot be read, the answer says `Skill runs: not read (<error>)`.
 
 ## What Cleave checks before it publishes
 

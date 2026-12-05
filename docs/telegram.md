@@ -88,7 +88,7 @@ Fixed commands pause and resume the ticket pipeline and reviewer mode, show the 
 | `retry ACME-12`, `/retry 12` | Re-run a BLOCKED, FAILED or DEFERRED ticket from the furthest stage its reports show it reached (back to the judge that blocked it) |
 | `retry ACME-12 from <stage>` | Re-run it from that stage: `analysis`, `plan_review`, `dev`, `scope_check` (or `scope check`), `code_review`, `qa`, `push` (or `pushed`) |
 
-These answer at once: no model turn and no `⚙️ Processing...` line. A ticket key may be typed in any case or as its number alone (`12` names `ACME-12` when it is the only active ticket ending in `-12`; when several do, the bot lists them and does nothing). A slash command may carry the bot's name (`/status@CleaveBot`). Any other wording (`what's stuck?`, `resume ACME-12`) goes to the [intent parser](#free-text-commands).
+These answer at once: no model turn and no `⚙️ Processing...` line. A ticket key may be typed in any case or as its number alone (`12` names `ACME-12` when it is the only active ticket ending in `-12`; when several do, the bot lists them and does nothing). For the number alone a [skill run](skill-flow.md#status) with a PR open is not counted, since such a run never ends; its full key still finds it. A slash command may carry the bot's name (`/status@CleaveBot`). Any other wording (`what's stuck?`, `resume ACME-12`) goes to the [intent parser](#free-text-commands).
 
 Commands are case-insensitive. Russian/Ukrainian words are accepted as input synonyms: `тикеты` / `тікети` for `tickets`; `ревью` / `рев'ю` (ASCII or typographic apostrophe) for `reviews`; `пауза` for `pause`; `старт` for `start`; `статус` for `status`. Replies are in the chat's [language](#language) whichever spelling you use.
 
@@ -158,6 +158,8 @@ Waiting for you: a question
 Since: 2026-12-05 10:00 UTC
 ```
 
+A `stopped` or `interrupted` run has one more line under its wait, the step **Approve** continues from: `Step: gates`. A run that works says its phase: `Working: work`.
+
 ---
 
 ## Free-text commands
@@ -216,7 +218,7 @@ A fix message's buttons follow the job's state. After any action on the job, fro
 
 The [dashboard](dashboard.md) can do what Telegram does: answer a blocked ticket, retry it (from its stage or a chosen one), skip it, decide a PR comment (fix, won't fix, re-investigate), mark a PR reviewed, and push, post or send a command on a reviewer job. Each one runs through the same code as the Telegram answer, so the outcome is the same.
 
-So that this chat stays the full record, an action taken from the dashboard is announced here, in the project's Telegram language, as a line of the log of the job's [live message](#live-messages) or as a reply to the message it acted on:
+So that this chat stays the full record, an action taken from the dashboard is announced here, in the project's Telegram language, as a line of the log of the job's [live message](#live-messages) or as a reply to the message it acted on (a skill run's press: a line only, below):
 
 ```
 🖥 Dashboard: push — done
@@ -226,6 +228,7 @@ So that this chat stays the full record, an action taken from the dashboard is a
 - The line is short; the full outcome text is shown in the dashboard
 - A refusal (nothing was done) and a read-only command (`text`, `diff`) are not announced
 - If this announcement cannot be sent, the dashboard action is still done and the failure is logged
+- A [skill run](skill-flow.md#the-runs-card-on-the-dashboard)'s press (**Approve**, **Drop**, **Reply**, **Close** on its card in the Tickets view) that did something is a line of the log of the run's live message, in the run's language: `🖥 Dashboard: Approve — Approved — the session goes on.` It has no fallback reply: when the run has no live message, or the line is over 200 characters, nothing is sent and the daemon log says `Skill run <id>: the dashboard's line is not in its live message`
 - The dashboard only answers the host itself and the Tailscale ranges by default; see `dashboard.allowed_networks` in [dashboard.md](dashboard.md#starting-and-reaching-it)
 
 Escalation messages that need a free-text answer (BLOCKED on requirements, ambiguity, etc.) deliberately don't carry buttons — the answer text is what's needed, not a yes/no.

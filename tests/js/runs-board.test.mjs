@@ -1,0 +1,185 @@
+// The Tickets view's model (dashboard/static/js/runs-board.js): columns, a card's lines and buttons, the panel.
+// Run: node --test 'tests/js/*.test.mjs'
+process.env.TZ = 'UTC';
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+const B = await import('../../dashboard/static/js/runs-board.js');
+
+const NOW = Date.parse('2026-12-05T12:00:00Z');
+const ago = minutes => new Date(NOW - minutes * 60e3).toISOString();
+
+function card(fields = {}) {
+  return {
+    id: 'a1b2c3d4e5f6', scope: 'acme/app', ticket_id: 'ACME-1', summary: 'Login loops',
+    ticket_url: 'https://tracker.example.com/browse/ACME-1', skill: 'fix-this', state: 'waiting', phase: 'work',
+    column: 'progress', waits_for: 'you', since: ago(14), version: ago(14), reason: '', outcome: '', retry_at: '',
+    review_step: '', sending: false, compared: false, comparison: '', pr_number: null, pr_url: '',
+    pr_in_reviews: false, offers: [], has_text: true, ...fields,
+  };
+}
+
+const HOSTILE = ['<script>alert(1)</script>', '"><img src=x onerror=alert(1)>'];
+
+test('COLUMNS: In progress, then Done', () => {
+  assert.deepEqual(B.COLUMNS, [{ key: 'progress', title: 'In progress' }, { key: 'done', title: 'Done' }]);
+});
+
+test('boardColumns: the runs that wait for you first, longest wait on top, then the others oldest first; Done newest first', () => {
+  const cards = [
+    card({ id: 'work-new', state: 'running', waits_for: 'cleave', since: ago(5) }),
+    card({ id: 'you-new', state: 'waiting', waits_for: 'you', since: ago(10) }),
+    card({ id: 'work-old', state: 'queued', waits_for: 'cleave', since: ago(60) }),
+    card({ id: 'you-old', state: 'stopped', waits_for: 'you', since: ago(30) }),
+    card({ id: 'done-old', state: 'dropped', column: 'done', waits_for: '', since: ago(600) }),
+    card({ id: 'done-new', state: 'pr_open', column: 'done', waits_for: '', since: ago(120) }),
+  ];
+  const cols = B.boardColumns(cards);
+  assert.deepEqual(cols.progress.map(c => c.id), ['you-old', 'you-new', 'work-old', 'work-new']);
+  assert.deepEqual(cols.done.map(c => c.id), ['done-new', 'done-old']);
+  assert.deepEqual(B.boardColumns([]), { progress: [], done: [] });
+});
+
+test('stateLine: one line per state', () => {
+  const line = fields => B.stateLine(card(fields), NOW);
+  assert.equal(line({ sending: true, state: 'waiting' }), 'its message is going out to Telegram');
+  assert.equal(line({ state: 'queued' }), 'queued');
+  assert.equal(line({ state: 'running', phase: 'work' }), 'working: work');
+  assert.equal(line({ state: 'running', phase: 'gates' }), 'working: gates');
+  assert.equal(line({ state: 'running', phase: 'review', review_step: 'read' }), 'plan review: the reader reads the plan');
+  assert.equal(line({ state: 'running', phase: 'review', review_step: 'answer' }), 'plan review: the author answers');
+  assert.equal(line({ state: 'running', phase: 'review', review_step: 'relay' }), 'plan review: the stop is on its way');
+  assert.equal(line({ state: 'gates' }), 'gates');
+  assert.equal(line({ state: 'deferred', retry_at: '2026-12-05T13:05:00+00:00' }), 'deferred until 13:05');
+  assert.equal(line({ state: 'waiting' }), 'asked you');
+  assert.equal(line({ state: 'stopped', reason: 'tests fail' }), 'stopped: tests fail');
+  assert.equal(line({ state: 'stopped' }), 'stopped by the skill');
+  assert.equal(line({ state: 'interrupted' }), 'interrupted by a restart');
+  assert.equal(line({ state: 'no_change', outcome: 'not an app bug' }), 'no change: not an app bug');
+  assert.equal(line({ state: 'pr_open', pr_number: 214 }), 'PR #214');
+  assert.equal(line({ state: 'pr_open', pr_number: 214, compared: true }), 'draft PR #214');
+  assert.equal(line({ state: 'dropped', reason: 'closed by the operator' }), 'dropped: closed by the operator');
+  assert.equal(line({ state: 'failed', reason: 'push refused' }), 'failed: push refused');
+});
+
+test('compareLine: a compared run whose comparison is not closed', () => {
+  const text = 'compared — the verdict is a Telegram tap';
+  assert.equal(B.compareLine(card({ compared: true, comparison: 'open' })), text);
+  assert.equal(B.compareLine(card({ compared: true, comparison: 'closed' })), '');
+  assert.equal(B.compareLine(card({ compared: true, comparison: '' })), text);  // the comparison is not opened yet
+  assert.equal(B.compareLine(card({ compared: false, comparison: '' })), '');
+});
+
+test('moveText: whose move and since when', () => {
+  assert.equal(B.moveText(card({ waits_for: 'you', since: ago(14) }), NOW), 'waiting for you · 14 min');
+  assert.equal(B.moveText(card({ waits_for: 'cleave', since: ago(12) }), NOW), 'working · 12 min');
+  assert.equal(B.moveText(card({ waits_for: 'cleave', since: ago(150) }), NOW), 'working · 2 h');
+  assert.equal(B.moveText(card({ column: 'done', waits_for: '' }), NOW), '');
+});
+
+test('buttonsOf: the offers in a fixed order, Drop asks first, reply is the panel\'s box', () => {
+  const buttons = B.buttonsOf(card({ ticket_id: 'ACME-12', offers: ['take', 'reply', 'close', 'drop', 'approve'] }));
+  assert.deepEqual(buttons.map(b => b.action), ['approve', 'drop', 'close', 'take']);
+  assert.deepEqual(buttons.map(b => b.label), ['Approve', 'Drop', 'Close', 'Take again']);
+  assert.equal(buttons[1].confirm, 'Drop ACME-12? Nothing more is pushed.');
+  assert.equal(buttons[0].confirm, undefined);
+  assert.equal(buttons[2].confirm, undefined);
+  assert.equal(buttons[3].confirm, undefined);
+  assert.deepEqual(B.buttonsOf(card({ offers: ['reply'] })), []);
+});
+
+test('prLink: the Reviews view when reviewer mode serves the repo, else the forge, else none', () => {
+  assert.deepEqual(B.prLink(card({ pr_number: 214, pr_url: 'https://forge.example.com/pr/214', pr_in_reviews: true })),
+    { href: '#/reviews/acme/app', text: 'PR #214 → Reviews' });
+  assert.deepEqual(B.prLink(card({ pr_number: 214, pr_url: 'https://forge.example.com/pr/214' })),
+    { href: 'https://forge.example.com/pr/214', text: 'PR #214' });
+  assert.equal(B.prLink(card({ pr_number: null, pr_in_reviews: true })), null);  // a repo in Reviews, no PR yet
+  assert.equal(B.prLink(card({ pr_number: 214, pr_url: 'javascript:alert(1)' })), null);
+  assert.equal(B.prLink(card({ pr_number: null })), null);
+});
+
+test('cardHtml: the key and title link to the tracker, the lines, the buttons with the version, the last answer', () => {
+  const html = B.cardHtml(card({ offers: ['approve', 'drop', 'reply'] }), { now: NOW, result: null });
+  assert.match(html, /data-run-card="a1b2c3d4e5f6"/);
+  assert.equal((html.match(/href="https:\/\/tracker\.example\.com\/browse\/ACME-1"/g) || []).length, 2);
+  for (const part of ['Login loops', 'fix-this', 'asked you', 'waiting for you · 14 min']) assert.ok(html.includes(part), part);
+  assert.match(html, /data-run-act="approve" data-run-id="a1b2c3d4e5f6" data-version="[^"]+"[^>]*>Approve</);
+  assert.match(html, /data-run-act="drop"[^>]*>Drop</);
+  assert.doesNotMatch(html, /data-run-act="reply"/);
+  const answered = B.cardHtml(card(), { now: NOW, result: { state: 'refused', text: 'First line.\nSecond line.' } });
+  assert.match(answered, /class="review-result is-refused" role="status"><b>refused<\/b>\s*<span>First line\. …<\/span>/);
+  assert.doesNotMatch(answered, /Second line/);
+  const working = B.cardHtml(card(), { now: NOW, result: { state: 'running', text: 'Working…' } });
+  assert.match(working, /is-running[^>]*><b>running<\/b>\s*<span>Working…<\/span>/);
+  const pr = B.cardHtml(card({ column: 'done', state: 'pr_open', pr_number: 7, pr_in_reviews: true }), { now: NOW });
+  assert.match(pr, /href="#\/reviews\/acme\/app"[^>]*>PR #7 → Reviews</);
+  const compared = B.cardHtml(card({ compared: true, comparison: 'open' }), { now: NOW });
+  assert.ok(compared.includes('compared — the verdict is a Telegram tap'));
+});
+
+test('cardHtml: a tracker link that is no web address is no link', () => {
+  const html = B.cardHtml(card({ ticket_url: 'javascript:alert(1)' }), { now: NOW });
+  assert.doesNotMatch(html, /href=/);
+  assert.doesNotMatch(html, /javascript/);
+  assert.ok(html.includes('ACME-1') && html.includes('Login loops'));
+});
+
+test('cardHtml and panelHtml: hostile text from a session, a ticket or a forge shows as text', () => {
+  for (const evil of HOSTILE) {
+    const hostile = card({
+      summary: evil, reason: evil, outcome: evil, ticket_id: evil, skill: evil, phase: evil, review_step: evil,
+      state: 'stopped', offers: ['approve', 'drop', 'reply'], pr_number: evil, pr_url: `https://x.example.com/${evil}`,
+      text: evil, model: evil, notes_dir: evil, started_at: evil, shown_at: evil,
+    });
+    const result = { state: evil, text: evil };
+    const html = B.cardHtml(hostile, { now: NOW, result }) + B.panelHtml(hostile, { now: NOW, result, draft: evil })
+      + B.cardHtml({ ...hostile, state: 'no_change' }, { now: NOW }) + B.cardHtml({ ...hostile, state: 'running', phase: 'review' }, { now: NOW });
+    assert.doesNotMatch(html, /<script/i, evil);
+    assert.doesNotMatch(html, /<img/i, evil);
+    assert.doesNotMatch(html, /"><img/, evil);
+    assert.ok(html.includes(evil.startsWith('<') ? '&lt;script&gt;alert(1)&lt;/script&gt;' : '&quot;&gt;&lt;img src=x onerror=alert(1)&gt;'), evil);
+  }
+});
+
+test('panelHtml: the message in full, the buttons, the reply box only when a reply is offered, the facts', () => {
+  const detail = card({
+    offers: ['approve', 'drop', 'reply'], text: 'Plan:\n1. fix the loop\n2. test it', shown_at: ago(14),
+    model: 'opus', turns: 12, tokens_in: 3400, tokens_out: 900, started_at: ago(40), notes_dir: '/srv/notes/run',
+  });
+  const html = B.panelHtml(detail, { now: NOW, result: null, draft: '' });
+  assert.match(html, /<pre class="report-content">Plan:\n1\. fix the loop\n2\. test it<\/pre>/);
+  assert.match(html, /data-run-act="approve"/);
+  assert.match(html, /<form[^>]*data-run-reply="a1b2c3d4e5f6"\s+data-version="[^"]+"/);  // the reply sends the version
+  assert.match(html, /data-run-close/);
+  for (const part of ['opus', '12', '3400', '900', '/srv/notes/run']) assert.ok(html.includes(part), part);
+  const noReply = B.panelHtml({ ...detail, offers: ['approve'] }, { now: NOW });
+  assert.doesNotMatch(noReply, /data-run-reply/);
+  const noText = B.panelHtml({ ...detail, has_text: false, text: '' }, { now: NOW });
+  assert.match(noText, /the message is in Telegram/i);
+  assert.doesNotMatch(noText, /<pre/);
+  const answered = B.panelHtml(detail, { now: NOW, result: { state: 'done', text: 'Approved.\nThe session goes on.' } });
+  assert.match(answered, /<span>Approved\.\nThe session goes on\.<\/span>/);  // all of it, not the first line
+});
+
+test('resultLineHtml: the state as a word and the text, escaped', () => {
+  assert.match(B.resultLineHtml({ state: 'done', text: 'a <b>' }),
+    /class="review-result is-done" role="status"><b>done<\/b>\s*<span>a &lt;b&gt;<\/span>/);
+});
+
+test('takeKeys: commas, spaces, new lines, case and duplicates; junk dropped', () => {
+  assert.deepEqual(B.takeKeys('acme-1, ACME-2 acme-1'), ['ACME-1', 'ACME-2']);
+  assert.deepEqual(B.takeKeys('ACME-3\nacme-4,,  ACME-3;x ACME- -5 12 <b>-1 app_x-9'), ['ACME-3', 'ACME-4', 'APP_X-9']);
+  assert.deepEqual(B.takeKeys(''), []);
+  assert.deepEqual(B.takeKeys(undefined), []);
+});
+
+test('takeAnswerHtml: the taken keys and each refusal line, escaped', () => {
+  const html = B.takeAnswerHtml({ taken: ['ACME-1'], refused: ['ACME-2: not found, or its repo is not on the skill flow',
+    '<script>alert(1)</script>'] });
+  assert.match(html, /<b>taken<\/b>\s*<span>ACME-1<\/span>/);
+  assert.match(html, /<b>refused<\/b>\s*<span>ACME-2: not found, or its repo is not on the skill flow<\/span>/);
+  assert.doesNotMatch(html, /<script/);
+  assert.ok(html.includes('&lt;script&gt;'));
+  assert.doesNotMatch(B.takeAnswerHtml({ taken: [], refused: ['ACME-9: x'] }), /taken/);
+});

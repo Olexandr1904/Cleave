@@ -7,6 +7,7 @@ import { renderDetail } from './detail.js';
 import { renderEventsHtml } from './events.js';
 import { renderReviews, setReviewsRepo } from './reviews.js';
 import { renderComparison } from './comparison.js';
+import { renderRuns } from './runs.js';
 import { setMode, showConfirmDialog } from './actions.js';
 
 const state = {
@@ -56,6 +57,18 @@ function showReviews(fromHash, repo = null) {
   setReviewsRepo(repo);
   loadView();
   if (!fromHash) setHash(repo ? `#/reviews/${repo}` : '#/reviews');
+}
+
+function showTickets(fromHash) {
+  state.view = 'tickets';
+  state.ticketId = null;
+  document.getElementById('view-title').textContent = 'Tickets';
+  document.getElementById('toolbar-eventlog-controls').style.display = 'none';
+  showBoardControls(false);
+  updateActiveNav('nav-tickets');
+  scheduleAutoRefresh();
+  loadView();
+  if (!fromHash) setHash('#/tickets');
 }
 
 function showComparison(fromHash) {
@@ -112,6 +125,7 @@ async function loadView() {
   const updated = document.getElementById('last-updated');
   if (state.view === 'board') await doRenderBoard();
   else if (state.view === 'reviews') await renderReviews();
+  else if (state.view === 'tickets') await renderRuns();
   else if (state.view === 'comparison') await renderComparison();
   else if (state.view === 'eventlog') await doRenderEventLog();
   else if (state.view === 'detail') await renderDetail(state.ticketId, (pid) => showBoard(pid));
@@ -121,11 +135,12 @@ async function loadView() {
 
 function routeFromHash() {
   const h = location.hash || '#/board';
-  const m = h.match(/^#\/(board|reviews|comparison|eventlog|settings|ticket)(?:\/(.+))?$/);
+  const m = h.match(/^#\/(board|reviews|tickets|comparison|eventlog|settings|ticket)(?:\/(.+))?$/);
   if (!m) { showBoard(null, true); return; }
   const [, view, arg] = m;
   if (view === 'board') showBoard(arg || null, true);
   else if (view === 'reviews') showReviews(true, arg || null);
+  else if (view === 'tickets') showTickets(true);
   else if (view === 'comparison') showComparison(true);
   else if (view === 'eventlog') showEventLog(true);
   else if (view === 'settings') showSettings(true);
@@ -289,6 +304,7 @@ function scheduleAutoRefresh() {
 async function init() {
   // Bind nav
   document.getElementById('nav-board').addEventListener('click', () => showBoard(null));
+  document.getElementById('nav-tickets').addEventListener('click', () => showTickets());
   document.getElementById('nav-reviews').addEventListener('click', () => showReviews());
   document.getElementById('nav-comparison').addEventListener('click', () => showComparison());
   document.getElementById('nav-eventlog').addEventListener('click', () => showEventLog());

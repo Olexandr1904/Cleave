@@ -62,6 +62,8 @@ def test_settings_deny_the_network_and_the_secrets(tmp_path):
     deny = skill_settings_json([tmp_path / ".env"], interactive=False)["permissions"]["deny"]
     assert {"Bash(gh:*)", "Bash(git push:*)", "Bash(git config:*)", "Bash(curl:*)", "Bash(security:*)"} <= set(deny)
     assert any(rule.startswith("Read(") and rule.endswith("/.env)") for rule in deny)
+    assert {"Read(~/.config/gh/**)", "Read(~/.config/glab-cli/**)",
+            "Read(~/Library/Application Support/glab-cli/**)"} <= set(deny)
     assert "sandbox" not in skill_settings_json([], interactive=False)
 
 

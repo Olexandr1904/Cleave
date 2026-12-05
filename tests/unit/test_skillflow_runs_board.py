@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import dataclasses
+import json
+import logging
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -183,3 +185,17 @@ def test_the_board_offers_take_only_with_scopes_to_take(store):
 
 def test_an_unknown_run_has_no_card(board):
     assert board.card("nope") is None
+
+
+@pytest.mark.parametrize("field, value", [("shown", None), ("shown", [1]), ("review", None), ("review", ["step"])])
+def test_a_run_whose_card_cannot_be_built_is_skipped_with_a_warning(board, store, conn, caplog, field, value):
+    good = run_in(store, "waiting", ticket="ACME-1")
+    damaged = run_in(store, "running", ticket="ACME-2", phase="review", review={"step": "read"})
+    data = json.loads(conn.execute("SELECT data FROM skill_runs WHERE id = ?", (damaged.id,)).fetchone()[0])
+    conn.execute("UPDATE skill_runs SET data = ? WHERE id = ?", (json.dumps({**data, field: value}), damaged.id))
+    with caplog.at_level(logging.WARNING, logger="orchestrator.skillflow.runs_board"):
+        assert [card["id"] for card in board.overview()["runs"]] == [good.id]
+        assert board.card(damaged.id) is None
+        assert board.card(good.id)["id"] == good.id
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [f"Skill run {damaged.id} not read: AttributeError"] * 2

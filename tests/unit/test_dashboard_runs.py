@@ -318,3 +318,36 @@ def test_a_press_whose_id_holds_a_line_break_is_400_and_logs_nothing(client, cap
 def test_a_run_id_of_another_shape_is_not_known(client, run_id):
     r = client.get(f"/api/runs/run?id={run_id}")
     assert r.status_code == 404 and r.json() == {"error": "run not known"}
+
+
+class BrokenCards:
+    """A board whose cards cannot be built: the press is answered anyway."""
+
+    def __init__(self, board):
+        self.overview = board.overview
+
+    def card(self, run_id):
+        raise RuntimeError("no card")
+
+
+def test_a_press_whose_card_cannot_be_built_still_answers_and_announces(events, store, actions, chat, caplog):
+    c = TestClient(create_app(EventBus(), events, runs=BrokenCards(RunsBoard(store, actions, now=lambda: T0)),
+                              run_actions=actions))
+    run = waiting_run(store)
+    with caplog.at_level(logging.INFO, logger="dashboard.runs_api"):
+        r = press(c, run, "approve")
+    assert r.status_code == 200
+    assert r.json() == {"state": "done", "text": "Approved — the session goes on.", "card": None}
+    assert store.run(run.id).state == "queued"
+    assert chat.notes == [(run.id, "🖥 Dashboard: Approve — Approved — the session goes on.")]
+    lines = [r.getMessage() for r in caplog.records if r.name == "dashboard.runs_api"]
+    assert lines == [f"Skill run {run.id}: its card not built: RuntimeError",
+                     f"Dashboard approve on run {run.id} (acme/app ACME-1): done"]
+
+
+def test_a_press_on_a_damaged_run_answers_without_its_card(client, store, conn, chat):
+    run = waiting_run(store)
+    conn.execute("UPDATE skill_runs SET data = json_set(data, '$.shown', json('null')) WHERE id = ?", (run.id,))
+    r = press(client, run, "approve")
+    assert r.status_code == 200 and r.json()["state"] == "done" and r.json()["card"] is None
+    assert chat.notes == [(run.id, "🖥 Dashboard: Approve — Approved — the session goes on.")]

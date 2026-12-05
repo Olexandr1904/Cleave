@@ -279,3 +279,21 @@ def test_the_board_compares_times_not_strings(store):
     run = _in_state(store, "ACME-1", T0, "dropped", "2026-12-05T12:00:00+02:00", T3)      # 10:00 UTC
     assert store.board(done_since=datetime.fromisoformat("2026-12-05T10:00:00.500000+00:00"), limit=5) == []
     assert [r.id for r in store.board(done_since=datetime.fromisoformat(T0), limit=5)] == [run.id]
+
+@pytest.mark.parametrize("state_at, updated_at, error", [
+    ("garbage", T3, "ValueError"),                            # cannot be parsed
+    (5, T3, "TypeError"),                                     # no string
+    ("2026-12-05T10:00:00", T3, "TypeError"),                 # naive
+    ("", "garbage", "ValueError"),                            # stored before state_at, its updated_at damaged
+])
+def test_the_board_skips_a_done_row_whose_time_cannot_be_read(store, caplog, state_at, updated_at, error):
+    good = _in_state(store, "ACME-1", T0, "dropped", T1, T1)
+    damaged = _in_state(store, "ACME-2", T0, "dropped", "", T1)
+    data = json.loads(store._conn.execute("SELECT data FROM skill_runs WHERE id = ?", (damaged.id,)).fetchone()[0])
+    store._conn.execute("UPDATE skill_runs SET updated_at = ?, data = ? WHERE id = ?",
+                        (updated_at, json.dumps({**data, "state_at": state_at}), damaged.id))
+    with caplog.at_level(logging.WARNING, logger="orchestrator.skillflow.store"):
+        assert [r.id for r in store.board(done_since=None, limit=10)] == [good.id]
+        assert [r.id for r in store.board(done_since=datetime.fromisoformat(T0), limit=10)] == [good.id]
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [f"Skill run {damaged.id} not read: {error}"] * 2

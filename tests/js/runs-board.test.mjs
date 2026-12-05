@@ -57,9 +57,18 @@ test('stateLine: one line per state', () => {
   assert.equal(line({ state: 'stopped' }), 'stopped by the skill');
   assert.equal(line({ state: 'interrupted' }), 'interrupted by a restart');
   assert.equal(line({ state: 'no_change', outcome: 'not an app bug' }), 'no change: not an app bug');
-  assert.equal(line({ state: 'pr_open', pr_number: 214 }), 'PR #214');
-  assert.equal(line({ state: 'pr_open', pr_number: 214, compared: true }), 'draft PR #214');
-  assert.equal(line({ state: 'dropped', reason: 'closed by the operator' }), 'dropped: closed by the operator');
+  // A Done card names its PR once: the number is on the link line.
+  assert.equal(line({ state: 'pr_open', pr_number: 214 }), 'PR open');
+  assert.equal(line({ state: 'pr_open', pr_number: 214, compared: true, comparison: 'open' }), 'draft PR open');
+  assert.equal(line({ state: 'pr_open', pr_number: 214, compared: true, comparison: '' }), 'draft PR open');
+  // The comparison closed: the PR is an ordinary one.
+  assert.equal(line({ state: 'pr_open', pr_number: 214, compared: true, comparison: 'closed' }), 'PR open');
+  // A reason that already says how the run ended is said alone.
+  assert.equal(line({ state: 'dropped', reason: 'dropped by the operator' }), 'dropped by the operator');
+  assert.equal(line({ state: 'dropped', reason: 'closed by the operator' }), 'closed by the operator');
+  assert.equal(line({ state: 'dropped', reason: 'droppedness' }), 'dropped: droppedness');  // not the word
+  assert.equal(line({ state: 'dropped', reason: 'the ticket was closed' }), 'dropped: the ticket was closed');
+  assert.equal(line({ state: 'dropped' }), 'dropped');
   assert.equal(line({ state: 'failed', reason: 'push refused' }), 'failed: push refused');
 });
 
@@ -89,13 +98,14 @@ test('buttonsOf: the offers in a fixed order, Drop asks first, reply is the pane
   assert.deepEqual(B.buttonsOf(card({ offers: ['reply'] })), []);
 });
 
-test('prLink: the Reviews view when reviewer mode serves the repo, else the forge, else none', () => {
+test('prLink: the Reviews view when reviewer mode serves the repo, else the forge, else the number alone', () => {
   assert.deepEqual(B.prLink(card({ pr_number: 214, pr_url: 'https://forge.example.com/pr/214', pr_in_reviews: true })),
     { href: '#/reviews/acme/app', text: 'PR #214 → Reviews' });
   assert.deepEqual(B.prLink(card({ pr_number: 214, pr_url: 'https://forge.example.com/pr/214' })),
     { href: 'https://forge.example.com/pr/214', text: 'PR #214' });
   assert.equal(B.prLink(card({ pr_number: null, pr_in_reviews: true })), null);  // a repo in Reviews, no PR yet
-  assert.equal(B.prLink(card({ pr_number: 214, pr_url: 'javascript:alert(1)' })), null);
+  // No web address: the number as text, never the address.
+  assert.deepEqual(B.prLink(card({ pr_number: 214, pr_url: 'javascript:alert(1)' })), { href: '', text: 'PR #214' });
   assert.equal(B.prLink(card({ pr_number: null })), null);
 });
 
@@ -114,6 +124,10 @@ test('cardHtml: the key and title link to the tracker, the lines, the buttons wi
   assert.match(working, /is-running[^>]*><b>running<\/b>\s*<span>Working…<\/span>/);
   const pr = B.cardHtml(card({ column: 'done', state: 'pr_open', pr_number: 7, pr_in_reviews: true }), { now: NOW });
   assert.match(pr, /href="#\/reviews\/acme\/app"[^>]*>PR #7 → Reviews</);
+  assert.equal((pr.match(/#7/g) || []).length, 1);   // named once
+  assert.ok(pr.includes('<span>PR open</span>'));
+  const bare = B.cardHtml(card({ column: 'done', state: 'pr_open', pr_number: 7, pr_url: '' }), { now: NOW });
+  assert.match(bare, /<span class="reviews-num">PR #7<\/span>/);
   const compared = B.cardHtml(card({ compared: true, comparison: 'open' }), { now: NOW });
   assert.ok(compared.includes('compared — the verdict is a Telegram tap'));
 });

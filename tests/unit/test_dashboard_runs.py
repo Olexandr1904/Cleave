@@ -249,7 +249,7 @@ def test_a_cross_site_write_is_refused(client_with_take, store, chat, take, head
 
 def test_the_log_line_never_holds_the_reply(client, store, caplog):
     run = waiting_run(store)
-    with caplog.at_level(logging.INFO, logger="dashboard.runs_api"):
+    with caplog.at_level(logging.DEBUG):   # every logger, at every level
         press(client, run, "reply", text="the secret word is swordfish")
         press(client, run, "reply", text="swordfish again")    # the run is queued now: refused
     lines = [r.getMessage() for r in caplog.records if r.name == "dashboard.runs_api"]

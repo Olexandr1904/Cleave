@@ -1,16 +1,12 @@
 """Tests for orchestrator.ticket_sync: a ticket's files written into any directory."""
 from __future__ import annotations
 
-import logging
-
 import pytest
 
-from integrations.base.tracker import StatusChange, TicketComment, TicketData
+from integrations.base.tracker import TicketData
 from orchestrator.ticket_sync import (
     refetch_ticket_data,
     ticket_to_markdown,
-    write_parent_file,
-    write_ticket_files,
 )
 from workspace.workspace import Workspace, WorkspaceState
 
@@ -48,72 +44,6 @@ class FakeTracker:
     async def download_attachment(self, url):
         self.downloaded.append(url)
         return self.files[url]
-
-
-@pytest.mark.asyncio
-async def test_the_files_are_written_into_the_directory(tmp_path):
-    ticket = _ticket(attachments=[_attachment("log.txt")])
-    tracker = FakeTracker(
-        ticket,
-        comments=[TicketComment(id="10", author="octo", created="2026-11-30", body="Seen on tablets.")],
-        history=[StatusChange(created="2026-11-29", from_status="To Do", to_status="In Progress", author="octo")],
-        files={"https://acme.example/a/1": b"crash at boot"},
-    )
-
-    got = await write_ticket_files(tmp_path, "ACME-1", tracker)
-
-    assert got is ticket
-    assert (tmp_path / "ticket.md").read_text(encoding="utf-8") == ticket_to_markdown(ticket)
-    comments = (tmp_path / "comments.md").read_text(encoding="utf-8")
-    assert comments.startswith("# Ticket Comments\n\n")
-    assert "Seen on tablets." in comments
-    assert "- 2026-11-29: To Do → In Progress by octo" in (tmp_path / "history.md").read_text(encoding="utf-8")
-    assert (tmp_path / "attachments" / "log.txt").read_bytes() == b"crash at boot"
-
-
-@pytest.mark.asyncio
-async def test_a_ticket_that_cannot_be_fetched_returns_none_and_writes_no_ticket_md(tmp_path):
-    assert await write_ticket_files(tmp_path, "ACME-1", FakeTracker()) is None
-    assert not (tmp_path / "ticket.md").exists()
-
-    assert await write_ticket_files(tmp_path, "ACME-1", None) is None
-    assert not (tmp_path / "ticket.md").exists()
-
-
-@pytest.mark.asyncio
-async def test_the_parent_is_written(tmp_path):
-    ticket = _ticket(linked_issues=[{"key": "ACME-9", "type": "Parent"}])
-    parent = _ticket("ACME-9")
-
-    await write_parent_file(tmp_path, ticket, FakeTracker(ticket, parent))
-
-    assert (tmp_path / "parent.md").read_text(encoding="utf-8") == ticket_to_markdown(parent)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("name, kept_as", [("../evil.txt", "evil.txt"), ("a/b.txt", "b.txt"), ("/etc/x.txt", "x.txt")])
-async def test_an_attachment_name_never_leaves_the_directory(tmp_path, name, kept_as):
-    tracker = FakeTracker(_ticket(attachments=[_attachment(name)]), files={"https://acme.example/a/1": b"x"})
-
-    await write_ticket_files(tmp_path, "ACME-1", tracker)
-
-    assert [p.name for p in (tmp_path / "attachments").iterdir()] == [kept_as]
-    assert not (tmp_path.parent / "evil.txt").exists()
-
-
-@pytest.mark.asyncio
-async def test_an_attachment_with_no_usable_name_is_skipped(tmp_path, caplog):
-    names = ["..", "", "/"]
-    attachments = [_attachment(n, f"https://acme.example/a/{i}") for i, n in enumerate(names)]
-    tracker = FakeTracker(_ticket(attachments=attachments))
-
-    with caplog.at_level(logging.WARNING, logger="orchestrator.ticket_sync"):
-        got = await write_ticket_files(tmp_path, "ACME-1", tracker)
-
-    assert got is not None
-    assert tracker.downloaded == []
-    assert list((tmp_path / "attachments").iterdir()) == []
-    assert len([r for r in caplog.records if "no usable name" in r.getMessage()]) == len(names)
 
 
 @pytest.mark.asyncio

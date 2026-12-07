@@ -16,18 +16,18 @@ from pathlib import Path
 from config.schemas import RepoConfig, SkillFlowConfig
 from integrations.base.tracker import TicketData, TrackerInterface
 from orchestrator.model_resolver import resolve_ticket_model
-from orchestrator.pr_creation import PR_COMMENTS
+from orchestrator.pr_writes import PR_COMMENTS
 from orchestrator.reviewer.service import utcnow
 from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.models import ENDED_STATES, SkillRun
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.switches import scope_of
-from orchestrator.ticket_sync import write_parent_file, write_ticket_files
+from orchestrator.ticket_files import write_parent_file, write_ticket_files
 from workspace.workspace import Stage
 
 logger = logging.getLogger(__name__)
 
-# A comment in comments.md as write_ticket_files writes it (orchestrator/ticket_sync.py): the marker of its id, then
+# A comment in comments.md as write_ticket_files writes it (orchestrator/ticket_files.py): the marker of its id, then
 # "## <author> (<date>)", a blank line and its body; the group is the body's first line. A comment without an id has
 # no marker and is not looked at.
 _COMMENT = re.compile(r"^<!-- comment:\S+ -->\n## .* \([^()\n]*\)\n\n(.*)", re.MULTILINE)

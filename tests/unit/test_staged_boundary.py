@@ -49,11 +49,9 @@ STILL_REACHED = {
     "orchestrator.reviewer.jobs": {"orchestrator.pr_creation"},
     # The comparison store, for actions on a compared ticket.
     "orchestrator.skillflow.actions": {"orchestrator.skillflow.compare_store"},
-    # PR_COMMENTS, the ticket files and Stage of the staged workspace; the comparison store for `both`.
-    "orchestrator.skillflow.intake": {
-        "orchestrator.pr_creation", "orchestrator.ticket_sync", "orchestrator.skillflow.compare_store",
-        "workspace.workspace"},
-    # SKILL_MARK, pr_title and tracker_writes_for_pr, shared with the staged PR creation.
+    # Stage of the staged workspace; the comparison store for `both`.
+    "orchestrator.skillflow.intake": {"orchestrator.skillflow.compare_store", "workspace.workspace"},
+    # SKILL_MARK, for a compared run's draft title.
     "orchestrator.skillflow.publish": {"orchestrator.pr_creation"},
     # Replies about a comparison: its models, verdict names and store.
     "orchestrator.skillflow.replies": {
@@ -61,8 +59,6 @@ STILL_REACHED = {
         "orchestrator.skillflow.compare_store"},
     # The comparison store, to show compared runs.
     "orchestrator.skillflow.runs_board": {"orchestrator.skillflow.compare_store"},
-    # HARD_SAFETY_RULES, kept in the staged agent runtime.
-    "orchestrator.skillflow.session": {"orchestrator.agent_runtime"},
     # The staged pipeline's Ukrainian texts, loaded with the rest of the catalogue.
     "orchestrator.tg_uk": {"orchestrator.tg_uk.pipeline"},
 }

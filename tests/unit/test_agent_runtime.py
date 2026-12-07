@@ -10,7 +10,7 @@ import pytest
 from config.resource_registry import discover_resources
 from config.schemas import AgentBudget
 from integrations.llm.llm_interface import LLMResponse, ToolUseRequest
-from orchestrator.agent_runtime import AgentRuntime, HARD_SAFETY_RULES
+from orchestrator.agent_runtime import AgentRuntime
 from orchestrator.constants import RUNTIME_OUTPUT_DEV
 from workspace.workspace import Workspace, WorkspaceState
 
@@ -253,10 +253,6 @@ class TestAssemblePrompt:
 
         assert "the newest reply" in system
         assert "the oldest reply" not in system
-
-    def test_hard_rules_name_the_operator_as_the_only_exception(self):
-        assert "Operator Replies" in HARD_SAFETY_RULES
-        assert "Rules 2 and 3" in HARD_SAFETY_RULES
 
     def test_dev_is_told_where_each_stage_that_sends_work_back_reports(self, registry):
         """A FAIL routes the ticket to dev; what failed is in that stage's report. A report dev is not pointed

@@ -11,9 +11,9 @@ from pathlib import Path
 from config.schemas import SkillFlowConfig
 from health.validators import CLAUDE_ENV_KEYS
 from integrations.llm.claude_code_adapter import BASH_TIMEOUT_DEFAULTS
-from orchestrator.agent_runtime import HARD_SAFETY_RULES
 from orchestrator.reviewer.commands import NO_HOST_GIT_ENV
 from orchestrator.reviewer.session import _outcome, _secret_rules
+from orchestrator.safety_rules import HARD_SAFETY_RULES
 
 SKILL_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep", "Bash", "Skill", "Agent", "TodoWrite")
 SKILL_MAX_TURNS = 1000            # the wall clock is the real limit

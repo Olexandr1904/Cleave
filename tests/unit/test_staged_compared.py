@@ -12,7 +12,7 @@ from orchestrator.orchestrator import Orchestrator
 from orchestrator.pipeline import action_stage
 from orchestrator.pipeline.action_stage import handle_action_stage
 from orchestrator.pipeline.actions.fetch_pr_comments import action_fetch_pr_comments
-from orchestrator.pr_creation import create_pr, tracker_writes_for_pr
+from orchestrator.pr_creation import create_pr
 from orchestrator.reviewer.db import connect
 from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.stage_verifier import ActionResult, VerifyResult
@@ -212,25 +212,6 @@ async def test_long_title_is_cut_before_the_mark(ws_long_title, vcs, tracker, re
     await create_pr(ws_long_title, vcs, tracker, repo_cfg, compared=True)
     title = vcs.opened[0][0]
     assert len(title) == 255 and title.endswith("… [staged]")
-
-async def test_tracker_writes_report_each_failure(repo_cfg):
-    tracker = FakeTracker(fail={"transition"})
-    assert await tracker_writes_for_pr(tracker, repo_cfg, "ACME-1", "u") == ["move to In Review failed: RuntimeError"]
-    assert tracker.calls == [("comment", "ACME-1", "PR opened: u")]
-
-async def test_tracker_writes_report_a_failed_comment(repo_cfg):
-    tracker = FakeTracker(fail={"comment"})
-    assert await tracker_writes_for_pr(tracker, repo_cfg, "ACME-1", "u") == ['"PR opened" comment failed: RuntimeError']
-    assert tracker.calls == [("transition", "ACME-1", "In Review")]
-
-async def test_tracker_writes_report_both_failures_in_order(repo_cfg):
-    tracker = FakeTracker(fail={"transition", "comment"})
-    assert await tracker_writes_for_pr(tracker, repo_cfg, "ACME-1", "u") == [
-        "move to In Review failed: RuntimeError", '"PR opened" comment failed: RuntimeError']
-    assert tracker.calls == []
-
-async def test_tracker_writes_report_nothing_when_both_land(repo_cfg, tracker):
-    assert await tracker_writes_for_pr(tracker, repo_cfg, "ACME-1", "u") == []
 
 async def test_compared_pr_review_processes_nothing(ws_in_pr_review, vcs):
     ws_in_pr_review.state.human_input_reply = "reviewed"

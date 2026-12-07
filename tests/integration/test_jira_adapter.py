@@ -523,3 +523,15 @@ async def test_the_base_tracker_lists_nothing_and_labels_nothing():
     assert await Bare().list_assigned_todo() is None
     with pytest.raises(NotImplementedError):
         await Bare().add_labels("ACME-1", ["x"])
+
+
+@respx.mock
+async def test_assigned_todo_leaves_out_the_statuses_the_column_hides():
+    adapter = JiraAdapter(url="https://test.atlassian.net", email="test@example.com", token="fake-token",
+                          project_key="TEST", todo_hidden_statuses=["On Hold", 'Odd "one"'])
+    route = respx.post("https://test.atlassian.net/rest/api/3/search/jql").mock(
+        return_value=httpx.Response(200, json={"issues": []}))
+    await adapter.list_assigned_todo()
+    assert json.loads(route.calls[0].request.content)["jql"] == (
+        'project = TEST AND assignee = currentUser() AND statusCategory = "To Do" '
+        'AND status NOT IN ("On Hold", "Odd \\"one\\"") ORDER BY priority ASC, created ASC')

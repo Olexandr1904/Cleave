@@ -71,6 +71,7 @@ tracker:
     assert cfg.provider == "jira"
     assert cfg.jira.project_key == "ACME"
     assert cfg.jira.transition_via == []
+    assert cfg.jira.todo_hidden_statuses == []
 
 
 def test_jira_transition_via_reaches_the_adapter(make_project):
@@ -88,6 +89,7 @@ tracker:
     transition_via: [Ready For Development, In Progress]
     transition_dates:
       In Progress: [customfield_10015, duedate]
+    todo_hidden_statuses: [On Hold]
 """)
     from main import _build_tracker_for_project
 
@@ -98,6 +100,7 @@ tracker:
     tracker = _build_tracker_for_project(cfg, "acme")
     assert tracker._transition_via == ["Ready For Development", "In Progress"]
     assert tracker._transition_dates == {"in progress": ["customfield_10015", "duedate"]}
+    assert tracker._todo_hidden_statuses == ["On Hold"]
 
 
 def test_new_tracker_block_trello(make_project):

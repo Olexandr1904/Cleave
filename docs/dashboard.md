@@ -209,8 +209,11 @@ A card: the key and the summary (Jira links), then `status · priority · type`,
 - `Labelled and taken.` — the run's card is in In progress;
 - `Labelled; not taken: <why>. The label scan takes it when it can.` — the take refused it (a pause, say), in the take's words; the labels stay, so the label scan takes it later;
 - `Not labelled: <error>. Nothing was taken.` — Jira refused the labels; the card stays.
+- `ACME-1 already has a run: nothing was labelled.` — the ticket was taken since the last read (by the label scan, say); its run is in In progress.
 
-A second press on the same card while the first waits (another tab, say) is refused with `ACME-1 is not in the To do list of acme.`: a ticket is labelled once.
+An answer other than `Labelled and taken.` stays on its card, without the button, until the list is read again.
+
+A second press on the same card while the first waits (another tab, say) is refused with `ACME-1 is not in the To do list of acme.`. A ticket that got a run since the last read is not shown in To do, and a project that no longer has a repo on `skill` loses its list at the next read.
 
 ---
 

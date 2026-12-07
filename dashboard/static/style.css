@@ -1412,6 +1412,7 @@ span.reviews-ticket { color: #6e7681; }
 
 /* ── Tickets tab: the Reviews board's columns, cards and panel, two columns of skill runs ── */
 .reviews-board.runs-board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.reviews-board.runs-board.has-todo { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .reviews-col.is-progress { --col: #e3b341; }
 .reviews-col.is-done { --col: #3fb950; }
 .reviews-col.is-todo { --col: #8b949e; }
@@ -1443,7 +1444,7 @@ a.runs-title:hover { text-decoration: underline; }
 .runs-facts dt { color: #8b949e; }
 .runs-facts dd { margin: 0; color: #c9d1d9; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
-  .reviews-board.runs-board { grid-template-columns: minmax(0, 1fr); }  /* the columns stack, In progress first */
+  .reviews-board.runs-board, .reviews-board.runs-board.has-todo { grid-template-columns: minmax(0, 1fr); }  /* the columns stack, To do (when shown) first */
 }
 
 /* ── Comparison tab: the tally of verdicts, then one row per comparison ── */

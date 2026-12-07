@@ -8,7 +8,7 @@ import { showConfirmDialog } from './actions.js';
 import { esc } from './helpers.js';
 import {
   COLUMNS, boardColumns, cardHtml, caretAfter, draftAfterAnswer, dropConfirm, nextDraft, panelHtml, replyVersion,
-  resultLineHtml, takeAnswerHtml, takeKeys, todoCardHtml, todoReadLine,
+  resultLineHtml, takeAnswerHtml, takeKeys, todoCardHtml, todoReadLine, todoWithAnswered,
 } from './runs-board.js';
 
 const VIEW_HTML = `<div class="reviews-view runs-view">
@@ -34,6 +34,7 @@ const BUSY = 'A press on this card still waits for its answer: this one was not 
 let cards = [];          // the last /api/runs answer's cards
 let todo = [];           // its To do lists, per project; none: the daemon has no To do column
 const todoRepos = new Map();  // by To do card id: the repo chosen on it, kept across redraws
+const todoAnswered = new Map();  // by To do card id: a pressed card, kept with its answer (todoWithAnswered)
 let available = true;    // false when the daemon has no skill flow (a 404)
 let takeOn = false;      // the overview's `take`: the field under the board is drawn
 let older = false;       // "show older": the newest 200 Done cards instead of the last seven days
@@ -83,7 +84,7 @@ const todoId = (project, key) => `todo:${project}:${key}`;
 // The To do column's body: each project's read line and cards, under the project's name when there are several.
 function todoHtml(now) {
   const several = todo.length > 1;
-  return todo.map(p => {
+  return todoWithAnswered(todo, todoAnswered).map(p => {
     const line = todoReadLine(p, now);
     const cardsHtml = p.cards.map(c => todoCardHtml(c, p.project, {
       result: shownResult(todoId(p.project, c.key)), repo: todoRepos.get(todoId(p.project, c.key)),
@@ -97,9 +98,9 @@ function todoHtml(now) {
 function boardHtml(now) {
   const cols = boardColumns(cards);
   const card = c => cardHtml(c, { now, result: shownResult(c.id) });
-  const todoCount = todo.reduce((n, p) => n + p.cards.length, 0);
+  const todoCount = todo.reduce((n, p) => n + p.cards.length, 0);   // the listed ones, not the answered
   // The To do column shows only on a daemon that reads it (a served repo on skill).
-  return `<div class="reviews-board runs-board">${COLUMNS.filter(c => c.key !== 'todo' || todo.length).map(c => `<section class="reviews-col is-${c.key}" aria-label="${c.title}">
+  return `<div class="reviews-board runs-board${todo.length ? ' has-todo' : ''}">${COLUMNS.filter(c => c.key !== 'todo' || todo.length).map(c => `<section class="reviews-col is-${c.key}" aria-label="${c.title}">
     <header class="reviews-col-head"><span class="reviews-col-dot"></span><h3>${c.title}</h3>
       <span class="reviews-col-count">${c.key === 'todo' ? todoCount : cols[c.key].length}</span></header>
     ${c.key === 'todo' ? todoHtml(now) : cols[c.key].length ? cols[c.key].map(card).join('') : `<div class="reviews-col-empty">${
@@ -335,13 +336,19 @@ async function takeTodo(view, btn) {
   const { project, key, repo } = btn.dataset;
   const id = todoId(project, key);
   if (!repo || !start(view, id)) return;
+  const listed = todo.find(p => p.project === project);
+  const card = listed?.cards.find(c => c.key === key);
+  if (card) todoAnswered.set(id, { project, read_at: listed.read_at, card });
   let shown;
   try {
     shown = await takeAssigned(project, key, repo);
   } catch (err) {
     shown = { state: 'failed', text: String(err.message || err) };
   }
-  if (shown.state === 'done') todoRepos.delete(id);
+  if (shown.state === 'done') {   // its run's card is In progress: nothing to keep here
+    todoRepos.delete(id);
+    todoAnswered.delete(id);
+  }
   await finish(id, shown);
 }
 

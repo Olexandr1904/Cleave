@@ -223,7 +223,7 @@ async def _listed(rig, tracker, *tickets):
 
 
 def _take(rig, take):
-    return AssignedTake(rig.projects, rig.trackers.get, rig.store, take)
+    return AssignedTake(rig.projects, rig.trackers.get, rig.store, take, runs=rig.runs, served=frozenset(rig.served))
 
 
 async def test_take_labels_then_takes(rig, acme):
@@ -293,3 +293,37 @@ async def test_a_second_press_is_refused(rig, acme):
     answers = await asyncio.gather(take("acme", "ACME-1", "app"), take("acme", "ACME-1", "app"))
     assert sorted(answers, key=lambda a: a is None) == [TakeAnswer("done", "Labelled and taken."), None]
     assert len(acme.labelled) == 1
+
+
+async def test_a_project_no_longer_eligible_is_forgotten(rig, acme):
+    await _listed(rig, acme, ticket("ACME-1"))
+    rig.projects["acme"].repos["app"].ticket_flow = "both"
+    await rig.poll().cycle()
+    assert rig.store.listed("acme") == [] and rig.store.read_of("acme") is None
+
+
+async def test_take_refuses_a_repo_no_longer_eligible(rig, acme):
+    await _listed(rig, acme, ticket("ACME-1"))
+    rig.projects["acme"].repos["app"].ticket_flow = "both"
+    take = FakeTake()
+    assert await _take(rig, take)("acme", "ACME-1", "app") is None
+    assert acme.labelled == [] and take.calls == []
+
+
+async def test_take_refuses_a_ticket_that_got_a_run_since_the_poll(rig, acme):
+    await _listed(rig, acme, ticket("ACME-1"))
+    rig.runs.add_run("acme/app", "ACME-1", NOW.isoformat(), skill="fix-this")   # queued: taken by the scan
+    take = FakeTake()
+    answer = await _take(rig, take)("acme", "ACME-1", "app")
+    assert answer == TakeAnswer("refused", "ACME-1 already has a run: nothing was labelled.")
+    assert acme.labelled == [] and take.calls == []
+
+
+async def test_a_take_that_raises_is_refused(rig, acme):
+    await _listed(rig, acme, ticket("ACME-1"))
+
+    async def boom(keys):
+        raise RuntimeError("intake down")
+
+    answer = await _take(rig, boom)("acme", "ACME-1", "app")
+    assert answer == TakeAnswer("refused", "Labelled; not taken: RuntimeError. The label scan takes it when it can.")

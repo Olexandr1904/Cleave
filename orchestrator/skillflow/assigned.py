@@ -58,6 +58,12 @@ def ticket_of(ticket: TicketData, project: LoadedProject, project_id: str,
                           blocked=blocked)
 
 
+def has_run(runs: SkillStore, project_id: str, project: LoadedProject, key: str) -> bool:
+    """Whether the ticket has a run that has not ended under any repo of the project."""
+    return any(run.state not in ENDED_STATES for repo_id in project.repos
+               for run in runs.runs_for_ticket(scope_of(project_id, repo_id), key))
+
+
 def _said(e: BaseException) -> str:
     """An error as the column shows it: its class, and a forge's HTTP status; never its message (not our text)."""
     response = getattr(e, "response", None)
@@ -99,19 +105,15 @@ class AssignedPoll:
 
     async def _poll(self, project_id: str, project: LoadedProject) -> None:
         tracker = self._tracker_for(project_id)
-        if tracker is None or not eligible_repos(project, project_id, self._served):
-            return
-        tickets = await tracker.list_assigned_todo()
+        tickets = None
+        if tracker is not None and eligible_repos(project, project_id, self._served):
+            tickets = await tracker.list_assigned_todo()
         if tickets is None:
+            # No column for the project (any more): a list stored while it had one goes with it.
+            self._store.forget(project_id)
             return
-        scopes = [scope_of(project_id, repo_id) for repo_id in project.repos]
-        kept = []
-        for ticket in tickets:
-            stored = ticket_of(ticket, project, project_id, self._served)
-            if stored is None or any(run.state not in ENDED_STATES for scope in scopes
-                                     for run in self._runs.runs_for_ticket(scope, ticket.id)):
-                continue
-            kept.append(stored)
+        kept = [stored for stored in (ticket_of(t, project, project_id, self._served) for t in tickets)
+                if stored is not None and not has_run(self._runs, project_id, project, stored.key)]
         self._store.replace(project_id, kept[:TODO_LIMIT], self._now().isoformat())
 
 
@@ -125,11 +127,14 @@ class AssignedTake:
     """Take on a To do card: label the stored ticket for the repo its card offered, then the board's take."""
 
     def __init__(self, projects: Mapping[str, LoadedProject], tracker_for: Callable[[str], TrackerInterface | None],
-                 store: AssignedStore, take: Callable[[list[str]], Awaitable[dict[str, list[str]]]]):
+                 store: AssignedStore, take: Callable[[list[str]], Awaitable[dict[str, list[str]]]], *,
+                 runs: SkillStore, served: frozenset[str]):
         self._projects = projects
         self._tracker_for = tracker_for
         self._store = store
         self._take = take
+        self._runs = runs
+        self._served = served
 
     async def __call__(self, project_id: str, key: str, repo_id: str) -> TakeAnswer | None:
         """None: the key is not in the project's list, or the repo is not one its card offers."""
@@ -141,9 +146,12 @@ class AssignedTake:
         ticket = self._store.claim(project_id, key)
         if ticket is None:
             return None
-        if repo_id not in ticket.offers:
+        if repo_id not in ticket.offers or repo_id not in eligible_repos(project, project_id, self._served).values():
             self._store.restore(project_id, ticket)
             return None
+        # Taken since the last poll (by the label scan, say): a repo label written now could be a second one.
+        if has_run(self._runs, project_id, project, key):
+            return TakeAnswer("refused", f"{key} already has a run: nothing was labelled.")
         wanted = [*_labels(project).trigger_labels, project.repos[repo_id].tracker_label]
         missing = [label for label in dict.fromkeys(wanted) if label not in ticket.labels]
         if missing:
@@ -152,7 +160,11 @@ class AssignedTake:
             except Exception as e:
                 self._store.restore(project_id, ticket)
                 return TakeAnswer("refused", f"Not labelled: {_said(e)}. Nothing was taken.")
-        answer = await self._take([key])
+        try:
+            answer = await self._take([key])
+        except Exception as e:
+            logger.warning("Take from To do of %s failed: %s", key, _where(e))
+            answer = {"valid": [], "invalid": [_said(e)]}
         if answer["valid"]:
             return TakeAnswer("done", "Labelled and taken.")
         refusal = answer["invalid"][0] if answer["invalid"] else "no answer"

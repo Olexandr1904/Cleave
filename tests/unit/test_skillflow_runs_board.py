@@ -237,3 +237,14 @@ def test_overview_lists_each_projects_todo_in_order_with_its_read(store, compari
             {"key": "OCTO-1", "url": "https://o.example/OCTO-1", "summary": "Fix", "status": "Open",
              "priority": "High", "issue_type": "Bug", "offers": ["app"], "blocked": ""}]},
     ]
+
+
+def test_todo_hides_a_ticket_that_got_a_run_since_the_poll(store, comparisons, conn):
+    assigned = AssignedStore(conn)
+    assigned.replace("acme", [AssignedTicket("ACME-1", "One", "Open", "", "", "", (), ("app",)),
+                              AssignedTicket("ACME-2", "Two", "Open", "", "", "", (), ("app",))], NOW)
+    run_in(store, "waiting", ticket="ACME-1")
+    run_in(store, "dropped", ticket="ACME-2")
+    actions = SkillActions(store, Chat(), lambda: None, now=lambda: T0, comparisons=comparisons)
+    board = RunsBoard(store, actions, assigned=assigned, now=lambda: T0)
+    assert [c["key"] for c in board.overview()["todo"][0]["cards"]] == ["ACME-2"]

@@ -331,3 +331,18 @@ test('todo card keeps the repo chosen across a redraw', () => {
   assert.match(html, /<button[^>]*data-todo-take[^>]*data-repo="web"/);
   assert.doesNotMatch(html, /<button[^>]*data-todo-take[^>]*disabled/);
 });
+
+test('a To do card that was answered stays, without its button, until the list is read again', () => {
+  const projects = [{ project: 'acme', read_at: READ, error: '', cards: [todoCard({ key: 'ACME-2' })] }];
+  const kept = new Map([['todo:acme:ACME-1', { project: 'acme', read_at: READ, card: todoCard() }]]);
+  const [acme] = B.todoWithAnswered(projects, kept);
+  assert.deepEqual(acme.cards.map(c => c.key), ['ACME-2', 'ACME-1']);
+  assert.equal(acme.cards[1].answered, true);
+  assert.ok(!B.todoCardHtml(acme.cards[1], 'acme', { result: { state: 'refused', text: 'x' } }).includes('<button'));
+  // Read again: the list says what is true now.
+  const later = [{ ...projects[0], read_at: '2026-12-05T11:59:00Z' }];
+  assert.deepEqual(B.todoWithAnswered(later, kept)[0].cards.map(c => c.key), ['ACME-2']);
+  // Still listed: shown once, as listed.
+  const still = [{ ...projects[0], cards: [todoCard()] }];
+  assert.deepEqual(B.todoWithAnswered(still, kept)[0].cards.map(c => c.key), ['ACME-1']);
+});

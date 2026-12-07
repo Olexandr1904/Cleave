@@ -68,6 +68,12 @@ class AssignedStore:
             "SELECT read_at, error FROM assigned_reads WHERE project = ?", (project,)).fetchone()
         return None if found is None else AssignedRead(*found)
 
+    def forget(self, project: str) -> None:
+        """The project has no To do column any more: its list and its read go."""
+        with self._lock:
+            self._conn.execute("DELETE FROM assigned_tickets WHERE project = ?", (project,))
+            self._conn.execute("DELETE FROM assigned_reads WHERE project = ?", (project,))
+
     def projects(self) -> list[str]:
         return [row[0] for row in self._conn.execute("SELECT project FROM assigned_reads ORDER BY project")]
 

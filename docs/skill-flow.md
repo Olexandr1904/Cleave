@@ -309,6 +309,10 @@ The answer has `Queued 1 ticket(s) for analysis: ACME-1` for the keys taken and 
 
 A key no tracker knows, or one routed to no repo, gets the staged flow's answer (`not found in any tracker`, `no matching repo label in any project`).
 
+### From the dashboard's To do column
+
+A third way in, beside the label scan and `analyze`: the [Tickets view's To do column](dashboard.md#to-do) lists your Jira tickets in the To Do category that Cleave does not take, and its **Take** adds the trigger labels and the repo's label to the ticket in Jira, then takes it as `analyze` does. Only repos on `skill` are offered: a repo on `both` gets no To do cards. The list is read with the Jira account Cleave signs in with, so it is that account's tickets. A Trello project has no To do column.
+
 ### What the run publishes
 
 The commit, its check, the gates and the push are as on `both` ([What Cleave checks before it publishes](#what-cleave-checks-before-it-publishes)). Then:
@@ -795,6 +799,7 @@ A restart does not stop a verdict: the next start carries out a `deciding` compa
 - **A dropped or released run's local branch stays in the checkout.** Removing the worktree does not delete its branch.
 - **A ticket with a `pr_open` run is not run again.** `analyze` refuses it (`already has a run (pr_open)`), and nothing ends such a run: neither Approve nor Drop is taken in that state. A `no_change` run is dropped only after a reply has set it working again (see [Taking a ticket by hand](#taking-a-ticket-by-hand)), or, when it is not compared, closed on the dashboard ([The run's card on the dashboard](#the-runs-card-on-the-dashboard)).
 - **A run with a PR is not followed to its merge.** Its card goes to Done on the dashboard and stays there, whether the PR is open, merged or closed; the PR is followed in the Reviews view when reviewer mode serves its repo.
+- **A To do Take that races the label scan.** Take labels the ticket and then takes it; when the label scan takes it in between, the take refuses it as `already has a run (queued)`, and the card answers `Labelled; not taken: already has a run (queued). The label scan takes it when it can.`: the run exists, under In progress.
 - **The board's take never starts the staged flow.** A key the dashboard's take field (or Take again) cannot route to a repo on `skill` is refused (`ACME-1: not found, or its repo is not on the skill flow`); send `analyze ACME-1` in Telegram for it.
 - **Other open PRs.** The open PRs that carry the ticket key, listed in the host notes, are read from one page of 100 open PRs (merge requests on GitLab).
 - **Switched off.** When the daemon serves no repo (none on `both` or `skill`, every such repo skipped at start, or a dry run) but Telegram is on, a reply to an old skill-run or comparison message, and a tap on one of their buttons, is answered `The skill flow is off on this daemon; nothing was done.` in the chat's language, and is never read as a command. This holds once the daemon's database has any skill-run or comparison message; a daemon that never sent one reads every reply as before.

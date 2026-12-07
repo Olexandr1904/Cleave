@@ -1499,15 +1499,17 @@ def main(argv: list[str] | None = None) -> int:
             )
 
         tg_active = isinstance(notifier, TelegramAdapter)
-        if tg_active:
-            # Before any reply can arrive: the posts a restart cut short are marked interrupted and
-            # announced (the replies are built with the command handler, whenever Telegram is on).
-            # Not in a dry run, which writes nothing and sends no line.
-            if not args.dry_run:
-                await reviewer_replies.start()
-            await notifier.start_polling()
-            print("  Telegram polling started")
         try:
+            # The bot's start is inside: when it fails (no network yet after a boot), what was
+            # started is stopped before the process exits.
+            if tg_active:
+                # Before any reply can arrive: the posts a restart cut short are marked interrupted and
+                # announced (the replies are built with the command handler, whenever Telegram is on).
+                # Not in a dry run, which writes nothing and sends no line.
+                if not args.dry_run:
+                    await reviewer_replies.start()
+                await notifier.start_polling()
+                print("  Telegram polling started")
             await orchestrator.run()
         finally:
             # First, while Telegram can still deliver a line from a check in flight. A review job,
@@ -1545,10 +1547,18 @@ def main(argv: list[str] | None = None) -> int:
                     logging.getLogger(__name__).warning(
                         "Error during dashboard shutdown: %s", e,
                     )
+
+    async def _run_and_close() -> None:
+        # However the daemon ends (a start that fails with no network yet after a boot, the
+        # dashboard's port taken, a shutdown), the event store is closed: its connection is a
+        # thread that keeps a finished process alive, and launchd never restarts a live one.
+        try:
+            await _run_all()
+        finally:
             await event_store.close()
 
     try:
-        asyncio.run(_run_all())
+        asyncio.run(_run_and_close())
     except KeyboardInterrupt:
         print("\nShutdown requested.")
 

@@ -10,7 +10,6 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
-from config.config_loader import ConfigError, load_config
 from config.schemas import GlobalConfig, LoadedProject, RepoConfig
 from config.resource_registry import ResourceRegistry
 from integrations.base.notifier import NotifierInterface
@@ -18,6 +17,7 @@ from integrations.base.tracker import TrackerInterface
 from integrations.base.vcs import VCSInterface
 from integrations.telegram.handlers.mode import ModeHandler
 from orchestrator.agent_runtime import AgentRuntime
+from orchestrator.daemon_loop import DaemonLoop
 from orchestrator.notify import QuotaWindow
 from orchestrator.pipeline.actions.fetch_pr_comments import (
     action_fetch_pr_comments,
@@ -25,6 +25,7 @@ from orchestrator.pipeline.actions.fetch_pr_comments import (
 )
 from orchestrator.pipeline.actions.finalize import action_finalize
 from orchestrator.pipeline.actions.push_and_open_pr import action_push_and_open_pr
+from orchestrator.projects import Projects
 from orchestrator.runtime import Runtime
 from orchestrator.switches import scope_of
 from orchestrator.tg_i18n import project_language, telegram_language
@@ -102,27 +103,40 @@ class Orchestrator:
         event_bus: Any | None = None,
         config_dir: str | None = None,
         on_project_added: Callable[[str, LoadedProject], None] | None = None,
+        *,
+        loop: DaemonLoop | None = None,
+        serving: Projects | None = None,
+        build_slot: asyncio.Semaphore | None = None,
     ) -> None:
         self._global_config = global_config
-        self._projects = projects
+        # The registry of what the daemon serves: the one given, or one of its own that wakes this runtime when a
+        # rescan adds a project (the runtime is built below, so the wake looks it up when called).
+        if serving is None:
+            serving = Projects(
+                projects, trackers=dict(trackers or {}), config_dir=config_dir,
+                wake=lambda: self._runtime.wake(),
+            )
+            if on_project_added is not None:
+                serving.on_added(on_project_added)
+        self._serving = serving
+        self._projects = serving.projects
         self._registry = registry
         self._workflow = workflow
         self._workspace_manager = workspace_manager
         self._agent_runtime = agent_runtime
         self._default_model_provider = default_model_provider
-        self._trackers: dict[str, TrackerInterface] = dict(trackers or {})
+        self._trackers: dict[str, TrackerInterface] = serving.trackers
         self._vcs = vcs
         self._notifier = notifier
         self._dry_run = dry_run
         self._events = event_bus
         # Map repo_id -> (VCSInterface, RepoConfig) for per-repo VCS
-        self._repo_vcs: dict[str, tuple[VCSInterface, RepoConfig]] = {}
+        self._repo_vcs: dict[str, tuple[VCSInterface, RepoConfig]] = serving.repo_vcs
         # Mode handler — initialized later via set_mode_handler or from config default
         self._mode_handler: ModeHandler | None = None
         # The open usage-limit window of each chat (notify.QuotaWindow): its one
         # Telegram message, which later tickets hitting the limit edit themselves into.
         self._quota_windows: dict[str, QuotaWindow] = {}
-        self._config_dir = config_dir
         self._on_project_added = on_project_added
         # Runtime owns the long-running daemon state (active workspaces,
         # recent completions, semaphore, shutdown/wake events). Orchestrator
@@ -142,6 +156,8 @@ class Orchestrator:
             ticket_gate=lambda p, r: self._tickets_running(p, r),
             event_bus=event_bus,
             dry_run=dry_run,
+            loop=loop,
+            build_slot=build_slot,
         )
 
     def register_repo_vcs(
@@ -168,44 +184,21 @@ class Orchestrator:
         from the wizard route for instant kick.
         """
         added = await self._rescan_projects_from_disk()
-        # Force an immediate ticket poll for newly added projects so the user
-        # sees tickets right away, even in manual mode.
-        if added and self._trackers:
-            await self._poll_and_create_workspaces()
+        if added:
+            await self.poll_added()
         return added
+
+    async def poll_added(self) -> None:
+        """The staged poll for a project just added: so the user sees its tickets right away, even in manual
+        mode."""
+        if self._trackers:
+            await self._poll_and_create_workspaces()
 
     async def _rescan_projects_from_disk(self) -> list[str]:
-        """Internal: re-read config and merge new projects into _projects.
-
-        Does NOT touch already-loaded projects (hot-reload of edits is out of
-        scope). Swallows ConfigError (e.g., mid-edit YAML) and logs at WARNING.
-        """
-        if not self._config_dir:
-            return []
-        try:
-            _, loaded = load_config(self._config_dir)
-        except ConfigError as exc:
-            logger.warning("Rescan: load_config failed: %s", exc)
-            return []
-        except Exception:
-            logger.exception("Rescan: unexpected error reading %s", self._config_dir)
-            return []
-
-        added: list[str] = []
-        for pid, proj in loaded.items():
-            if pid in self._projects:
-                continue
-            self._projects[pid] = proj
-            added.append(pid)
-            if self._on_project_added is not None:
-                try:
-                    self._on_project_added(pid, proj)
-                except Exception:
-                    logger.exception("on_project_added hook failed for %s", pid)
-        if added:
-            logger.info("Rescan added projects: %s", added)
-            self._runtime.wake()
-        return added
+        """Internal: the registry's rescan (orchestrator.projects); the new projects' ids."""
+        # Looked up when called: an Orchestrator built with __new__ has no registry and adds nothing.
+        serving = getattr(self, "_serving", None)
+        return await serving.rescan() if serving is not None else []
 
     def set_mode_handler(self, handler: ModeHandler) -> None:
         """Register the mode handler for auto/manual switching."""

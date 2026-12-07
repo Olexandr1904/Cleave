@@ -10,9 +10,11 @@ checked-out source.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +22,17 @@ logger = logging.getLogger(__name__)
 # higher; the GRADLE_USER_HOME copy wins, so these caps take effect everywhere.
 _GRADLE_KEY = "org.gradle.jvmargs"
 _KOTLIN_KEY = "kotlin.daemon.jvmargs"
+
+
+def build_slot(global_config: Any) -> asyncio.Semaphore:
+    """The slot every build-heavy run takes, staged stage or skill session alike, so concurrent gradle and
+    Kotlin-daemon builds don't exhaust host memory: `defaults.max_parallel_builds` wide, 1 when unset or not a
+    number."""
+    try:
+        max_builds = int(global_config.defaults.max_parallel_builds)
+    except (TypeError, ValueError, AttributeError):
+        max_builds = 1
+    return asyncio.Semaphore(max(1, max_builds))
 
 
 def explicit_gradle_user_home(environ: Mapping[str, str]) -> Path | None:

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
-from orchestrator.build_env import apply_build_memory_limits, explicit_gradle_user_home
+from orchestrator.build_env import apply_build_memory_limits, build_slot, explicit_gradle_user_home
 
 
 def _read(p):
@@ -59,3 +60,18 @@ class TestExplicitGradleUserHome:
 
     def test_set_gives_that_directory(self):
         assert explicit_gradle_user_home({"GRADLE_USER_HOME": "/data/cleave-gradle"}) == Path("/data/cleave-gradle")
+
+
+class TestBuildSlot:
+    def _cfg(self, **defaults):
+        return SimpleNamespace(defaults=SimpleNamespace(**defaults))
+
+    def test_sized_by_max_parallel_builds(self):
+        assert build_slot(self._cfg(max_parallel_builds=2))._value == 2
+        assert build_slot(self._cfg(max_parallel_builds=1))._value == 1
+
+    def test_never_smaller_than_one(self):
+        assert build_slot(self._cfg(max_parallel_builds=0))._value == 1
+
+    def test_one_without_the_key(self):
+        assert build_slot(self._cfg())._value == 1

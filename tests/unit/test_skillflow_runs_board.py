@@ -206,3 +206,34 @@ def test_take_again_only_for_a_key_the_take_accepts(board, store):
     assert board.card(jira.id)["offers"] == ["take"]
     for key in ("a1b2c3", "ACME-1x", "#12"):     # a card of another tracker: the take route would refuse it
         assert board.card(run_in(store, "dropped", ticket=key).id)["offers"] == []
+
+
+# --- the To do column ---
+
+from orchestrator.skillflow.assigned_store import AssignedStore, AssignedTicket  # noqa: E402
+
+
+def test_overview_has_no_todo_without_a_store(board):
+    assert board.overview()["todo"] == []
+
+
+def test_overview_lists_each_projects_todo_in_order_with_its_read(store, comparisons, conn):
+    assigned = AssignedStore(conn)
+    assigned.replace("octo", [AssignedTicket("OCTO-1", "Fix", "Open", "High", "Bug", "https://o.example/OCTO-1",
+                                             (), ("app",))], NOW)
+    assigned.replace("acme", [AssignedTicket("ACME-2", "Two", "Open", "", "Task", "https://a.example/ACME-2",
+                                             ("x",), ("app", "web")),
+                              AssignedTicket("ACME-1", "One", "Reopened", "Low", "Bug", "", (), (), "web")], NOW)
+    assigned.failed("acme", "ConnectTimeout", NOW)
+    actions = SkillActions(store, Chat(), lambda: None, now=lambda: T0, comparisons=comparisons)
+    board = RunsBoard(store, actions, assigned=assigned, now=lambda: T0)
+    assert board.overview()["todo"] == [
+        {"project": "acme", "read_at": NOW, "error": "ConnectTimeout", "cards": [
+            {"key": "ACME-2", "url": "https://a.example/ACME-2", "summary": "Two", "status": "Open", "priority": "",
+             "issue_type": "Task", "offers": ["app", "web"], "blocked": ""},
+            {"key": "ACME-1", "url": "", "summary": "One", "status": "Reopened", "priority": "Low",
+             "issue_type": "Bug", "offers": [], "blocked": "web"}]},
+        {"project": "octo", "read_at": NOW, "error": "", "cards": [
+            {"key": "OCTO-1", "url": "https://o.example/OCTO-1", "summary": "Fix", "status": "Open",
+             "priority": "High", "issue_type": "Bug", "offers": ["app"], "blocked": ""}]},
+    ]

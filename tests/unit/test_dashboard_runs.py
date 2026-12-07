@@ -11,6 +11,7 @@ from dashboard.events import EventBus
 from dashboard.web import create_app
 from orchestrator.reviewer.db import connect
 from orchestrator.skillflow.actions import SkillActions, version_of
+from orchestrator.skillflow.assigned import TakeAnswer
 from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.runs_board import RunsBoard
 from orchestrator.skillflow.store import SkillStore
@@ -81,9 +82,26 @@ def take():
     return FakeTake()
 
 
+class FakeTakeAssigned:
+    def __init__(self):
+        self.calls: list[tuple[str, str, str]] = []
+
+    async def __call__(self, project, key, repo):
+        self.calls.append((project, key, repo))
+        if key == "ACME-9":
+            return None
+        return TakeAnswer("done", "Labelled and taken.")
+
+
 @pytest.fixture
-def client_with_take(events, board, actions, take):
-    return TestClient(create_app(EventBus(), events, runs=board, run_actions=actions, run_take=take))
+def take_assigned():
+    return FakeTakeAssigned()
+
+
+@pytest.fixture
+def client_with_take(events, board, actions, take, take_assigned):
+    return TestClient(create_app(EventBus(), events, runs=board, run_actions=actions, run_take=take,
+                                 run_take_assigned=take_assigned))
 
 
 def _in_ukrainian(app):
@@ -238,13 +256,14 @@ def test_a_malformed_press_is_400(client, body):
     {"Content-Type": "application/json", "Origin": "http://evil.example"},
     {"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"},
 ])
-@pytest.mark.parametrize("path", ["/api/runs/act", "/api/runs/take"])
-def test_a_cross_site_write_is_refused(client_with_take, store, chat, take, headers, path):
+@pytest.mark.parametrize("path", ["/api/runs/act", "/api/runs/take", "/api/runs/take-assigned"])
+def test_a_cross_site_write_is_refused(client_with_take, store, chat, take, take_assigned, headers, path):
     run = waiting_run(store)
     body = (f'{{"id": "{run.id}", "what": "approve", "version": "{version_of(run)}", "keys": ["ACME-1"]}}').encode()
     r = client_with_take.post(path, content=body, headers=headers)
     assert r.status_code == 403 and r.json() == {"error": "cross-site request refused"}
     assert store.run(run.id) == run and chat.notes == [] and take.calls == []
+    assert take_assigned.calls == []
 
 
 def test_the_log_line_never_holds_the_reply(client, store, caplog):
@@ -351,3 +370,29 @@ def test_a_press_on_a_damaged_run_answers_without_its_card(client, store, conn, 
     r = press(client, run, "approve")
     assert r.status_code == 200 and r.json()["state"] == "done" and r.json()["card"] is None
     assert chat.notes == [(run.id, "🖥 Dashboard: Approve — Approved — the session goes on.")]
+
+
+def test_take_assigned_answers_the_take(client_with_take, take_assigned, caplog):
+    with caplog.at_level(logging.INFO, logger="dashboard.runs_api"):
+        r = client_with_take.post("/api/runs/take-assigned", json={"project": "acme", "key": "ACME-1", "repo": "app"})
+    assert r.status_code == 200 and r.json() == {"state": "done", "text": "Labelled and taken."}
+    assert take_assigned.calls == [("acme", "ACME-1", "app")]
+    assert "Dashboard take-assigned acme ACME-1 → app: done" in caplog.text
+
+
+def test_take_assigned_of_a_key_not_listed_is_400(client_with_take):
+    r = client_with_take.post("/api/runs/take-assigned", json={"project": "acme", "key": "ACME-9", "repo": "app"})
+    assert r.status_code == 400 and r.json() == {"error": "ACME-9 is not in the To do list of acme."}
+
+
+@pytest.mark.parametrize("body", [{}, {"project": "acme", "key": "ACME-1"}, {"project": "acme", "repo": "app"},
+                                  {"project": 1, "key": "ACME-1", "repo": "app"},
+                                  {"project": "acme", "key": "nope", "repo": "app"}])
+def test_take_assigned_needs_project_key_and_repo(client_with_take, take_assigned, body):
+    r = client_with_take.post("/api/runs/take-assigned", json=body)
+    assert r.status_code == 400 and r.json()["error"] and take_assigned.calls == []
+
+
+def test_take_assigned_is_absent_without_its_take(client):
+    r = client.post("/api/runs/take-assigned", json={"project": "acme", "key": "ACME-1", "repo": "app"})
+    assert r.status_code == 404

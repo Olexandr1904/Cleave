@@ -60,7 +60,7 @@ async def test_rescan_adds_new_project_and_calls_hook(monkeypatch):
         assert path == "/tmp/cfg"
         return (MagicMock(), {"demo": new_proj})
 
-    monkeypatch.setattr("orchestrator.orchestrator.load_config", fake_load_config)
+    monkeypatch.setattr("orchestrator.projects.load_config", fake_load_config)
 
     added = await orch.rescan_projects()
 
@@ -78,7 +78,7 @@ async def test_rescan_does_not_recall_hook_for_existing_project(monkeypatch):
     def fake_load_config(path, **kwargs):
         return (MagicMock(), {"demo": existing})
 
-    monkeypatch.setattr("orchestrator.orchestrator.load_config", fake_load_config)
+    monkeypatch.setattr("orchestrator.projects.load_config", fake_load_config)
 
     added = await orch.rescan_projects()
 
@@ -96,9 +96,9 @@ async def test_rescan_handles_config_error_gracefully(monkeypatch, caplog):
     def fake_load_config(path, **kwargs):
         raise ConfigError("bad yaml")
 
-    monkeypatch.setattr("orchestrator.orchestrator.load_config", fake_load_config)
+    monkeypatch.setattr("orchestrator.projects.load_config", fake_load_config)
 
-    with caplog.at_level(logging.WARNING, logger="orchestrator.orchestrator"):
+    with caplog.at_level(logging.WARNING, logger="orchestrator.projects"):
         added = await orch.rescan_projects()
 
     assert added == []
@@ -117,9 +117,9 @@ async def test_rescan_handles_unexpected_error_gracefully(monkeypatch, caplog):
     def fake_load_config(path, **kwargs):
         raise PermissionError("denied")
 
-    monkeypatch.setattr("orchestrator.orchestrator.load_config", fake_load_config)
+    monkeypatch.setattr("orchestrator.projects.load_config", fake_load_config)
 
-    with caplog.at_level(logging.ERROR, logger="orchestrator.orchestrator"):
+    with caplog.at_level(logging.ERROR, logger="orchestrator.projects"):
         added = await orch.rescan_projects()
 
     assert added == []
@@ -138,7 +138,7 @@ async def test_rescan_with_no_hook_still_merges_projects(monkeypatch):
     def fake_load_config(path, **kwargs):
         return (MagicMock(), {"demo": new_proj})
 
-    monkeypatch.setattr("orchestrator.orchestrator.load_config", fake_load_config)
+    monkeypatch.setattr("orchestrator.projects.load_config", fake_load_config)
 
     added = await orch.rescan_projects()
 

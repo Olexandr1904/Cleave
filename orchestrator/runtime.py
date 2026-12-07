@@ -1,20 +1,22 @@
-"""Daemon runtime: signals, poll loop, semaphore, shutdown.
+"""Daemon runtime: the staged cycle, semaphores, the workspace lists.
 
-Owns the long-running state of the daemon process — the active-workspace
-list, completion ring buffer, asyncio events, agent semaphore — and runs
-the poll loop. The Orchestrator class wraps a Runtime instance.
+Owns the long-running state of the staged flow — the active-workspace
+list, completion ring buffer, agent semaphore — and joins the daemon's
+loop (orchestrator.daemon_loop) with its start, cycle and drain. The
+Orchestrator class wraps a Runtime instance.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-import signal
 import time
 from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Callable
 
 from config.schemas import GlobalConfig
+from orchestrator import build_env
+from orchestrator.daemon_loop import DaemonLoop
 from workspace.workspace import Stage, Workspace
 from workspace.workspace_manager import WorkspaceManager
 
@@ -31,8 +33,8 @@ def is_build_stage(state: Any) -> bool:
 
 
 class Runtime:
-    """Daemon shell. Owns the event loop, semaphore, signal handling, and
-    workspace-list lifecycle (active + recent_completions).
+    """The staged flow's guest on the daemon's loop. Owns the semaphores and
+    the workspace-list lifecycle (active + recent_completions).
 
     The Orchestrator class instantiates Runtime and delegates run() and
     poll_cycle() to it. Callbacks plumbed in for per-cycle work that lives
@@ -54,6 +56,8 @@ class Runtime:
         ticket_gate: Callable[[str, str], bool] | None = None,
         event_bus: Any | None = None,
         dry_run: bool = False,
+        loop: DaemonLoop | None = None,
+        build_slot: asyncio.Semaphore | None = None,
     ) -> None:
         self._global_config = global_config
         self._workspace_manager = workspace_manager
@@ -74,8 +78,18 @@ class Runtime:
         # Tickets a cycle wanted to start while their stage still ran.
         self._found_busy: set[str] = set()
         self._recent_completions: deque[tuple[str, str, float]] = deque(maxlen=20)
-        self._shutdown_event = asyncio.Event()
-        self._wake_event = asyncio.Event()
+
+        # A guest of the loop it is given; a loop of its own otherwise. The owner of a given loop registers the
+        # rescan before the staged cycle; on its own loop the cycle is poll_cycle, looked up at each cycle (a
+        # test replaces it on the instance).
+        if loop is not None:
+            self._loop = loop
+            loop.add_cycle(self.staged_cycle)
+        else:
+            self._loop = DaemonLoop(global_config, dry_run=dry_run)
+            self._loop.add_cycle(lambda: self.poll_cycle())
+        self._loop.add_start(self.start)
+        self._loop.add_drain(self.wait_for_advances)
 
         try:
             max_parallel = int(global_config.defaults.max_parallel_tickets)
@@ -86,11 +100,7 @@ class Runtime:
         # Build-heavy stages (dev, qa) run gradle + the Kotlin compiler daemon and
         # are gated by a stricter semaphore so concurrent builds don't OOM the
         # host. Light stages (BA, scope-guard) only take the general semaphore.
-        try:
-            max_builds = int(global_config.defaults.max_parallel_builds)
-        except (TypeError, ValueError, AttributeError):
-            max_builds = 1
-        self._build_semaphore = asyncio.Semaphore(max(1, max_builds))
+        self._build_semaphore = build_slot if build_slot is not None else build_env.build_slot(global_config)
 
     @property
     def active_workspaces(self) -> list[Workspace]:
@@ -100,15 +110,27 @@ class Runtime:
     def recent_completions(self) -> list[tuple[str, str, float]]:
         return list(self._recent_completions)
 
+    @property
+    def _wake_event(self) -> asyncio.Event:
+        return self._loop.wake_event
+
+    @_wake_event.setter
+    def _wake_event(self, event: asyncio.Event) -> None:
+        self._loop.wake_event = event
+
+    @property
+    def _shutdown_event(self) -> asyncio.Event:
+        return self._loop.shutdown_event
+
+    @_shutdown_event.setter
+    def _shutdown_event(self, event: asyncio.Event) -> None:
+        self._loop.shutdown_event = event
+
     def wake(self) -> None:
-        self._wake_event.set()
+        self._loop.wake()
 
     def shutdown(self) -> None:
-        self._shutdown_event.set()
-
-    def _handle_shutdown(self) -> None:
-        logger.info("Shutdown signal received")
-        self.shutdown()
+        self._loop.shutdown()
 
     def emit(self, event_type: str, message: str, **kwargs: Any) -> None:
         if self._events is not None:
@@ -231,10 +253,14 @@ class Runtime:
             await asyncio.gather(*self._advancing.values(), return_exceptions=True)
 
     async def poll_cycle(self) -> None:
-        """Single poll + advance cycle. Starts the stages; does not wait for them."""
+        """The rescan, then the staged cycle."""
         # Pick up any projects added to config-live/ since last cycle (wizard or hand-edit).
         if self._rescan_callback is not None:
             await self._rescan_callback()
+        await self.staged_cycle()
+
+    async def staged_cycle(self) -> None:
+        """Single poll + advance cycle. Starts the stages; does not wait for them."""
         self.emit("poll_cycle", "Poll cycle started")
         # 0. Re-adopt workspaces that exist on disk but fell out of the active list
         self.reconcile_disk_workspaces()
@@ -279,25 +305,14 @@ class Runtime:
         if deleted:
             logger.info("Cleaned up %d old workspace(s)", len(deleted))
 
-    async def run(self) -> None:
-        """Main async loop — poll and advance until shutdown."""
-        loop = asyncio.get_event_loop()
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(sig, self._handle_shutdown)
-
-        # Discover existing workspaces on startup
+    async def start(self) -> None:
+        """Before the first cycle: take up the workspaces on disk and say the daemon started."""
         self._active_workspaces = self._workspace_manager.discover_workspaces()
         if self._active_workspaces:
             logger.info(
                 "Resumed %d active workspace(s) from disk",
                 len(self._active_workspaces),
             )
-
-        poll_interval = self._global_config.defaults.poll_interval_seconds
-        logger.info(
-            "Orchestrator started (poll_interval=%ds, dry_run=%s)",
-            poll_interval, self._dry_run,
-        )
         mode_handler = self._get_mode_handler() if self._get_mode_handler else None
         mode = mode_handler.get_mode() if mode_handler else "auto"
         self.emit(
@@ -305,38 +320,6 @@ class Runtime:
             f"Orchestrator started (mode={mode}, dry_run={self._dry_run})",
         )
 
-        while not self._shutdown_event.is_set():
-            # Cleared before the cycle, not after it: a wake that arrives while
-            # the cycle runs (an operator's reply about another ticket) must
-            # start the next cycle, not wait out the poll interval.
-            self._wake_event.clear()
-            try:
-                await self.poll_cycle()
-            except Exception as e:
-                logger.error("Poll cycle error: %s", e, exc_info=True)
-
-            try:
-                done, pending = await asyncio.wait(
-                    [
-                        asyncio.create_task(self._shutdown_event.wait()),
-                        asyncio.create_task(self._wake_event.wait()),
-                    ],
-                    timeout=poll_interval,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                # Cancel and reap the loser(s) so they don't leak across cycles.
-                for t in pending:
-                    t.cancel()
-                for t in pending:
-                    try:
-                        await t
-                    except (asyncio.CancelledError, Exception):
-                        pass
-                for t in done:
-                    t.result()  # suppress unhandled-task warnings
-            except asyncio.TimeoutError:
-                pass
-
-        # As when the cycle awaited them: a shutdown lets the running stages end.
-        await self.wait_for_advances()
-        logger.info("Orchestrator shutting down gracefully")
+    async def run(self) -> None:
+        """Main async loop — poll and advance until shutdown."""
+        await self._loop.run()

@@ -128,6 +128,8 @@ name that moved (`load_config` for the rescan) or asserts a logger name, the tar
 else in the test.
 
 Log texts are kept word for word; the logger name in front of the loop's own lines changes with the module.
+One order changes by a few lines of code and nothing else: the staged start's `daemon_started` event is emitted
+just before the `Orchestrator started` log line instead of just after it.
 
 ### 2. The registry — `orchestrator/projects.py`
 

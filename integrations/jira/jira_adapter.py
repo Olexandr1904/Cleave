@@ -166,6 +166,24 @@ class JiraAdapter(TrackerInterface):
         The label stays on a ticket for good, so a poll that read only the first page would never see the rest.
         """
         jql = self._build_todo_jql()
+        tickets = await self._search(jql)
+        logger.info("Polled %d tickets from Jira (JQL: %s)", len(tickets), jql)
+        return tickets
+
+    async def list_assigned_todo(self) -> list[TicketData]:
+        """The project's tickets assigned to the signed-in account in a status of the To Do category. No label
+        clause: Jira's `labels NOT IN (…)` drops the tickets without labels."""
+        return await self._search(
+            f'project = {self._project_key} AND assignee = currentUser() AND statusCategory = "To Do" '
+            "ORDER BY priority ASC, created ASC"
+        )
+
+    async def add_labels(self, ticket_id: str, labels: list[str]) -> None:
+        await self._request("PUT", f"/issue/{ticket_id}",
+                            json={"update": {"labels": [{"add": label} for label in labels]}})
+
+    async def _search(self, jql: str) -> list[TicketData]:
+        """Every page of the JQL's issues, as tickets."""
         body: dict[str, Any] = {
             "jql": jql, "maxResults": 50,
             "fields": ["summary", "description", "status", "priority", "labels", "assignee", "reporter", "created",
@@ -186,14 +204,7 @@ class JiraAdapter(TrackerInterface):
                 break
             tokens.add(token)
             body = {**body, "nextPageToken": token}
-        tickets = []
-        for issue in issues:
-            ticket = self._parse_ticket(issue)
-            # Skip assigned tickets (only unassigned or bot-assigned)
-            # This filtering is done at the orchestrator level for flexibility
-            tickets.append(ticket)
-        logger.info("Polled %d tickets from Jira (JQL: %s)", len(tickets), jql)
-        return tickets
+        return [self._parse_ticket(issue) for issue in issues]
 
     async def get_ticket(self, ticket_id: str) -> TicketData:
         """Get full ticket details by ID."""

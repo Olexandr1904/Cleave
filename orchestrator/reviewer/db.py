@@ -50,6 +50,10 @@ MIGRATIONS: list[str] = [
     "created_at TEXT NOT NULL, PRIMARY KEY (scope, ticket_id))",
     "CREATE TABLE live_messages (chat_id TEXT NOT NULL, subject TEXT NOT NULL, "
     "touched_at TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (chat_id, subject))",
+    "CREATE TABLE assigned_tickets (project TEXT NOT NULL, key TEXT NOT NULL, position INTEGER NOT NULL, "
+    "data TEXT NOT NULL, PRIMARY KEY (project, key)); "
+    "CREATE TABLE assigned_reads (project TEXT PRIMARY KEY, read_at TEXT NOT NULL, error TEXT NOT NULL, "
+    "updated_at TEXT NOT NULL)",
 ]
 
 

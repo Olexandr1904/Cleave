@@ -103,9 +103,12 @@ def _imports() -> dict[str, set[str]]:
         for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
             if isinstance(node, ast.Import):
                 named.update(alias.name for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                named.add(node.module)
-                named.update(f"{node.module}.{alias.name}" for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                # The scan reads absolute names only: a relative import would hide a reach.
+                assert node.level == 0, f"{path.relative_to(ROOT)}:{node.lineno}: relative import, write it absolute"
+                if node.module:
+                    named.add(node.module)
+                    named.update(f"{node.module}.{alias.name}" for alias in node.names)
         going = {module for module in named if _module_file(module) and _is_going(module)}
         if going:
             reaches[importer] = going

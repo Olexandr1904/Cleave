@@ -117,6 +117,27 @@ async def test_the_starts_run_once_inside_run_before_the_first_cycle():
     assert order == ["start", "cycle", "cycle"]
 
 
+async def test_the_starts_run_before_the_started_line(caplog):
+    # The staged flow's daemon_started event, emitted by a start, comes before this line.
+    loop, logged_before_start = DaemonLoop(cfg(60)), []
+
+    def started_logged() -> bool:
+        return any(r.getMessage().startswith("Orchestrator started") for r in caplog.records)
+
+    async def start():
+        logged_before_start.append(started_logged())
+
+    async def work():
+        loop.shutdown()
+
+    loop.add_start(start)
+    loop.add_cycle(work)
+    with caplog.at_level(logging.INFO, logger="orchestrator.daemon_loop"):
+        await asyncio.wait_for(loop.run(), timeout=5)
+    assert logged_before_start == [False]
+    assert started_logged()
+
+
 async def test_the_drains_are_awaited_after_the_last_cycle():
     loop, order = DaemonLoop(cfg(60)), []
 

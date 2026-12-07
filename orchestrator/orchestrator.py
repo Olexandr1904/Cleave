@@ -137,9 +137,8 @@ class Orchestrator:
         # The open usage-limit window of each chat (notify.QuotaWindow): its one
         # Telegram message, which later tickets hitting the limit edit themselves into.
         self._quota_windows: dict[str, QuotaWindow] = {}
-        self._on_project_added = on_project_added
-        # Runtime owns the long-running daemon state (active workspaces,
-        # recent completions, semaphore, shutdown/wake events). Orchestrator
+        # Runtime owns the staged flow's long-running state (active workspaces, recent completions, semaphore); the
+        # shutdown/wake events are the daemon loop's, whose guest the runtime is. Orchestrator
         # delegates lifecycle methods to it via properties / shims below.
         # Callbacks resolve through self.* on each call so tests can patch
         # the bound methods (e.g. orch._rescan_projects_from_disk = AsyncMock())
@@ -167,8 +166,8 @@ class Orchestrator:
         self._repo_vcs[repo_id] = (vcs, repo_config)
 
     def register_tracker(self, project_id: str, tracker: TrackerInterface) -> None:
-        """Attach a tracker for a project. Called from main.py at startup and
-        from the wizard hot-reload path."""
+        """Attach a tracker for a project. main() registers on the registry (orchestrator.projects); this writes
+        the same dict."""
         self._trackers[project_id] = tracker
 
     def get_tracker_for_project(self, project_id: str) -> TrackerInterface | None:
@@ -180,8 +179,8 @@ class Orchestrator:
     async def rescan_projects(self) -> list[str]:
         """Re-read config from disk; add new projects; invoke hook for each.
 
-        Returns the list of newly-added project ids. Public entry point called
-        from the wizard route for instant kick.
+        Returns the list of newly-added project ids. The staged flow's own door, kept for its callers and tests;
+        the wizard's route is given a callable by main().
         """
         added = await self._rescan_projects_from_disk()
         if added:

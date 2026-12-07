@@ -466,3 +466,60 @@ def test_extract_adf_text_media_falls_back_to_id() -> None:
         ],
     }
     assert "[image: uuid-9]" in _extract_adf_text(adf)
+
+
+class TestJiraAssigned:
+    @respx.mock
+    async def test_assigned_todo_asks_for_the_signed_in_accounts_to_do_tickets(self, adapter):
+        route = respx.post("https://test.atlassian.net/rest/api/3/search/jql").mock(
+            return_value=httpx.Response(200, json={"issues": [MOCK_ISSUE]}))
+        tickets = await adapter.list_assigned_todo()
+        assert [t.id for t in tickets] == ["TEST-123"]
+        jql = json.loads(route.calls[0].request.content)["jql"]
+        assert jql == ('project = TEST AND assignee = currentUser() AND statusCategory = "To Do" '
+                       'ORDER BY priority ASC, created ASC')
+        # Jira's `labels NOT IN (…)` drops the tickets without labels, the very ones wanted.
+        assert "labels" not in jql
+
+    async def test_assigned_todo_reads_every_page(self, adapter):
+        request = AsyncMock(side_effect=[
+            {"issues": [MOCK_ISSUE], "nextPageToken": "t1"},
+            {"issues": [{**MOCK_ISSUE, "key": "TEST-124"}]},
+        ])
+        with patch.object(adapter, "_request", request):
+            tickets = await adapter.list_assigned_todo()
+        assert [t.id for t in tickets] == ["TEST-123", "TEST-124"]
+        assert request.await_args_list[1].kwargs["json"]["nextPageToken"] == "t1"
+
+    @respx.mock
+    async def test_add_labels_adds_each_label_and_keeps_the_others(self, adapter):
+        route = respx.put("https://test.atlassian.net/rest/api/3/issue/TEST-1").mock(
+            return_value=httpx.Response(204))
+        await adapter.add_labels("TEST-1", ["ai-ready", "repo:app"])
+        assert json.loads(route.calls[0].request.content) == {
+            "update": {"labels": [{"add": "ai-ready"}, {"add": "repo:app"}]}}
+
+    @respx.mock
+    async def test_add_labels_raises_on_a_refusal(self, adapter, monkeypatch):
+        monkeypatch.setattr("asyncio.sleep", AsyncMock())
+        respx.put("https://test.atlassian.net/rest/api/3/issue/TEST-1").mock(return_value=httpx.Response(400))
+        with pytest.raises(httpx.HTTPStatusError):
+            await adapter.add_labels("TEST-1", ["ai-ready"])
+
+
+async def test_the_base_tracker_lists_nothing_and_labels_nothing():
+    from integrations.base.tracker import TrackerInterface
+
+    class Bare(TrackerInterface):
+        async def poll_tickets(self): return []
+        async def get_ticket(self, ticket_id): raise KeyError(ticket_id)
+        async def transition_ticket(self, ticket_id, status): pass
+        async def add_comment(self, ticket_id, comment): pass
+        async def get_comments(self, ticket_id): return []
+        async def get_status_history(self, ticket_id): return []
+        async def download_attachment(self, url): return b""
+        async def list_transitions(self, ticket_id): return []
+
+    assert await Bare().list_assigned_todo() is None
+    with pytest.raises(NotImplementedError):
+        await Bare().add_labels("ACME-1", ["x"])

@@ -84,3 +84,12 @@ class TrackerInterface(ABC):
     @abstractmethod
     async def list_transitions(self, ticket_id: str) -> list[str]:
         """Return human-readable names of currently available transitions/lists."""
+
+    async def list_assigned_todo(self) -> list[TicketData] | None:
+        """The tickets of the tracker's project assigned to the signed-in account, in a status of the To Do
+        category, in the tracker's order. None: the tracker does not support it."""
+        return None
+
+    async def add_labels(self, ticket_id: str, labels: list[str]) -> None:
+        """Add the labels to the ticket, keeping its others. Raises on failure."""
+        raise NotImplementedError

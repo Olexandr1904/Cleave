@@ -122,6 +122,41 @@ def test_happy_path_writes_configs_and_env(tmp_path, monkeypatch):
     assert pc._active_workspace is None
 
 
+def test_without_a_rescan_the_route_answers_and_schedules_nothing(tmp_path, monkeypatch):
+    """A dashboard built with no rescan (no daemon behind it) still creates the project; nothing is scheduled."""
+    import sys
+    import time
+
+    from dashboard import project_create as pc
+
+    monkeypatch.delenv("ACME_JIRA_TOKEN", raising=False)
+    monkeypatch.delenv("ACME_GITHUB_TOKEN", raising=False)
+    scheduled: list = []
+    ensure_future = asyncio.ensure_future
+
+    def recording(coro, **kwargs):
+        if sys._getframe(1).f_globals.get("__name__") == pc.__name__:   # the route's own scheduling only
+            scheduled.append(coro)
+        return ensure_future(coro, **kwargs)
+
+    monkeypatch.setattr(asyncio, "ensure_future", recording)
+
+    async def fake_atlas(workspace: SetupWorkspace, config_dir: Path) -> None:
+        proj = config_dir / "projects" / workspace.project_id
+        (proj / "repos").mkdir(parents=True)
+        (proj / "project.yaml").write_text("project: {id: acme}\n")   # the agent succeeded
+
+    with TestClient(_make_app(tmp_path, fake_atlas)) as client:
+        resp = client.post("/api/projects/create", json=VALID_PAYLOAD)
+        assert resp.status_code == 202
+        deadline = time.time() + 2.0
+        while pc._busy and time.time() < deadline:   # the route's completion has run
+            time.sleep(0.05)
+    assert pc._busy is False
+    assert (tmp_path / "config-live" / "projects" / "acme" / "project.yaml").exists()
+    assert scheduled == []
+
+
 def test_atlas_failure_rolls_back(tmp_path, monkeypatch):
     monkeypatch.delenv("ACME_JIRA_TOKEN", raising=False)
 
@@ -317,8 +352,6 @@ import pytest
 @pytest.mark.asyncio
 async def test_wizard_creates_project_and_rescan_makes_it_live(tmp_path):
     """End-to-end: wizard POST → Atlas stub writes YAML → rescan adds project."""
-    from unittest.mock import MagicMock
-
     from dashboard.event_store import EventStore
     from dashboard.events import EventBus
     from dashboard.web import create_app
@@ -354,9 +387,6 @@ async def test_wizard_creates_project_and_rescan_makes_it_live(tmp_path):
                 added.append(pid)
         return added
 
-    orchestrator = MagicMock()
-    orchestrator.rescan_projects = fake_rescan
-
     async def stub_atlas(setup_ws, cfg):
         pid = setup_ws.project_id
         rid = setup_ws.repo_id
@@ -377,11 +407,11 @@ async def test_wizard_creates_project_and_rescan_makes_it_live(tmp_path):
     app = create_app(
         bus, store,
         workspace_base_dir=str(ws_base),
-        orchestrator=orchestrator,
         projects=projects_dict,
         config_dir=str(cfg_dir),
         atlas_fn=stub_atlas,
         env_path=str(tmp_path / ".env"),
+        rescan=fake_rescan,
     )
 
     with TestClient(app) as client:
@@ -393,5 +423,5 @@ async def test_wizard_creates_project_and_rescan_makes_it_live(tmp_path):
             break
         await asyncio.sleep(0.05)
 
-    assert rescan_calls, "orchestrator.rescan_projects was not called"
+    assert rescan_calls, "the rescan was not called"
     assert "demo" in projects_dict, "demo project not merged into projects dict"

@@ -675,8 +675,11 @@ def main(argv: list[str] | None = None) -> int:
     import asyncio
 
     from integrations.llm.claude_adapter import ClaudeAdapter
+    from orchestrator import build_env
     from orchestrator.agent_runtime import AgentRuntime
+    from orchestrator.daemon_loop import DaemonLoop
     from orchestrator.orchestrator import Orchestrator
+    from orchestrator.projects import Projects
     from orchestrator.workflow_router import load_workflow
     from workspace.workspace_manager import WorkspaceManager
 
@@ -911,7 +914,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             if adapter is None:
                 continue
-            orchestrator.register_repo_vcs(repo_id, adapter, repo_cfg)
+            serving.register_repo_vcs(repo_id, adapter, repo_cfg)
             logger_.info(
                 "Hot-reload: registered %s adapter for %s",
                 repo_cfg.vcs.provider, repo_id,
@@ -921,14 +924,13 @@ def main(argv: list[str] | None = None) -> int:
         log = logging.getLogger(__name__)
         _build_repo_adapters(project_id, new_project, log)
 
-        if orchestrator.get_tracker_for_project(project_id) is None:
+        if serving.tracker_for(project_id) is None:
             new_tracker = _build_tracker_for_project(
                 new_project.config.tracker, project_id,
                 on_auth_failure=_auth_reporter(f"tracker:{project_id}"),
             )
             if new_tracker is not None:
-                orchestrator.register_tracker(project_id, new_tracker)
-                trackers[project_id] = new_tracker   # "analyze KEY" asks these too
+                serving.register_tracker(project_id, new_tracker)
                 log.info(
                     "Tracker (%s) registered for project %s",
                     new_project.config.tracker.provider, project_id,
@@ -938,7 +940,7 @@ def main(argv: list[str] | None = None) -> int:
             pcid = new_project.config.telegram.default_chat_id
             if pcid:
                 command_handler.add_allowed_chat_id(pcid)
-            command_handler.set_trackers_resolver(lambda: dict(orchestrator._trackers))
+            command_handler.set_trackers_resolver(lambda: dict(serving.trackers))
 
         for rid, repo in new_project.repos.items():
             event_bus.emit(
@@ -950,6 +952,12 @@ def main(argv: list[str] | None = None) -> int:
 
         log.info("Project %s added and live (no restart required)", project_id)
 
+    loop = DaemonLoop(global_config, dry_run=args.dry_run)
+    serving = Projects(projects, trackers=trackers, config_dir=args.config, wake=loop.wake)
+    loop.add_cycle(serving.rescan)
+    serving.on_added(on_project_added)
+    slot = build_env.build_slot(global_config)
+
     # Initialize orchestrator
     orchestrator = Orchestrator(
         global_config=global_config,
@@ -959,18 +967,25 @@ def main(argv: list[str] | None = None) -> int:
         workspace_manager=workspace_manager,
         agent_runtime=agent_runtime,
         default_model_provider=_read_model,
-        trackers=trackers,
         vcs=vcs,
         notifier=notifier,
         dry_run=args.dry_run,
         event_bus=event_bus,
-        config_dir=args.config,
-        on_project_added=on_project_added,
+        loop=loop,
+        serving=serving,
+        build_slot=slot,
     )
+
+    async def rescan_now() -> list[str]:
+        """The wizard's route: a project just written is served at once, and the staged flow polls its tickets."""
+        added = await serving.rescan()
+        if added:
+            await orchestrator.poll_added()
+        return added
 
     # Register per-repo VCS adapters
     for repo_id, (adapter, repo_cfg) in vcs_adapters.items():
-        orchestrator.register_repo_vcs(repo_id, adapter, repo_cfg)
+        serving.register_repo_vcs(repo_id, adapter, repo_cfg)
 
     # Initialize mode handler (auto/manual pipeline mode)
     from integrations.telegram.handlers.mode import ModeHandler
@@ -996,7 +1011,7 @@ def main(argv: list[str] | None = None) -> int:
             data={"mode": mode, "scope": scope, "state": state, "by": by},
         )
         if mode == "tickets" and state == "running":
-            orchestrator._wake_event.set()
+            loop.wake()
 
     switches.add_listener(_on_switch_changed)
     print(f"  Switches: tickets={switches.get('tickets')}, reviews={switches.get('reviews')}")
@@ -1150,17 +1165,17 @@ def main(argv: list[str] | None = None) -> int:
         skill_runs = skill_dir / "runs"
         skill_runner = SkillRunner(
             skill_repos, skill_store, skill_chat, ClaudeCodeAdapter(),
-            slot=orchestrator.build_slot, switches=switches,
+            slot=slot, switches=switches,
             credential_failing=credential_health.failing, get_mode=mode_handler.get_mode,
             runs_dir=skill_runs, secret_paths=secret_paths, event_bus=event_bus,
-            language_of=_scope_language, tracker_for=orchestrator.get_tracker_for_project,
+            language_of=_scope_language, tracker_for=serving.tracker_for,
         )
         # Only here: on a daemon that serves no repo on both, no workspace is compared.
         orchestrator.set_comparisons(comparisons)
         workspaces = Workspaces(orchestrator.get_active_workspaces)
         comparison_keeper = ComparisonKeeper(
             skill_repos, comparisons, skill_store, skill_chat, workspaces,
-            tracker_for=orchestrator.get_tracker_for_project, language_of=_scope_language,
+            tracker_for=serving.tracker_for, language_of=_scope_language,
             event_bus=event_bus,
         )
         comparison_board = ComparisonBoard(comparisons, skill_store, workspaces)
@@ -1283,7 +1298,7 @@ def main(argv: list[str] | None = None) -> int:
                 active_workspaces_fn=orchestrator.get_active_workspaces,
                 jira_base_url=jira_base_url,
                 started_at=datetime.now(timezone.utc).isoformat(),
-                get_trackers=lambda: dict(orchestrator._trackers),
+                get_trackers=lambda: dict(serving.trackers),
                 analyze_callback=_analyze_callback(
                     orchestrator.analyze_ticket_ids, skill_intake, switches, projects=projects,
                     trackers=trackers, skill_repos=skill_repos,
@@ -1302,7 +1317,7 @@ def main(argv: list[str] | None = None) -> int:
                 skill=skill_replies,
                 skill_runs=open_runs,
             )
-            command_handler._wake_fn = lambda: orchestrator._wake_event.set()
+            command_handler._wake_fn = lambda: loop.wake()
             orchestrator.set_poll_listener(command_handler.update_last_poll_time)
             notifier.set_command_handler(command_handler)
             print(
@@ -1313,7 +1328,7 @@ def main(argv: list[str] | None = None) -> int:
     # too.
     ticket_scan = _ticket_scan(
         skill_repos, skill_intake, skill_store, switches, projects=projects,
-        tracker_for=orchestrator.get_tracker_for_project,
+        tracker_for=serving.tracker_for,
         interval_seconds=global_config.defaults.poll_interval_seconds,
         on_polled=command_handler.update_last_poll_time if command_handler is not None else None,
     )
@@ -1461,7 +1476,8 @@ def main(argv: list[str] | None = None) -> int:
                 run_take=board_take,
                 allowed_networks=global_config.dashboard.allowed_networks,
                 allowed_hosts=global_config.dashboard.allowed_hosts,
-                wake=lambda: orchestrator._wake_event.set(),
+                wake=lambda: loop.wake(),
+                rescan=rescan_now,
                 ticket_announcer=ticket_announcer,
                 # The layer the replies run their commands through: one Posting for both channels.
                 reviewer_actions=reviewer_actions,
@@ -1510,7 +1526,7 @@ def main(argv: list[str] | None = None) -> int:
                     await reviewer_replies.start()
                 await notifier.start_polling()
                 print("  Telegram polling started")
-            await orchestrator.run()
+            await loop.run()
         finally:
             # First, while Telegram can still deliver a line from a check in flight. A review job,
             # or a skill run's turn or gate, still running is cancelled: its process group is

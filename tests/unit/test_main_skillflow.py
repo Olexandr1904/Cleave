@@ -17,10 +17,14 @@ import pytest
 import yaml
 
 import main
+import orchestrator.daemon_loop as daemon_loop_module
+import orchestrator.orchestrator as orchestrator_module
+import orchestrator.projects as projects_module
 import orchestrator.reviewer.db as db_module
 import orchestrator.skillflow.board as board_module
 import orchestrator.skillflow.intake as intake_module
 import orchestrator.skillflow.keeper as keeper_module
+import orchestrator.skillflow.manual as manual_module
 import orchestrator.skillflow.replies as replies_module
 import orchestrator.skillflow.runner as runner_module
 import orchestrator.skillflow.scan as scan_module
@@ -30,7 +34,9 @@ from health.credentials import CredentialHealth
 from integrations.base.tracker import TicketData
 from integrations.telegram.telegram_adapter import TelegramAdapter
 from main import _build_vcs_adapter, _skill_repos, _start_skill, _stop_background
+from orchestrator.daemon_loop import DaemonLoop
 from orchestrator.orchestrator import Orchestrator
+from orchestrator.projects import Projects
 from orchestrator.reviewer.db import connect
 from orchestrator.skillflow.actions import SkillActions
 from orchestrator.skillflow.chat import SkillChat
@@ -336,9 +342,9 @@ def _run_main(tmp_path, monkeypatch, *, flow: str = "both", telegram: bool = Tru
     ticket_flow and whose chat is 7 (in `language`, "": global.yaml's), and with the dashboard off. Each repo's tracker
     label is its id; the daemon polls every `poll_interval` s. With `tokenless_web`, a second repo, web, on `web_flow`
     but with no GitHub token. With `telegram`, a bot token and 42 as the global chat (no request is made). Returns what
-    main built (the orchestrator, the runner, the keeper, the board, the intake, the replies, the label scan as "scan"
-    and the command handler as "handler"; each only when built; the intake the real one with `real_intake`) and the
-    names it gave _stop_background. A second call on the same tmp_path rewrites the config and keeps reviewer.db."""
+    main built (the orchestrator, the daemon's loop as "loop" and its registry as "serving", the runner, the keeper,
+    the board, the intake, the replies, the label scan as "scan" and the command handler as "handler"; each only when
+    built; the intake the real one with `real_intake`) and the names it gave _stop_background. A second call on the same tmp_path rewrites the config and keeps reviewer.db."""
     monkeypatch.setenv("ACME_GITHUB_TOKEN", "tok-app")
     cfg = tmp_path / "config-live"
     repos_dir = cfg / "projects" / "acme" / "repos"
@@ -384,8 +390,9 @@ def _run_main(tmp_path, monkeypatch, *, flow: str = "both", telegram: bool = Tru
         self.first_round.set()   # the first round is done at once: the runner's loop starts
         await stop.wait()
 
-    async def no_tickets(self):
-        built["orchestrator"] = self
+    class NoTickets(DaemonLoop):
+        async def run(self):   # the daemon shuts down at once
+            return None
 
     monkeypatch.setenv("GRADLE_USER_HOME", str(tmp_path / "gradle"))   # main caps build memory there
     monkeypatch.setattr(main, "_stop_background", stop_background)
@@ -400,7 +407,9 @@ def _run_main(tmp_path, monkeypatch, *, flow: str = "both", telegram: bool = Tru
     monkeypatch.setattr(TelegramAdapter, "send_message", no_send)
     monkeypatch.setattr(TelegramAdapter, "set_command_handler", keep_handler)
     monkeypatch.setattr(CredentialHealth, "run", idle)
-    monkeypatch.setattr(Orchestrator, "run", no_tickets)   # the daemon shuts down at once
+    monkeypatch.setattr(orchestrator_module, "Orchestrator", recorder("orchestrator", Orchestrator))
+    monkeypatch.setattr(projects_module, "Projects", recorder("serving", Projects))
+    monkeypatch.setattr(daemon_loop_module, "DaemonLoop", recorder("loop", NoTickets))
     root = logging.getLogger()
     before = list(root.handlers)
     monkeypatch.setattr(root, "handlers", list(before))   # main adds its log file's handler
@@ -525,7 +534,7 @@ def test_main_builds_nothing_without_a_both_repo(tmp_path, monkeypatch, capsys):
     _, built, stopped = _run_main(tmp_path, monkeypatch, flow="staged")
 
     assert "Skill flow" not in capsys.readouterr().out
-    assert set(built) == {"orchestrator", "handler"}   # no runner, no intake, no replies
+    assert set(built) == {"orchestrator", "loop", "serving", "handler"}   # no runner, no intake, no replies
     assert getattr(built["orchestrator"], "_skill_intake", None) is None
     assert built["handler"]._skill is None
     assert stopped == ["Credential health"]
@@ -730,16 +739,17 @@ def test_analyze_goes_through_the_skill_flow_only_with_a_served_repo_on_skill(tm
 
 
 def test_analyze_asks_the_tracker_of_a_project_added_by_hot_reload(tmp_path, monkeypatch):
-    """The trackers analyze asks are the ones main registers on the orchestrator, a hot-reloaded project's too."""
+    """The trackers analyze asks are the ones main registers on the registry, a hot-reloaded project's too."""
     added = FakeTracker()
     added.tickets["ACME-7"] = _ticket("ACME-7", "app")
     monkeypatch.setattr(main, "_build_tracker_for_project",
                         lambda cfg, project_id, on_auth_failure=None: added if project_id == "beta" else None)
     _tickets_set(tmp_path, **{"*": "running"})
     _, built, _ = _run_main(tmp_path, monkeypatch, flow="skill", real_intake=True)
-    orch = built["orchestrator"]
-    orch._projects["beta"] = LoadedProject()   # as the rescan adds a project, then calls the hook
-    orch._on_project_added("beta", orch._projects["beta"])
+    served = built["serving"]
+    served.projects["beta"] = LoadedProject()   # as the rescan adds a project, then calls the hook
+    for on_added in served._on_added:
+        on_added("beta", served.projects["beta"])
 
     assert asyncio.run(built["handler"]._analyze_callback(["ACME-7"])) == {"valid": ["ACME-7"], "invalid": []}
 
@@ -888,3 +898,47 @@ def test_main_builds_the_runs_board(tmp_path, monkeypatch, flow, take_scopes):
     run = SimpleNamespace(scope="acme/app", ticket_id="ACME-1")
     assert board.kwargs["notes_dir"](run).endswith("/acme/app/ai_instructions/ACME-1")
     assert board.kwargs["notes_dir"](SimpleNamespace(scope="acme/gone", ticket_id="ACME-1")) == ""
+
+
+def test_main_builds_one_shell_and_gives_it_to_both_flows(tmp_path, monkeypatch):
+    _, built, _ = _run_main(tmp_path, monkeypatch)
+    orch, loop, served, runner = built["orchestrator"], built["loop"], built["serving"], built["runner"]
+    assert orch._runtime._loop is loop
+    assert loop._cycles == [served.rescan, orch._runtime.staged_cycle]      # the rescan first, once
+    assert loop._starts == [orch._runtime.start] and loop._drains == [orch._runtime.wait_for_advances]
+    assert runner.kwargs["slot"] is orch._runtime._build_semaphore            # one slot for both flows
+    assert orch._trackers is served.trackers and orch._projects is served.projects
+
+
+def test_a_tracker_registered_later_reaches_every_holder(tmp_path, monkeypatch):
+    takes: list[ManualTake] = []
+
+    def take(*args, **kwargs):
+        takes.append(ManualTake(*args, **kwargs))
+        return takes[-1]
+
+    monkeypatch.setattr(manual_module, "ManualTake", take)
+    _, built, _ = _run_main(tmp_path, monkeypatch, flow="skill")
+    served, tracker = built["serving"], MagicMock()
+    served.register_tracker("acme", tracker)
+    assert built["runner"].kwargs["tracker_for"]("acme") is tracker
+    assert built["keeper"].kwargs["tracker_for"]("acme") is tracker
+    assert built["orchestrator"].get_tracker_for_project("acme") is tracker
+    assert built["handler"]._get_trackers()["acme"] is tracker                 # the command handler's resolver
+    assert built["scan"].args[1]("acme") is tracker                            # the scan's lookup
+    # The board's take and analyze: each holds the registry's own dict.
+    assert len(takes) == 2 and all(t._trackers is served.trackers for t in takes)
+    assert built["handler"]._analyze_callback in takes
+
+
+def test_the_switches_and_telegram_wake_the_loop(tmp_path, monkeypatch):
+    _, built, _ = _run_main(tmp_path, monkeypatch)
+    wake_event = built["loop"].wake_event
+    assert not wake_event.is_set()
+    # The listener's event would go to a store whose loop has ended.
+    monkeypatch.setattr(built["orchestrator"]._events, "emit", lambda *args, **kwargs: None)
+    built["orchestrator"]._switches.set("tickets", "running")   # its listener
+    assert wake_event.is_set()
+    wake_event.clear()
+    built["handler"]._wake_fn()
+    assert wake_event.is_set()

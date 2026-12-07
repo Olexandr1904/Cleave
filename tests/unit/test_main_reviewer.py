@@ -8,6 +8,7 @@ import logging
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import respx
@@ -15,6 +16,9 @@ import uvicorn
 
 import dashboard.web
 import main
+import orchestrator.daemon_loop as daemon_loop_module
+import orchestrator.orchestrator as orchestrator_module
+import orchestrator.projects as projects_module
 import orchestrator.reviewer.replies as replies_module
 import orchestrator.reviewer.runner as runner_module
 import orchestrator.reviewer.service as service_module
@@ -46,7 +50,9 @@ from main import (
     _start_reviewer,
     _stop_background,
 )
+from orchestrator.daemon_loop import DaemonLoop
 from orchestrator.orchestrator import Orchestrator
+from orchestrator.projects import Projects
 from orchestrator.reviewer.actions import ReviewerActions
 from orchestrator.reviewer.db import connect
 from orchestrator.reviewer.forge_github import ForgeError
@@ -381,8 +387,9 @@ def _run_main(tmp_path, monkeypatch, contexts, telegram_events=None, *, default_
     """main() from start to shutdown, over a config with no project and the dashboard off (on with
     `with_dashboard`: the caller stubs its app and server), with `contexts` as the reviewer's.
     Returns the config directory, what main built as the reviewer service, the job runner and the
-    small runner (and the replies, and the command handler as "handler", with Telegram), and the
-    names it gave _stop_background.
+    small runner (and the replies, and the command handler as "handler", with Telegram; and the
+    orchestrator, the daemon's loop as "loop" and its registry as "serving"), and the names it gave
+    _stop_background.
 
     With `telegram_events`, Telegram is on (a bot token, `default_chat` as telegram.default_chat_id and
     `reviewer_chat` as reviewer.telegram_chat_id; no request is made): the list gets the replies' start
@@ -446,8 +453,9 @@ def _run_main(tmp_path, monkeypatch, contexts, telegram_events=None, *, default_
         self.first_round.set()   # the first round is done at once: the reviewer's parts start
         await stop.wait()
 
-    async def no_tickets(self):
-        return None
+    class NoTickets(DaemonLoop):
+        async def run(self):   # the daemon shuts down at once
+            return None
 
     monkeypatch.setenv("GRADLE_USER_HOME", str(tmp_path / "gradle"))   # main caps build memory there
     monkeypatch.setattr(main, "_reviewer_contexts", lambda *args, **kwargs: contexts)
@@ -461,7 +469,9 @@ def _run_main(tmp_path, monkeypatch, contexts, telegram_events=None, *, default_
     monkeypatch.setattr(TelegramAdapter, "send_message", no_send)
     monkeypatch.setattr(TelegramAdapter, "set_command_handler", keep_handler)
     monkeypatch.setattr(CredentialHealth, "run", idle)
-    monkeypatch.setattr(Orchestrator, "run", no_tickets)   # the daemon shuts down at once
+    monkeypatch.setattr(orchestrator_module, "Orchestrator", recorder("orchestrator", Orchestrator))
+    monkeypatch.setattr(projects_module, "Projects", recorder("serving", Projects))
+    monkeypatch.setattr(daemon_loop_module, "DaemonLoop", recorder("loop", NoTickets))
     root = logging.getLogger()
     before = list(root.handlers)
     monkeypatch.setattr(root, "handlers", list(before))   # main adds its log file's handler
@@ -498,6 +508,31 @@ def test_main_gives_the_dashboard_the_replies_action_layer(tmp_path, monkeypatch
     assert isinstance(kwargs["reviewer_actions"], ReviewerActions)
     assert kwargs["reviewer_actions"] is built["replies"].kwargs["actions"]
     assert kwargs["reviewer_replies"] is built["replies"]
+
+
+def test_the_dashboard_gets_the_loops_wake_and_a_rescan_that_polls_for_what_it_added(tmp_path, monkeypatch):
+    apps: list[dict] = []
+    monkeypatch.setattr(dashboard.web, "create_app", lambda *args, **kwargs: apps.append(kwargs) or "app")
+    monkeypatch.setattr(uvicorn, "Config", lambda app, **kwargs: app)
+    monkeypatch.setattr(uvicorn, "Server", _NoServer)
+    _, built, _ = _run_main(tmp_path, monkeypatch, [], with_dashboard=True)
+    [kwargs] = apps
+    loop, serving, orch = built["loop"], built["serving"], built["orchestrator"]
+
+    assert not loop.wake_event.is_set()
+    kwargs["wake"]()
+    assert loop.wake_event.is_set()
+
+    orch.poll_added = AsyncMock()
+    serving.rescan = AsyncMock(return_value=["demo"])
+    assert asyncio.run(kwargs["rescan"]()) == ["demo"]
+    serving.rescan.assert_awaited_once()
+    orch.poll_added.assert_awaited_once()
+    orch.poll_added.reset_mock()
+    serving.rescan = AsyncMock(return_value=[])
+    assert asyncio.run(kwargs["rescan"]()) == []
+    serving.rescan.assert_awaited_once()
+    orch.poll_added.assert_not_awaited()
 
 
 def test_main_builds_the_runner_with_reviewer_contexts(tmp_path, monkeypatch, capsys):
@@ -694,7 +729,7 @@ def test_main_gives_the_reviewer_chat_the_store(tmp_path, monkeypatch):
 def test_main_builds_no_runner_without_reviewer_contexts(tmp_path, monkeypatch, capsys):
     _, built, stopped = _run_main(tmp_path, monkeypatch, [])   # no Telegram either: no replies
 
-    assert built == {}
+    assert set(built) == {"orchestrator", "loop", "serving"}   # the daemon's shell and the staged flow only
     assert stopped == ["Credential health"]
     assert "Reviewer:" not in capsys.readouterr().out
 

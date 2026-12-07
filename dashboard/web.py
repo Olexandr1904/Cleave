@@ -7,6 +7,7 @@ import logging
 import os
 import tempfile
 import time
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -409,6 +410,7 @@ def create_app(
     runs: Any | None = None,
     run_actions: Any | None = None,
     run_take: Any | None = None,
+    rescan: Callable[[], Awaitable[list[str]]] | None = None,
 ) -> Starlette:
     """Create the Starlette dashboard application."""
 
@@ -616,7 +618,7 @@ def create_app(
         config_dir=Path(config_dir) if config_dir else Path("config-live"),
         env_path=Path(env_path) if env_path is not None else Path(".env"),
         atlas_fn=atlas_fn or _default_atlas_fn,
-        orchestrator=orchestrator,
+        rescan=rescan,
     )
     routes.append(Route("/api/projects/create", create_route_handler, methods=["POST"]))
 

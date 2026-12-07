@@ -66,13 +66,7 @@ STILL_REACHED = {
 STAGED_MEMBERS = {
     "set_mode_handler", "set_switches", "set_skill_intake", "set_comparisons", "set_skill_worked",
     "set_poll_listener", "set_reviewed_repos", "get_active_workspaces", "get_recent_completions",
-    "compared_tickets", "analyze_ticket_ids", "_get_chat_id",
-}
-
-# Task 6 empties this
-SHELL_MEMBERS_STILL_ON_ORCHESTRATOR = {
-    "run", "build_slot", "_wake_event", "_trackers", "register_tracker", "register_repo_vcs",
-    "get_tracker_for_project",
+    "compared_tickets", "analyze_ticket_ids", "_get_chat_id", "poll_added",
 }
 
 
@@ -132,4 +126,4 @@ def test_main_asks_the_orchestrator_only_for_what_is_staged():
     tree = ast.parse((ROOT / "main.py").read_text())
     used = {node.attr for node in ast.walk(tree)
             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "orchestrator"}
-    assert used == STAGED_MEMBERS | SHELL_MEMBERS_STILL_ON_ORCHESTRATOR
+    assert used == STAGED_MEMBERS

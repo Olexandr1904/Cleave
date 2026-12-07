@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import shutil
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from starlette.requests import Request
@@ -39,7 +40,7 @@ def build_create_route(
     config_dir: Path,
     env_path: Path,
     atlas_fn: AtlasFn,
-    orchestrator=None,
+    rescan: Callable[[], Awaitable[list[str]]] | None = None,
 ):
     async def create_project(request: Request) -> JSONResponse:
         global _busy, _active_workspace
@@ -120,9 +121,9 @@ def build_create_route(
                     logger.exception("Telegram language not written for %s", project_id)
 
             # Atlas success <=> project.yaml exists on disk.
-            if orchestrator is not None and (project_config_dir / "project.yaml").exists():
+            if rescan is not None and (project_config_dir / "project.yaml").exists():
                 try:
-                    _asyncio.ensure_future(orchestrator.rescan_projects())
+                    _asyncio.ensure_future(rescan())
                 except Exception:
                     logger.exception(
                         "Failed to schedule orchestrator rescan for %s", project_id,

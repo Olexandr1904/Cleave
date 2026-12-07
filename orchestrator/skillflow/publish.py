@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING
 
 import httpx
 
-from orchestrator.pr_creation import SKILL_MARK, pr_title, tracker_writes_for_pr
+from orchestrator.pr_creation import SKILL_MARK
+from orchestrator.pr_writes import pr_title, tracker_writes_for_pr
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.checkout import CheckoutError
 from orchestrator.skillflow.gates import failing, gate_commands, run_gates

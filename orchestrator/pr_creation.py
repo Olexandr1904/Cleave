@@ -10,6 +10,7 @@ from config.schemas import RepoConfig
 from integrations.base.tracker import TrackerInterface
 from integrations.base.vcs import VCSInterface
 from orchestrator.constants import REPORT_SCOPE_GUARD
+from orchestrator.pr_writes import PR_COMMENTS, TITLE_LIMIT, pr_title, tracker_writes_for_pr  # noqa: F401
 from workspace.workspace import Workspace
 
 logger = logging.getLogger(__name__)
@@ -17,7 +18,6 @@ logger = logging.getLogger(__name__)
 STAGED_MARK = " [staged]"             # ends a compared ticket's PR title, as SKILL_MARK ends the skill flow's
 SKILL_MARK = " [skill]"
 COMPARED_MARKS = (STAGED_MARK, SKILL_MARK)
-TITLE_LIMIT = 255                     # characters of the PR title: GitLab takes 255, GitHub 256
 
 
 @dataclass
@@ -143,56 +143,6 @@ async def create_pr(
     except Exception as e:
         logger.error("PR creation failed for %s: %s", state.ticket_id, e)
         return PRCreationResult(success=False, error=str(e))
-
-
-# How each comment Cleave posts on a ticket once the ticket's PR stands begins: tracker_writes_for_pr's, below, and
-# the staged flow's at finalize (orchestrator/pipeline/actions/finalize.py). The label scan leaves a ticket that has
-# one (orchestrator/skillflow/intake.py).
-PR_COMMENTS = ("PR opened: ", "Pipeline complete. PR ready for merge: ")
-
-
-async def tracker_writes_for_pr(
-    tracker: TrackerInterface,
-    repo_config: RepoConfig,
-    ticket_id: str,
-    pr_url: str,
-) -> list[str]:
-    """Move the ticket to In Review, then comment "PR opened: <url>" (provider-aware).
-
-    Returns one English line per write that failed, [] when both landed. A line names the
-    exception class only: the exception text may carry the tracker's response.
-    """
-    failed: list[str] = []
-    provider = repo_config.tracker.provider
-    if provider == "jira":
-        in_review_status = repo_config.tracker.jira.statuses.in_review
-    else:  # trello and any future provider keyed on schema names
-        in_review_status = "in_review"
-    try:
-        await tracker.transition_ticket(ticket_id, in_review_status)
-    except Exception as e:
-        logger.warning("Failed to transition %s to in_review: %s", ticket_id, e)
-        failed.append(f"move to {in_review_status} failed: {type(e).__name__}")
-
-    try:
-        await tracker.add_comment(
-            ticket_id,
-            f"PR opened: {pr_url}",
-        )
-    except Exception as e:
-        logger.warning("Failed to add PR comment to %s: %s", ticket_id, e)
-        failed.append(f"\"PR opened\" comment failed: {type(e).__name__}")
-    return failed
-
-
-def pr_title(ticket_id: str, summary: str, mark: str = "") -> str:
-    """`<ticket>: <summary><mark>`, the summary cut so the title fits both forges' limits; `mark` is a compared
-    flow's, " [staged]" or " [skill]", and none for a standalone run."""
-    title = f"{ticket_id}: {summary}{mark}"
-    if len(title) > TITLE_LIMIT:
-        room = TITLE_LIMIT - len(f"{ticket_id}: …{mark}")
-        title = f"{ticket_id}: {summary[:room]}…{mark}"
-    return title
 
 
 def _get_ticket_summary(workspace: Workspace) -> str:

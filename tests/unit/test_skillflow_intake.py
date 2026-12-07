@@ -16,7 +16,7 @@ from orchestrator.reviewer.db import connect
 from orchestrator.skillflow import intake as intake_module
 from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.intake import SkillIntake, Taken, choose_skill
-from orchestrator.pr_creation import PR_COMMENTS, tracker_writes_for_pr
+from orchestrator.pr_writes import PR_COMMENTS, tracker_writes_for_pr
 from orchestrator.skillflow.store import SkillStore
 from workspace.workspace import Stage
 

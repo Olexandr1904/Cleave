@@ -232,6 +232,8 @@ class JiraConfig:
     # Per status: the date fields (field ids) a move into it sets to today when the ticket has none in them, for a
     # workflow whose transition requires them; none by default.
     transition_dates: dict[str, list[str]] = field(default_factory=dict)
+    # Statuses of the To Do category the dashboard's To do column leaves out (an "On Hold" kept in To Do, say).
+    todo_hidden_statuses: list[str] = field(default_factory=list)
 
 
 @dataclass

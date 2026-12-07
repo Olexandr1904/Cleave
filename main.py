@@ -52,6 +52,7 @@ def _build_tracker_for_project(cfg, project_id, on_auth_failure=None):
             on_auth_failure=on_auth_failure,
             transition_via=j.transition_via,
             transition_dates=j.transition_dates,
+            todo_hidden_statuses=j.todo_hidden_statuses,
         )
     if cfg.provider == "trello" and cfg.trello.api_key and cfg.trello.token and cfg.trello.board_id:
         from integrations.trello.trello_adapter import TrelloAdapter

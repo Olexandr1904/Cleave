@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from datetime import date
@@ -39,6 +40,7 @@ class JiraAdapter(TrackerInterface):
         statuses: dict[str, str] | None = None,
         *, on_auth_failure: Callable[[int], None] | None = None,
         transition_via: list[str] | None = None,
+        todo_hidden_statuses: list[str] | None = None,
         transition_dates: dict[str, list[str]] | None = None,
     ) -> None:
         # Every client this adapter builds reports a 401/403 through this hook.
@@ -57,6 +59,7 @@ class JiraAdapter(TrackerInterface):
         }
         # The statuses transition_ticket may step through on its way to a status it has no transition to, in order.
         self._transition_via = list(transition_via or [])
+        self._todo_hidden_statuses = list(todo_hidden_statuses or [])
         # Per status (lower-cased): the date fields a move into it sets to today, for a workflow that requires them
         # on that transition. A field the ticket has a value in keeps it.
         self._transition_dates = {s.lower(): list(f) for s, f in (transition_dates or {}).items()}
@@ -173,10 +176,11 @@ class JiraAdapter(TrackerInterface):
     async def list_assigned_todo(self) -> list[TicketData]:
         """The project's tickets assigned to the signed-in account in a status of the To Do category. No label
         clause: Jira's `labels NOT IN (…)` drops the tickets without labels."""
-        return await self._search(
-            f'project = {self._project_key} AND assignee = currentUser() AND statusCategory = "To Do" '
-            "ORDER BY priority ASC, created ASC"
-        )
+        jql = f'project = {self._project_key} AND assignee = currentUser() AND statusCategory = "To Do"'
+        if self._todo_hidden_statuses:
+            hidden = ", ".join(json.dumps(status, ensure_ascii=False) for status in self._todo_hidden_statuses)
+            jql += f" AND status NOT IN ({hidden})"
+        return await self._search(jql + " ORDER BY priority ASC, created ASC")
 
     async def add_labels(self, ticket_id: str, labels: list[str]) -> None:
         await self._request("PUT", f"/issue/{ticket_id}",

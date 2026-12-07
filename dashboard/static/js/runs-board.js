@@ -263,7 +263,9 @@ export function todoCardHtml(card, project, view) {
   const facts = [card.status, card.priority, card.issue_type].filter(Boolean).join(' · ');
   const offers = card.offers || [];
   let action = '';
-  if (card.blocked) {
+  if (card.answered) {
+    action = '';   // its press was answered and it left the list: the answer stays until the list is read again
+  } else if (card.blocked) {
     action = `<div class="reviews-card-line">${esc(`labelled for ${card.blocked}, which is not on the skill flow`)}</div>`;
   } else if (offers.length) {
     const several = offers.length > 1;
@@ -282,4 +284,17 @@ export function todoCardHtml(card, project, view) {
     ${facts ? `<div class="reviews-card-line">${esc(facts)}</div>` : ''}
     ${result}${action}
   </article>`;
+}
+
+// The lists with the cards whose Take was answered but that left the list (claimed by the press): each is kept, after
+// the listed ones, until its project's list is read again, so its answer stays readable. `kept`: by card id,
+// {project, read_at (of the list it was pressed on), card}.
+export function todoWithAnswered(projects, kept) {
+  return projects.map(p => {
+    const listed = new Set(p.cards.map(c => c.key));
+    const extra = [...kept.values()]
+      .filter(k => k.project === p.project && k.read_at === p.read_at && !listed.has(k.card.key))
+      .map(k => ({ ...k.card, answered: true }));
+    return extra.length ? { ...p, cards: [...p.cards, ...extra] } : p;
+  });
 }

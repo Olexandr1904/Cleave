@@ -1225,10 +1225,11 @@ def main(argv: list[str] | None = None) -> int:
             from orchestrator.skillflow.assigned_store import AssignedStore
 
             assigned_store = AssignedStore(skill_conn)
-            assigned_take = AssignedTake(projects, serving.tracker_for, assigned_store, board_take)
+            served_skill = frozenset(repo.scope for repo in skill_repos)
+            assigned_take = AssignedTake(projects, serving.tracker_for, assigned_store, board_take,
+                                         runs=skill_store, served=served_skill)
             assigned_poll = AssignedPoll(
-                projects, serving.tracker_for, assigned_store, skill_store,
-                frozenset(repo.scope for repo in skill_repos),
+                projects, serving.tracker_for, assigned_store, skill_store, served_skill,
                 interval_seconds=global_config.defaults.poll_interval_seconds,
             )
         reviewed = _reviewed_scopes(reviewer_contexts)

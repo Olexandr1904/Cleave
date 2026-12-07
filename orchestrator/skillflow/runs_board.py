@@ -13,7 +13,7 @@ from orchestrator.reviewer.service import utcnow
 from orchestrator.skillflow.actions import SkillActions, version_of
 from orchestrator.skillflow.assigned_store import AssignedStore
 from orchestrator.skillflow.compare_store import ComparisonStore
-from orchestrator.skillflow.models import DONE_STATES, ENDED_STATES, SkillRun
+from orchestrator.skillflow.models import DONE_STATES, ENDED_STATES, RUN_STATES, SkillRun
 from orchestrator.skillflow.store import SkillStore
 
 logger = logging.getLogger(__name__)
@@ -59,12 +59,15 @@ class RunsBoard:
     def _todo(self) -> list[dict]:
         if self._assigned is None:
             return []
+        active = {(run.scope.split("/", 1)[0], run.ticket_id)
+                  for run in self._store.in_states(tuple(s for s in RUN_STATES if s not in ENDED_STATES))}
         todo = []
         for project in self._assigned.projects():
             read = self._assigned.read_of(project)
+            # A ticket taken since the poll (its run is In progress now) is not shown twice.
             cards = [{"key": t.key, "url": t.url, "summary": t.summary, "status": t.status, "priority": t.priority,
                       "issue_type": t.issue_type, "offers": list(t.offers), "blocked": t.blocked}
-                     for t in self._assigned.listed(project)]
+                     for t in self._assigned.listed(project) if (project, t.key) not in active]
             todo.append({"project": project, "read_at": read.read_at if read else "",
                          "error": read.error if read else "", "cards": cards})
         return todo

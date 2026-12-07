@@ -9,7 +9,8 @@ import { resultLineHtml } from './reviews-board.js';
 
 export { resultLineHtml };
 
-export const COLUMNS = [{ key: 'progress', title: 'In progress' }, { key: 'done', title: 'Done' }];
+export const COLUMNS = [{ key: 'todo', title: 'To do' }, { key: 'progress', title: 'In progress' },
+  { key: 'done', title: 'Done' }];
 
 const STEPS = { read: 'the reader reads the plan', answer: 'the author answers', relay: 'the stop is on its way' };
 const BUTTONS = [['approve', 'Approve'], ['drop', 'Drop'], ['close', 'Close'], ['take', 'Take again']];
@@ -243,4 +244,42 @@ export function takeAnswerHtml(answer) {
   const taken = answer.taken || [];
   return (taken.length ? resultLineHtml({ state: 'taken', text: taken.join(', ') }) : '')
     + (answer.refused || []).map(line => resultLineHtml({ state: 'refused', text: line })).join('');
+}
+
+// ── the To do column: the operator's assigned tickets that Cleave does not take (/api/runs `todo`) ──
+
+// When the project's list was read, or why the last read failed.
+export function todoReadLine(project, now) {
+  const ago = duration(project.read_at, now);
+  const when = ago === '0 min' ? 'just now' : `${ago} ago`;
+  if (project.error) return project.read_at ? `Jira not read: ${project.error} (list from ${when})` : `Jira not read: ${project.error}`;
+  return ago ? `read ${when}` : '';
+}
+
+// One To do card. `view`: {result: the last press's {state, text}, or Working… while it waits; repo: the one chosen}.
+export function todoCardHtml(card, project, view) {
+  const url = webUrl(card.url);
+  const fk = `todo:${project}:${card.key}`;
+  const facts = [card.status, card.priority, card.issue_type].filter(Boolean).join(' · ');
+  const offers = card.offers || [];
+  let action = '';
+  if (card.blocked) {
+    action = `<div class="reviews-card-line">${esc(`labelled for ${card.blocked}, which is not on the skill flow`)}</div>`;
+  } else if (offers.length) {
+    const several = offers.length > 1;
+    const repo = several ? (offers.includes(view.repo) ? view.repo : '') : offers[0];
+    const choice = several ? `<select class="runs-todo-repo" data-todo-repo data-fk="${esc(fk)}:repo" aria-label="Repo">
+      <option value=""${repo ? '' : ' selected'} disabled>repo…</option>${offers.map(o => `<option value="${esc(o)}"${
+      o === repo ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>` : '';
+    action = `<div class="runs-actions">${choice}<button class="reviews-btn primary" data-todo-take
+      data-project="${esc(project)}" data-key="${esc(card.key)}" data-repo="${esc(repo)}"${repo ? '' : ' disabled'}
+      data-fk="${esc(fk)}:take">Take</button></div>`;
+  }
+  const result = view.result ? resultLineHtml(cardResult(view.result)) : '';
+  return `<article class="reviews-card runs-card runs-todo" data-todo-card="${esc(project)}:${esc(card.key)}">
+    <div class="reviews-card-head">${linkHtml('reviews-ticket', url, card.key, `${fk}:key`)}</div>
+    <div class="reviews-card-title">${linkHtml('runs-title', url, card.summary || card.key, `${fk}:title`)}</div>
+    ${facts ? `<div class="reviews-card-line">${esc(facts)}</div>` : ''}
+    ${result}${action}
+  </article>`;
 }

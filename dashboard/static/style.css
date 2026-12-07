@@ -1414,6 +1414,10 @@ span.reviews-ticket { color: #6e7681; }
 .reviews-board.runs-board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .reviews-col.is-progress { --col: #e3b341; }
 .reviews-col.is-done { --col: #3fb950; }
+.reviews-col.is-todo { --col: #8b949e; }
+.runs-todo-project { margin: 10px 0 4px; font-size: 12px; color: #8b949e; font-weight: 600; }
+.runs-todo-read { padding: 2px 0 6px; }
+.runs-todo-repo { background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 2px 6px; }
 .runs-top { display: flex; justify-content: flex-end; margin-bottom: 8px; }
 .runs-older { color: #8b949e; font-size: 12px; }
 .runs-title { color: inherit; text-decoration: none; }

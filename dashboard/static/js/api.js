@@ -221,3 +221,7 @@ export async function runAct(body) {
 export async function takeTickets(keys) {
   return postReview('/api/runs/take', { keys });
 }
+
+export async function takeAssigned(project, key, repo) {
+  return postReview('/api/runs/take-assigned', { project, key, repo });
+}

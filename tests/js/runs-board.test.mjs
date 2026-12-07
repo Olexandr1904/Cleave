@@ -22,8 +22,9 @@ function card(fields = {}) {
 
 const HOSTILE = ['<script>alert(1)</script>', '"><img src=x onerror=alert(1)>'];
 
-test('COLUMNS: In progress, then Done', () => {
-  assert.deepEqual(B.COLUMNS, [{ key: 'progress', title: 'In progress' }, { key: 'done', title: 'Done' }]);
+test('COLUMNS: To do, In progress, then Done', () => {
+  assert.deepEqual(B.COLUMNS, [{ key: 'todo', title: 'To do' }, { key: 'progress', title: 'In progress' },
+    { key: 'done', title: 'Done' }]);
 });
 
 test('boardColumns: the runs that wait for you first, longest wait on top, then the others oldest first; Done newest first', () => {
@@ -260,4 +261,73 @@ test('caretAfter: the caret, the selection and the scroll of a box kept over a r
   assert.deepEqual(B.caretAfter({ start: 8, end: 15, scrollTop: 40, length: 6 }), { start: 6, end: 6, scrollTop: 40 });
   assert.deepEqual(B.caretAfter({ start: 3, end: 15, scrollTop: 0, length: 6 }), { start: 3, end: 6, scrollTop: 0 });
   assert.deepEqual(B.caretAfter({ start: 0, end: 0, scrollTop: 0, length: 0 }), { start: 0, end: 0, scrollTop: 0 });
+});
+
+// ── the To do column ──
+
+const READ = '2026-12-05T11:57:00Z';   // three minutes before NOW
+const todoCard = extra => ({ key: 'ACME-1', url: 'https://acme.example/browse/ACME-1', summary: 'Fix login',
+  status: 'Open', priority: 'High', issue_type: 'Bug', offers: ['app'], blocked: '', ...extra });
+
+test('To do is the first column', () => {
+  assert.deepEqual(B.COLUMNS.map(c => c.key), ['todo', 'progress', 'done']);
+  assert.equal(B.COLUMNS[0].title, 'To do');
+});
+
+test('todo read line says how long ago', () => {
+  assert.equal(B.todoReadLine({ read_at: READ, error: '' }, NOW), 'read 3 min ago');
+  assert.equal(B.todoReadLine({ read_at: '2026-12-05T11:59:40Z', error: '' }, NOW), 'read just now');
+});
+
+test('todo read line says why Jira was not read', () => {
+  assert.equal(B.todoReadLine({ read_at: READ, error: 'ConnectTimeout' }, NOW),
+    'Jira not read: ConnectTimeout (list from 3 min ago)');
+  assert.equal(B.todoReadLine({ read_at: '', error: 'HTTPStatusError 401' }, NOW), 'Jira not read: HTTPStatusError 401');
+});
+
+test('todo card escapes the summary', () => {
+  const html = B.todoCardHtml(todoCard({ summary: '<img src=x onerror=alert(1)>' }), 'acme', {});
+  assert.ok(!html.includes('<img'));
+  assert.ok(html.includes('&lt;img'));
+});
+
+test('todo card without a web url has no link', () => {
+  const html = B.todoCardHtml(todoCard({ url: 'javascript:alert(1)' }), 'acme', {});
+  assert.ok(!html.includes('href'));
+  assert.ok(html.includes('ACME-1'));
+});
+
+test('todo card shows status, priority and type', () => {
+  assert.ok(B.todoCardHtml(todoCard(), 'acme', {}).includes('Open · High · Bug'));
+});
+
+test('todo card with one offer has a Take button', () => {
+  const html = B.todoCardHtml(todoCard(), 'acme', {});
+  assert.match(html, /<button[^>]*data-todo-take[^>]*data-project="acme"[^>]*data-key="ACME-1"[^>]*data-repo="app"/);
+  assert.ok(!html.includes('<select'));
+});
+
+test('todo card with several offers asks for the repo', () => {
+  const html = B.todoCardHtml(todoCard({ offers: ['app', 'web'] }), 'acme', {});
+  assert.ok(html.includes('<select'));
+  assert.ok(html.includes('<option value="app">app</option>') && html.includes('<option value="web">web</option>'));
+  assert.match(html, /<button[^>]*data-todo-take[^>]*disabled/);
+});
+
+test('todo card blocked names the repo and has no button', () => {
+  const html = B.todoCardHtml(todoCard({ offers: [], blocked: 'web' }), 'acme', {});
+  assert.ok(html.includes('labelled for web, which is not on the skill flow'));
+  assert.ok(!html.includes('<button'));
+});
+
+test('todo card shows its press answer', () => {
+  const html = B.todoCardHtml(todoCard(), 'acme', { result: { state: 'refused', text: 'Not labelled: X. Nothing was taken.' } });
+  assert.ok(html.includes('Not labelled: X. Nothing was taken.'));
+});
+
+test('todo card keeps the repo chosen across a redraw', () => {
+  const html = B.todoCardHtml(todoCard({ offers: ['app', 'web'] }), 'acme', { repo: 'web' });
+  assert.ok(html.includes('<option value="web" selected>web</option>'));
+  assert.match(html, /<button[^>]*data-todo-take[^>]*data-repo="web"/);
+  assert.doesNotMatch(html, /<button[^>]*data-todo-take[^>]*disabled/);
 });

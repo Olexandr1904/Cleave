@@ -200,3 +200,96 @@ async def test_loop_stops_by_its_event(rig, acme):
     stop.set()
     await asyncio.wait_for(task, 1)
     assert acme.reads == 1
+
+
+# --- Take ---
+
+from orchestrator.skillflow.assigned import AssignedTake, TakeAnswer  # noqa: E402
+
+
+class FakeTake:
+    def __init__(self, answer=None):
+        self.calls: list[list[str]] = []
+        self.answer = answer
+
+    async def __call__(self, keys):
+        self.calls.append(keys)
+        return self.answer or {"valid": list(keys), "invalid": []}
+
+
+async def _listed(rig, tracker, *tickets):
+    tracker.tickets = list(tickets)
+    await rig.poll().cycle()
+
+
+def _take(rig, take):
+    return AssignedTake(rig.projects, rig.trackers.get, rig.store, take)
+
+
+async def test_take_labels_then_takes(rig, acme):
+    await _listed(rig, acme, ticket("ACME-1"))
+    take = FakeTake()
+    answer = await _take(rig, take)("acme", "ACME-1", "app")
+    assert answer == TakeAnswer("done", "Labelled and taken.")
+    assert acme.labelled == [("ACME-1", ["ai-pipeline", "repo-app"])]
+    assert take.calls == [["ACME-1"]]
+    assert listed(rig) == {}
+
+
+async def test_only_missing_labels_are_added(rig, acme):
+    await _listed(rig, acme, ticket("ACME-1", "ai-pipeline"))
+    await _take(rig, FakeTake())("acme", "ACME-1", "app")
+    assert acme.labelled == [("ACME-1", ["repo-app"])]
+
+
+async def test_no_label_call_when_none_is_missing(rig, acme):
+    from orchestrator.skillflow.assigned_store import AssignedTicket
+    # A stored ticket that already carries every label Take would add (labelled since the last poll, say).
+    rig.store.replace("acme", [AssignedTicket("ACME-1", "s", "Open", "", "", "", ("ai-pipeline", "repo-app"),
+                                              ("app",))], NOW.isoformat())
+    take = FakeTake()
+    assert (await _take(rig, take)("acme", "ACME-1", "app")).state == "done"
+    assert acme.labelled == []
+    assert take.calls == [["ACME-1"]]
+
+
+async def test_a_failed_label_write_takes_nothing_and_keeps_the_card(rig, acme):
+    await _listed(rig, acme, ticket("ACME-1"))
+    acme.label_error = httpx.HTTPStatusError("no", request=httpx.Request("PUT", "https://acme.example"),
+                                             response=httpx.Response(400))
+    take = FakeTake()
+    answer = await _take(rig, take)("acme", "ACME-1", "app")
+    assert answer == TakeAnswer("refused", "Not labelled: HTTPStatusError 400. Nothing was taken.")
+    assert take.calls == []
+    assert list(listed(rig)) == ["ACME-1"]
+
+
+async def test_a_refused_take_says_the_scan_takes_it(rig, acme):
+    await _listed(rig, acme, ticket("ACME-1"))
+    take = FakeTake({"valid": [], "invalid": ['ACME-1: tickets are paused globally — send "tickets start"']})
+    answer = await _take(rig, take)("acme", "ACME-1", "app")
+    assert answer == TakeAnswer(
+        "refused", 'Labelled; not taken: tickets are paused globally — send "tickets start". '
+                   "The label scan takes it when it can.")
+
+
+async def test_a_key_not_listed_is_refused(rig, acme):
+    await _listed(rig, acme, ticket("ACME-1"))
+    assert await _take(rig, FakeTake())("acme", "ACME-9", "app") is None
+    assert await _take(rig, FakeTake())("octo", "ACME-1", "app") is None
+    assert acme.labelled == []
+
+
+async def test_a_repo_not_offered_is_refused_and_the_card_stays(rig, acme):
+    await _listed(rig, acme, ticket("ACME-1"))
+    assert await _take(rig, FakeTake())("acme", "ACME-1", "web") is None
+    assert acme.labelled == []
+    assert list(listed(rig)) == ["ACME-1"]
+
+
+async def test_a_second_press_is_refused(rig, acme):
+    await _listed(rig, acme, ticket("ACME-1"))
+    take = _take(rig, FakeTake())
+    answers = await asyncio.gather(take("acme", "ACME-1", "app"), take("acme", "ACME-1", "app"))
+    assert sorted(answers, key=lambda a: a is None) == [TakeAnswer("done", "Labelled and taken."), None]
+    assert len(acme.labelled) == 1

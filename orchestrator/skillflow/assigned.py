@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime
 
 from config.schemas import LoadedProject
@@ -112,3 +113,48 @@ class AssignedPoll:
                 continue
             kept.append(stored)
         self._store.replace(project_id, kept[:TODO_LIMIT], self._now().isoformat())
+
+
+@dataclass(frozen=True)
+class TakeAnswer:
+    state: str   # "done" | "refused"
+    text: str
+
+
+class AssignedTake:
+    """Take on a To do card: label the stored ticket for the repo its card offered, then the board's take."""
+
+    def __init__(self, projects: Mapping[str, LoadedProject], tracker_for: Callable[[str], TrackerInterface | None],
+                 store: AssignedStore, take: Callable[[list[str]], Awaitable[dict[str, list[str]]]]):
+        self._projects = projects
+        self._tracker_for = tracker_for
+        self._store = store
+        self._take = take
+
+    async def __call__(self, project_id: str, key: str, repo_id: str) -> TakeAnswer | None:
+        """None: the key is not in the project's list, or the repo is not one its card offers."""
+        project = self._projects.get(project_id)
+        tracker = self._tracker_for(project_id)
+        if project is None or tracker is None:
+            return None
+        # Claimed before the write: of two presses only one labels.
+        ticket = self._store.claim(project_id, key)
+        if ticket is None:
+            return None
+        if repo_id not in ticket.offers:
+            self._store.restore(project_id, ticket)
+            return None
+        wanted = [*_labels(project).trigger_labels, project.repos[repo_id].tracker_label]
+        missing = [label for label in dict.fromkeys(wanted) if label not in ticket.labels]
+        if missing:
+            try:
+                await tracker.add_labels(key, missing)
+            except Exception as e:
+                self._store.restore(project_id, ticket)
+                return TakeAnswer("refused", f"Not labelled: {_said(e)}. Nothing was taken.")
+        answer = await self._take([key])
+        if answer["valid"]:
+            return TakeAnswer("done", "Labelled and taken.")
+        refusal = answer["invalid"][0] if answer["invalid"] else "no answer"
+        refusal = refusal.removeprefix(f"{key}: ")
+        return TakeAnswer("refused", f"Labelled; not taken: {refusal}. The label scan takes it when it can.")

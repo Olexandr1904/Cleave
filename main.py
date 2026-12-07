@@ -503,12 +503,12 @@ def _recover_posts(posting) -> None:
 
 
 def _start_skill(
-    runner, ready: asyncio.Event, wait: float = FIRST_ROUND_WAIT_SECONDS, *, scan=None,
+    runner, ready: asyncio.Event, wait: float = FIRST_ROUND_WAIT_SECONDS, *, scan=None, assigned=None,
 ) -> dict[str, tuple[asyncio.Task, asyncio.Event]]:
     """Start the skill runner with its own stop event, for _stop_background: its start() (the runs
     a dead process left running, interrupted) at once, its loop once `ready` is set, `wait` s at
-    most. The label scan, when given, likewise (its loop only) with its own stop event: no tracker
-    is polled before the first round.
+    most. The label scan and the To do column's poll (`assigned`), when given, likewise (their loops
+    only), each with its own stop event: no tracker is polled before the first round.
 
     Nothing without a runner: no repo runs the skill flow.
     """
@@ -521,6 +521,10 @@ def _start_skill(
         scan_stop = asyncio.Event()
         coro = _when_ready(ready, scan_stop, scan.loop, wait, name="Ticket scan")
         background["Ticket scan"] = (_start_background("Ticket scan", coro), scan_stop)
+    if assigned is not None:
+        assigned_stop = asyncio.Event()
+        coro = _when_ready(ready, assigned_stop, assigned.loop, wait, name="Assigned poll")
+        background["Assigned poll"] = (_start_background("Assigned poll", coro), assigned_stop)
     return background
 
 
@@ -1122,6 +1126,7 @@ def main(argv: list[str] | None = None) -> int:
     skill_actions = None
     runs_board = None
     board_take = None
+    assigned_store = assigned_take = assigned_poll = None   # the To do column's, with the board's take
     open_runs = None
     comparison_keeper = None
     comparison_board = None
@@ -1213,6 +1218,19 @@ def main(argv: list[str] | None = None) -> int:
         board_take = _board_take(
             skill_intake, switches, projects=projects, trackers=trackers, skill_repos=skill_repos,
         )
+        # The To do column (the operator's assigned tickets Cleave does not take): read by its poll,
+        # taken through the board's take, so only where that take exists.
+        if board_take is not None:
+            from orchestrator.skillflow.assigned import AssignedPoll, AssignedTake
+            from orchestrator.skillflow.assigned_store import AssignedStore
+
+            assigned_store = AssignedStore(skill_conn)
+            assigned_take = AssignedTake(projects, serving.tracker_for, assigned_store, board_take)
+            assigned_poll = AssignedPoll(
+                projects, serving.tracker_for, assigned_store, skill_store,
+                frozenset(repo.scope for repo in skill_repos),
+                interval_seconds=global_config.defaults.poll_interval_seconds,
+            )
         reviewed = _reviewed_scopes(reviewer_contexts)
         skill_repo_of = {repo.scope: repo for repo in skill_repos}
 
@@ -1235,6 +1253,7 @@ def main(argv: list[str] | None = None) -> int:
             take_scopes=(frozenset(repo.scope for repo in skill_repos if repo.cfg.ticket_flow == "skill")
                          if board_take is not None else frozenset()),
             notes_dir=_run_notes_dir,
+            assigned=assigned_store,
         )
         print(f"  Skill flow: {len(skill_repos)} repo(s)")
     elif notifier is not None:
@@ -1355,7 +1374,9 @@ def main(argv: list[str] | None = None) -> int:
         reviewer_tasks = _start_reviewer(
             reviewer, review_jobs, review_edits, ready=credential_health.first_round,
         )
-        skill_tasks = _start_skill(skill_runner, credential_health.first_round, scan=ticket_scan)
+        skill_tasks = _start_skill(
+            skill_runner, credential_health.first_round, scan=ticket_scan, assigned=assigned_poll,
+        )
         if comparison_keeper is not None:
             # No first-round wait: the keeper calls no CLI.
             keeper_stop = asyncio.Event()
@@ -1474,6 +1495,7 @@ def main(argv: list[str] | None = None) -> int:
                 runs=runs_board,
                 run_actions=skill_actions,
                 run_take=board_take,
+                run_take_assigned=assigned_take,
                 allowed_networks=global_config.dashboard.allowed_networks,
                 allowed_hosts=global_config.dashboard.allowed_hosts,
                 wake=lambda: loop.wake(),

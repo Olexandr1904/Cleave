@@ -311,6 +311,35 @@ async def test_start_skill_stops_by_its_event():
     assert task.done() and not task.cancelled()   # stopped by its event, not cancelled
 
 
+class FakePoll:
+    def __init__(self):
+        self.stops: list[asyncio.Event] = []
+
+    async def loop(self, stop):
+        self.stops.append(stop)
+        await stop.wait()
+
+
+async def test_start_skill_starts_the_assigned_poll_when_ready():
+    runner, poll, ready = FakeRunner(), FakePoll(), asyncio.Event()
+    tasks = _start_skill(runner, ready, wait=60, assigned=poll)
+    await asyncio.sleep(0)
+    assert poll.stops == []
+    ready.set(); await asyncio.sleep(0.01)
+    assert len(poll.stops) == 1
+    await _stop_background(tasks, timeout=1.0)
+
+
+async def test_start_skill_stops_the_assigned_poll_by_its_event():
+    runner, poll, ready = FakeRunner(), FakePoll(), asyncio.Event()
+    tasks = _start_skill(runner, ready, wait=60, assigned=poll)
+    ready.set(); await asyncio.sleep(0.01)
+    task, stop = tasks["Assigned poll"]
+    assert poll.stops == [stop]
+    await _stop_background(tasks, timeout=1.0)
+    assert task.done() and not task.cancelled()
+
+
 def test_start_skill_without_a_runner_starts_nothing():
     assert _start_skill(None, asyncio.Event()) == {}
 
@@ -674,7 +703,7 @@ def test_main_starts_the_ticket_scan_only_with_a_skill_repo(tmp_path, monkeypatc
     assert scan.kwargs["interval_seconds"] == 77                       # the daemon's poll interval
     assert scan.kwargs["on_polled"] == handler.update_last_poll_time   # /status shows the scan's polls too
     # Looped once the first credential round was done, stopped by its own event with the other skill tasks.
-    assert stopped == ["Credential health", "Skill runs", "Ticket scan", "Comparisons"]
+    assert stopped == ["Credential health", "Skill runs", "Ticket scan", "Assigned poll", "Comparisons"]
     assert scan.started == 0 and [s.is_set() for s in scan.stops] == [True]
     assert "  Skill flow: 1 repo(s)\n" in capsys.readouterr().out
 
@@ -958,3 +987,19 @@ def test_the_switches_and_telegram_wake_the_loop(tmp_path, monkeypatch):
     wake_event.clear()
     built["handler"]._wake_fn()
     assert wake_event.is_set()
+
+
+@pytest.mark.parametrize("flow", ["skill", "both"])
+def test_the_board_has_no_todo_without_a_served_repo_on_skill(tmp_path, monkeypatch, flow):
+    """The To do column's store, its poll and its take route exist only where the board's take does."""
+    import orchestrator.skillflow.runs_board as runs_board_module
+    from orchestrator.skillflow.assigned_store import AssignedStore
+
+    boards: list[_Built] = []
+    monkeypatch.setattr(runs_board_module, "RunsBoard", lambda *a, **kw: boards.append(_Built(*a, **kw)))
+    _run_main(tmp_path, monkeypatch, flow=flow)
+    [board] = boards
+    if flow == "skill":
+        assert isinstance(board.kwargs["assigned"], AssignedStore)
+    else:
+        assert board.kwargs["assigned"] is None

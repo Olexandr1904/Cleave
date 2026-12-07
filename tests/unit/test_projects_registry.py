@@ -42,7 +42,7 @@ def test_a_forge_adapter_is_kept_with_its_repo_config():
     assert served.repo_vcs["app"] == (vcs, cfg)
 
 
-async def test_rescan_adds_a_new_project_tells_every_listener_and_wakes(monkeypatch):
+async def test_rescan_adds_a_new_project_tells_every_listener_and_wakes(monkeypatch, caplog):
     new = MagicMock(name="new")
     monkeypatch.setattr("orchestrator.projects.load_config", loads({"demo": new}))
     calls, wake = [], MagicMock()
@@ -50,10 +50,21 @@ async def test_rescan_adds_a_new_project_tells_every_listener_and_wakes(monkeypa
     served.on_added(lambda pid, proj: calls.append(("first", pid, proj)))
     served.on_added(lambda pid, proj: calls.append(("second", pid, proj)))
 
-    assert await served.rescan() == ["demo"]
+    with caplog.at_level(logging.INFO, logger="orchestrator.projects"):
+        assert await served.rescan() == ["demo"]
     assert served.projects["demo"] is new
     assert calls == [("first", "demo", new), ("second", "demo", new)]
     wake.assert_called_once_with()
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [(logging.INFO, "Rescan added projects: ['demo']")]
+
+
+async def test_a_project_is_served_before_its_listeners_run_and_they_run_right_after_it_is_added(monkeypatch):
+    monkeypatch.setattr("orchestrator.projects.load_config", loads({"demo": MagicMock(), "octo": MagicMock()}))
+    served, seen = Projects({}, config_dir="cfg-dir"), []
+    served.on_added(lambda pid, proj: seen.append((pid, sorted(served.projects))))
+
+    assert await served.rescan() == ["demo", "octo"]
+    assert seen == [("demo", ["demo"]), ("octo", ["demo", "octo"])]
 
 
 async def test_rescan_wakes_once_however_many_projects_it_adds(monkeypatch):
@@ -81,16 +92,18 @@ async def test_rescan_leaves_a_loaded_project_alone(monkeypatch):
 async def test_a_listener_that_raises_is_logged_and_the_next_still_runs(monkeypatch, caplog):
     new = MagicMock(name="new")
     monkeypatch.setattr("orchestrator.projects.load_config", loads({"demo": new}))
-    second = MagicMock()
-    served = Projects({}, config_dir="cfg-dir")
+    second, wake = MagicMock(), MagicMock()
+    served = Projects({}, config_dir="cfg-dir", wake=wake)
     served.on_added(MagicMock(side_effect=RuntimeError("boom")))
     served.on_added(second)
 
-    with caplog.at_level(logging.ERROR, logger="orchestrator.projects"):
+    with caplog.at_level(logging.INFO, logger="orchestrator.projects"):
         assert await served.rescan() == ["demo"]
     assert "on_project_added hook failed for demo" in caplog.text
     second.assert_called_once_with("demo", new)
     assert served.projects["demo"] is new
+    assert "Rescan added projects: ['demo']" in [r.getMessage() for r in caplog.records]
+    wake.assert_called_once_with()
 
 
 async def test_a_config_that_does_not_load_adds_nothing_and_warns(monkeypatch, caplog):

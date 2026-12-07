@@ -122,7 +122,7 @@ def test_happy_path_writes_configs_and_env(tmp_path, monkeypatch):
     assert pc._active_workspace is None
 
 
-def test_without_a_rescan_the_route_answers_and_schedules_nothing(tmp_path, monkeypatch):
+def test_without_a_rescan_the_route_answers_and_schedules_nothing(tmp_path, monkeypatch, caplog):
     """A dashboard built with no rescan (no daemon behind it) still creates the project; nothing is scheduled."""
     import sys
     import time
@@ -155,6 +155,8 @@ def test_without_a_rescan_the_route_answers_and_schedules_nothing(tmp_path, monk
     assert pc._busy is False
     assert (tmp_path / "config-live" / "projects" / "acme" / "project.yaml").exists()
     assert scheduled == []
+    # Calling a missing rescan would raise TypeError before anything is scheduled: only the log shows it.
+    assert not [r for r in caplog.records if "Failed to schedule orchestrator rescan" in r.getMessage()]
 
 
 def test_atlas_failure_rolls_back(tmp_path, monkeypatch):

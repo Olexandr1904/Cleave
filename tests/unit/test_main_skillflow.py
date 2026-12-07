@@ -344,7 +344,8 @@ def _run_main(tmp_path, monkeypatch, *, flow: str = "both", telegram: bool = Tru
     but with no GitHub token. With `telegram`, a bot token and 42 as the global chat (no request is made). Returns what
     main built (the orchestrator, the daemon's loop as "loop" and its registry as "serving", the runner, the keeper,
     the board, the intake, the replies, the label scan as "scan" and the command handler as "handler"; each only when
-    built; the intake the real one with `real_intake`) and the names it gave _stop_background. A second call on the same tmp_path rewrites the config and keeps reviewer.db."""
+    built; the intake the real one with `real_intake`) and the names it gave _stop_background. A second call on the
+    same tmp_path rewrites the config and keeps reviewer.db."""
     monkeypatch.setenv("ACME_GITHUB_TOKEN", "tok-app")
     cfg = tmp_path / "config-live"
     repos_dir = cfg / "projects" / "acme" / "repos"
@@ -908,6 +909,21 @@ def test_main_builds_one_shell_and_gives_it_to_both_flows(tmp_path, monkeypatch)
     assert loop._starts == [orch._runtime.start] and loop._drains == [orch._runtime.wait_for_advances]
     assert runner.kwargs["slot"] is orch._runtime._build_semaphore            # one slot for both flows
     assert orch._trackers is served.trackers and orch._projects is served.projects
+
+
+def test_main_gives_the_registry_the_config_dir_and_the_loops_wake(tmp_path, monkeypatch):
+    cfg, built, _ = _run_main(tmp_path, monkeypatch)
+    loop, served = built["loop"], built["serving"]
+    # The listener's event would go to a store whose loop has ended.
+    monkeypatch.setattr(built["orchestrator"]._events, "emit", lambda *args, **kwargs: None)
+    repos_dir = cfg / "projects" / "beta" / "repos"
+    repos_dir.mkdir(parents=True)
+    (cfg / "projects" / "beta" / "project.yaml").write_text("project:\n  id: beta\n  name: Beta\n", encoding="utf-8")
+    (repos_dir / "site.yaml").write_text(_repo_yaml("site", "staged", "${ACME_GITHUB_TOKEN}"), encoding="utf-8")
+    loop.wake_event.clear()
+    assert asyncio.run(served.rescan()) == ["beta"]      # without config_dir, rescan adds nothing for ever
+    assert "beta" in served.projects
+    assert loop.wake_event.is_set()                       # without wake, the added project waits for the next poll
 
 
 def test_a_tracker_registered_later_reaches_every_holder(tmp_path, monkeypatch):

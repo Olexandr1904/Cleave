@@ -16,7 +16,7 @@ from telegram.ext import Application
 import main
 from dashboard import settings_store
 from health.credentials import CredentialHealth
-from orchestrator.orchestrator import Orchestrator
+from orchestrator.daemon_loop import DaemonLoop
 
 
 def test_main_runs_dashboard_with_zero_projects(tmp_path):
@@ -116,7 +116,7 @@ def test_a_dashboard_port_that_is_taken_leaves_no_such_thread_either(tmp_path, m
     async def forever(self):
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(Orchestrator, "run", forever)
+    monkeypatch.setattr(DaemonLoop, "run", forever)
     with socket.socket() as taken:
         taken.bind(("127.0.0.1", 0))
         taken.listen(1)

@@ -3,12 +3,12 @@
 // run's Telegram actions; every press is answered on its card. The field under the board takes tickets by key. The
 // board's model (columns, lines, buttons, the card and panel HTML) is runs-board.js.
 
-import { loadRun, loadRuns, runAct, takeTickets } from './api.js';
+import { loadRun, loadRuns, runAct, takeAssigned, takeTickets } from './api.js';
 import { showConfirmDialog } from './actions.js';
 import { esc } from './helpers.js';
 import {
   COLUMNS, boardColumns, cardHtml, caretAfter, draftAfterAnswer, dropConfirm, nextDraft, panelHtml, replyVersion,
-  resultLineHtml, takeAnswerHtml, takeKeys,
+  resultLineHtml, takeAnswerHtml, takeKeys, todoCardHtml, todoReadLine,
 } from './runs-board.js';
 
 const VIEW_HTML = `<div class="reviews-view runs-view">
@@ -32,6 +32,8 @@ const EMPTY = { progress: 'Nothing in progress', done: 'Nothing done in the last
 const BUSY = 'A press on this card still waits for its answer: this one was not sent.';
 
 let cards = [];          // the last /api/runs answer's cards
+let todo = [];           // its To do lists, per project; none: the daemon has no To do column
+const todoRepos = new Map();  // by To do card id: the repo chosen on it, kept across redraws
 let available = true;    // false when the daemon has no skill flow (a 404)
 let takeOn = false;      // the overview's `take`: the field under the board is drawn
 let older = false;       // "show older": the newest 200 Done cards instead of the last seven days
@@ -76,13 +78,31 @@ function redraw(el, html) {
 
 // ── Board ──
 
+const todoId = (project, key) => `todo:${project}:${key}`;
+
+// The To do column's body: each project's read line and cards, under the project's name when there are several.
+function todoHtml(now) {
+  const several = todo.length > 1;
+  return todo.map(p => {
+    const line = todoReadLine(p, now);
+    const cardsHtml = p.cards.map(c => todoCardHtml(c, p.project, {
+      result: shownResult(todoId(p.project, c.key)), repo: todoRepos.get(todoId(p.project, c.key)),
+    })).join('');
+    return `${several ? `<h4 class="runs-todo-project">${esc(p.project)}</h4>` : ''}${
+      line ? `<div class="reviews-col-empty runs-todo-read">${esc(line)}</div>` : ''}${
+      cardsHtml || '<div class="reviews-col-empty">Nothing assigned to you</div>'}`;
+  }).join('');
+}
+
 function boardHtml(now) {
   const cols = boardColumns(cards);
   const card = c => cardHtml(c, { now, result: shownResult(c.id) });
-  return `<div class="reviews-board runs-board">${COLUMNS.map(c => `<section class="reviews-col is-${c.key}" aria-label="${c.title}">
+  const todoCount = todo.reduce((n, p) => n + p.cards.length, 0);
+  // The To do column shows only on a daemon that reads it (a served repo on skill).
+  return `<div class="reviews-board runs-board">${COLUMNS.filter(c => c.key !== 'todo' || todo.length).map(c => `<section class="reviews-col is-${c.key}" aria-label="${c.title}">
     <header class="reviews-col-head"><span class="reviews-col-dot"></span><h3>${c.title}</h3>
-      <span class="reviews-col-count">${cols[c.key].length}</span></header>
-    ${cols[c.key].length ? cols[c.key].map(card).join('') : `<div class="reviews-col-empty">${
+      <span class="reviews-col-count">${c.key === 'todo' ? todoCount : cols[c.key].length}</span></header>
+    ${c.key === 'todo' ? todoHtml(now) : cols[c.key].length ? cols[c.key].map(card).join('') : `<div class="reviews-col-empty">${
       EMPTY[c.key === 'done' && older ? 'older' : c.key]}</div>`}
   </section>`).join('')}</div>`;
 }
@@ -90,6 +110,9 @@ function boardHtml(now) {
 // The buttons of a card whose press waits stay disabled, the panel's too.
 function lockRunning(el) {
   el.querySelectorAll('[data-run-act]').forEach(btn => { if (running.has(btn.dataset.runId)) btn.disabled = true; });
+  el.querySelectorAll('[data-todo-take]').forEach(btn => {
+    if (running.has(todoId(btn.dataset.project, btn.dataset.key))) btn.disabled = true;
+  });
   if (running.has(openId)) el.querySelectorAll('[data-run-reply] textarea, [data-run-reply] button').forEach(x => { x.disabled = true; });
 }
 
@@ -307,12 +330,32 @@ async function onTake(view, form) {
   if (document.querySelector('.runs-view')) await renderRuns();
 }
 
+// Take on a To do card: the ticket labelled for the card's repo, then taken; the answer on the card.
+async function takeTodo(view, btn) {
+  const { project, key, repo } = btn.dataset;
+  const id = todoId(project, key);
+  if (!repo || !start(view, id)) return;
+  let shown;
+  try {
+    shown = await takeAssigned(project, key, repo);
+  } catch (err) {
+    shown = { state: 'failed', text: String(err.message || err) };
+  }
+  if (shown.state === 'done') todoRepos.delete(id);
+  await finish(id, shown);
+}
+
 // ── Events ──
 
 function onClick(view, e) {
   const act = e.target.closest('[data-run-act]');
   if (act) {
     onAct(view, act);
+    return;
+  }
+  const todoTake = e.target.closest('[data-todo-take]');
+  if (todoTake) {
+    takeTodo(view, todoTake);
     return;
   }
   if (e.target.closest('[data-run-close]')) {
@@ -334,6 +377,12 @@ function onSubmit(view, e) {
 }
 
 function onChange(view, e) {
+  if (e.target.matches('[data-todo-repo]')) {
+    const btn = e.target.closest('.runs-actions').querySelector('[data-todo-take]');
+    todoRepos.set(todoId(btn.dataset.project, btn.dataset.key), e.target.value);
+    paintList(view);
+    return;
+  }
   if (!e.target.matches('[data-run-older]')) return;
   older = e.target.checked;
   renderRuns();
@@ -399,6 +448,7 @@ export async function renderRuns() {
   }
   available = data !== null;
   cards = data ? data.runs : [];
+  todo = (data && data.todo) || [];
   takeOn = Boolean(data && data.take);
   paintList(view);
   await paintPanel(view);

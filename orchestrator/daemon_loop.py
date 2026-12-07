@@ -93,7 +93,7 @@ class DaemonLoop:
             except asyncio.TimeoutError:
                 pass
 
-        # As when the cycle awaited them: a shutdown lets the running work end.
+        # A shutdown lets the work that is running end: the drains are awaited before run() returns.
         for fn in self._drains:
             await fn()
         logger.info("Orchestrator shutting down gracefully")

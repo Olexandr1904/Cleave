@@ -92,7 +92,7 @@ class CommandHandler:
     _reviewer: Any | None = None
     # The skill flow's replies (is_anchor, handle_reply, handle_callback, answer); None: no skill flow on this daemon.
     _skill: Any | None = None
-    # Wakes the orchestrator's loop; main.py sets it. None: nothing to wake.
+    # Wakes the daemon's loop; main.py sets it. None: nothing to wake.
     _wake_fn: Callable[[], None] | None = None
     # The Telegram language of a project (its id; "" for the global one) and of a chat: a ticket's answers are in its
     # project's, the others in the chat's. English unless the daemon passes them.

@@ -29,7 +29,8 @@ _RUN_ID = re.compile(r"[0-9a-f]{1,32}")
 
 
 def build_run_routes(board: Any, actions: Any,
-                     take: Callable[[list[str]], Awaitable[dict[str, list[str]]]] | None = None) -> list[Route]:
+                     take: Callable[[list[str]], Awaitable[dict[str, list[str]]]] | None = None,
+                     take_assigned: Any | None = None) -> list[Route]:
     async def get_runs(request: Request) -> JSONResponse:
         return JSONResponse(board.overview(request.query_params.get("older") == "1"))
 
@@ -89,6 +90,22 @@ def build_run_routes(board: Any, actions: Any,
                     len(answer["invalid"]))
         return JSONResponse({"taken": answer["valid"], "refused": answer["invalid"]})
 
+    async def take_from_todo(request: Request) -> JSONResponse:
+        body = await _body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        project, key, repo = body.get("project"), body.get("key"), body.get("repo")
+        if not (isinstance(project, str) and project and isinstance(repo, str) and repo
+                and isinstance(key, str) and TAKE_KEY.fullmatch(key)):
+            return JSONResponse({"error": "a take from To do needs the project, the ticket's key (as ACME-1) and the"
+                                          " repo"}, status_code=400)
+        answer = await take_assigned(project, key, repo)
+        result = "not listed" if answer is None else answer.state
+        logger.info("Dashboard take-assigned %s %s → %s: %s", project, key, repo, result)
+        if answer is None:
+            return JSONResponse({"error": f"{key} is not in the To do list of {project}."}, status_code=400)
+        return JSONResponse({"state": answer.state, "text": answer.text})
+
     routes = [
         Route("/api/runs", get_runs, methods=["GET"]),
         Route("/api/runs/run", get_run, methods=["GET"]),
@@ -96,4 +113,6 @@ def build_run_routes(board: Any, actions: Any,
     ]
     if take is not None:
         routes.append(Route("/api/runs/take", take_keys, methods=["POST"]))
+    if take_assigned is not None:
+        routes.append(Route("/api/runs/take-assigned", take_from_todo, methods=["POST"]))
     return routes

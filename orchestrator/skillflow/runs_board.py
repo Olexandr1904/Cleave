@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 
 from orchestrator.reviewer.service import utcnow
 from orchestrator.skillflow.actions import SkillActions, version_of
+from orchestrator.skillflow.assigned_store import AssignedStore
 from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.models import DONE_STATES, ENDED_STATES, SkillRun
 from orchestrator.skillflow.store import SkillStore
@@ -34,6 +35,7 @@ class RunsBoard:
                  in_reviews: Callable[[str], bool] = lambda scope: False,
                  take_scopes: frozenset[str] = frozenset(),
                  notes_dir: Callable[[SkillRun], str] = lambda run: "",
+                 assigned: AssignedStore | None = None,
                  now: Callable[[], datetime] = utcnow) -> None:
         self._store = store
         self._actions = actions
@@ -42,6 +44,7 @@ class RunsBoard:
         self._in_reviews = in_reviews    # (scope): reviewer mode serves the repo, so a PR opens in Reviews
         self._take_scopes = take_scopes  # the scopes the board's take serves: a dropped or failed run is taken again
         self._notes_dir = notes_dir
+        self._assigned = assigned        # the To do column's stored lists; None: no column
         self._now = now
 
     def overview(self, older: bool = False) -> dict:
@@ -50,7 +53,21 @@ class RunsBoard:
         else:
             runs = self._store.board(self._now() - DONE_WINDOW, DONE_LIMIT)
         cards = (self._built(run, self._card) for run in runs)
-        return {"runs": [card for card in cards if card is not None], "take": bool(self._take_scopes)}
+        return {"runs": [card for card in cards if card is not None], "take": bool(self._take_scopes),
+                "todo": self._todo()}
+
+    def _todo(self) -> list[dict]:
+        if self._assigned is None:
+            return []
+        todo = []
+        for project in self._assigned.projects():
+            read = self._assigned.read_of(project)
+            cards = [{"key": t.key, "url": t.url, "summary": t.summary, "status": t.status, "priority": t.priority,
+                      "issue_type": t.issue_type, "offers": list(t.offers), "blocked": t.blocked}
+                     for t in self._assigned.listed(project)]
+            todo.append({"project": project, "read_at": read.read_at if read else "",
+                         "error": read.error if read else "", "cards": cards})
+        return todo
 
     def card(self, run_id: str) -> dict | None:
         """The run's card with the panel's detail; None for a run not known or not read."""

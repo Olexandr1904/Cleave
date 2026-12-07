@@ -410,6 +410,7 @@ def create_app(
     runs: Any | None = None,
     run_actions: Any | None = None,
     run_take: Any | None = None,
+    run_take_assigned: Any | None = None,
     rescan: Callable[[], Awaitable[list[str]]] | None = None,
 ) -> Starlette:
     """Create the Starlette dashboard application."""
@@ -605,7 +606,7 @@ def create_app(
 
     if runs is not None:
         from dashboard.runs_api import build_run_routes
-        routes.extend(build_run_routes(runs, run_actions, run_take))
+        routes.extend(build_run_routes(runs, run_actions, run_take, run_take_assigned))
 
     # Project-create route
     from dashboard.project_create import build_create_route

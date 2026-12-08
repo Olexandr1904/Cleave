@@ -5,15 +5,29 @@ only, so that the store's file operations are serialised."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import os
 import shutil
 from collections.abc import Callable, MutableMapping
 from pathlib import Path
 
-from config.schemas import CLEAVE_SKILLS, GitConfig, GitHubConfig, GitLabConfig, VCSConfig, is_cleave_skill
+from config.schemas import (
+    CLEAVE_SKILLS,
+    GitConfig,
+    GitHubConfig,
+    GitLabConfig,
+    VCSConfig,
+    is_cleave_skill,
+)
 from config.skill_forge import clone_target
-from dashboard.env_writer import EnvCollisionError, EnvValueError, append_vars, remove_vars
+from dashboard.env_writer import (
+    EnvCollisionError,
+    EnvValueError,
+    append_vars,
+    read_existing_vars,
+    remove_vars,
+)
 from dashboard.project_create_payload import (
     PayloadValidationError,
     check_against_config,
@@ -25,10 +39,23 @@ from dashboard.project_create_payload import (
 from integrations.config.setup_files import needs_environment_file
 from orchestrator.reviewer.service import utcnow
 from orchestrator.setup.clone import SetupCloneError, checkout_dir, clone_checkout
-from orchestrator.setup.draft import NotADraft, draft_prompt, fields_from_draft, parse_draft, run_draft
+from orchestrator.setup.draft import (
+    SCALAR_FACTS,
+    NotADraft,
+    draft_prompt,
+    fields_from_draft,
+    parse_draft,
+    run_draft,
+)
 from orchestrator.setup.record import SetupBusy, SetupRecord, SetupStore
 from orchestrator.setup.uploads import UploadRefused, place_upload
-from orchestrator.setup.write import WriteFailed, check_config, environment_preview, files_to_write, write_config
+from orchestrator.setup.write import (
+    WriteFailed,
+    check_config,
+    environment_preview,
+    files_to_write,
+    write_config,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +65,8 @@ TEMPLATE = Path("plugins/cleave/skills/fix-this/environment.example.md")
 _REPLY_KEPT = 100_000
 _BEFORE_WRITTEN = ("cloning", "clone_failed", "drafting", "draft_failed", "review")
 _LIST_SOURCES = {"required_files": "path", "build_env": "name", "traps": "value"}
+_STRING_LISTS = ("bug_types", "build_env", "traps")
+_WRITE_CUT = "the write was cut by a restart: press Write config again"
 
 
 class SetupRefused(Exception):
@@ -47,6 +76,42 @@ class SetupRefused(Exception):
         super().__init__(code)
         self.code = code
         self.detail = detail
+
+
+class _Gone(Exception):
+    """The record the background task works on is no longer in the store."""
+
+
+def _fields_shape(fields, *, strict: bool) -> dict:
+    """The operator's fields in their shape: keys outside it dropped, a required file's missing `why` "". With
+    `strict` a value of the wrong shape is refused (validation_failed); without, it is left out."""
+    def wrong(text: str) -> None:
+        if strict:
+            raise SetupRefused("validation_failed", fields={"fields": text})
+
+    if not isinstance(fields, dict):
+        wrong("must be an object")
+        return {}
+    shaped: dict = {}
+    for key, value in fields.items():
+        if key in SCALAR_FACTS:
+            if isinstance(value, str):
+                shaped[key] = value
+            else:
+                wrong(f"{key} must be a string")
+        elif key in _STRING_LISTS:
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                wrong(f"{key} must be a list of strings")
+            if isinstance(value, list):
+                shaped[key] = [v for v in value if isinstance(v, str)]
+        elif key == "required_files":
+            items = value if isinstance(value, list) else []
+            good = [i for i in items if isinstance(i, dict) and isinstance(i.get("path"), str)
+                    and isinstance(i.get("why", ""), str)]
+            if not isinstance(value, list) or len(good) != len(items):
+                wrong("required_files must be a list of objects, each with a string path and a string why")
+            shaped[key] = [{"path": i["path"], "why": i.get("why", "")} for i in good]
+    return shaped
 
 
 def _paths_of_vars(value, path: tuple[str, ...] = ()) -> dict[str, str]:
@@ -98,17 +163,24 @@ class SetupService:
         self._environ = environ
         self._task: asyncio.Task | None = None
         self._write_lock = asyncio.Lock()
+        self._uploads = 0          # uploads under way
+        self._discarding = False
 
     # --- the record ---
 
-    def _active(self, states: tuple[str, ...]) -> SetupRecord:
-        """The active record when it is in one of `states` and no write holds the lock."""
+    def _active(self, states: tuple[str, ...], *, during_upload: bool = False) -> SetupRecord:
+        """The active record when it is in one of `states` and no write, discard or (unless `during_upload`) upload
+        is under way."""
         record = self.store.active()
         if record is None:
             raise SetupRefused("no_setup")
-        if record.state not in states or self._write_lock.locked():
+        if (record.state not in states or self._write_lock.locked() or self._discarding
+                or (self._uploads and not during_upload)):
             raise SetupRefused("state", state=record.state)
         return record
+
+    def _task_running(self) -> bool:
+        return self._task is not None and not self._task.done()
 
     def _checkout(self, record: SetupRecord) -> Path:
         return checkout_dir(self._skill_dir, record.project_id, record.repo_id)
@@ -117,11 +189,21 @@ class SetupService:
         return (self._repo_root / TEMPLATE).read_text(encoding="utf-8")
 
     def recover(self) -> None:
+        """Settle what a restart cut: a clone or a draft becomes its failed state; a write's build variables, which
+        the record names before the write adds them, are taken back."""
         self.store.recover()
+        record = self.store.active()
+        if record is not None and record.state == "review" and record.build_env_added:
+            self._take_back(record.build_env_added)
+            record.build_env_added, record.error = [], _WRITE_CUT
+            self.store.save(record)
 
     # --- start ---
 
     async def start(self, payload: dict) -> dict:
+        if self._discarding:
+            active = self.store.active()
+            raise SetupRefused("state", state=active.state if active else "")
         try:
             validate_payload(payload)
             check_against_config(payload, self._config_dir, global_chat_id=self._global_chat_id)
@@ -172,83 +254,87 @@ class SetupService:
     # --- the background task ---
 
     def _run(self, record: SetupRecord, *, clone: bool) -> None:
-        self._task = asyncio.create_task(self._steps(record, clone=clone))
+        self._task = asyncio.create_task(self._steps(record.project_id, record.repo_id, clone=clone))
 
-    async def _steps(self, record: SetupRecord, *, clone: bool) -> None:
+    def _set(self, project_id: str, repo_id: str, **changes) -> SetupRecord:
+        """Save `changes` on the record as the store has it now: the task never saves a copy it held across an
+        await, so what another call saved meanwhile (an upload) stays."""
+        record = self.store.get(project_id, repo_id)
+        if record is None:
+            raise _Gone
+        for key, value in changes.items():
+            setattr(record, key, value)
+        self.store.save(record)
+        return record
+
+    async def _steps(self, project_id: str, repo_id: str, *, clone: bool) -> None:
         failed = "clone_failed" if clone else "draft_failed"
         try:
-            if clone and not await self._clone(record):
+            if clone and not await self._clone(project_id, repo_id):
                 return
             failed = "draft_failed"
-            await self._draft(record)
+            await self._draft(project_id, repo_id)
+        except _Gone:
+            return
         except Exception as e:
-            logger.error("The setup of %s/%s failed (%s)", record.project_id, record.repo_id, type(e).__name__)
-            self._fail(record, failed, f"internal error ({type(e).__name__})")
+            logger.error("The setup of %s/%s failed (%s)", project_id, repo_id, type(e).__name__)
+            try:
+                self._set(project_id, repo_id, state=failed, error=f"internal error ({type(e).__name__})")
+            except _Gone:
+                pass
 
-    def _fail(self, record: SetupRecord, state: str, error: str) -> None:
-        record.state, record.error = state, error
-        self.store.save(record)
-
-    async def _clone(self, record: SetupRecord) -> bool:
-        record.state, record.error = "cloning", ""
-        self.store.save(record)
+    async def _clone(self, p: str, r: str) -> bool:
+        record = self._set(p, r, state="cloning", error="")
         token = self._environ.get(record.token_var)
         if token is None:
-            self._fail(record, "clone_failed", f"{record.token_var} is not set in the daemon's environment")
+            self._set(p, r, state="clone_failed", error=f"{record.token_var} is not set in the daemon's environment")
             return False
         url, auth_user = clone_target(*_forge(record.answers))
         try:
             made = await clone_checkout(self._checkout(record), url=url, auth_user=auth_user, token=token,
                                         branch=record.answers["vcs"]["default_branch"])
         except SetupCloneError as e:
-            record.made_clone = record.made_clone or e.made
-            self._fail(record, "clone_failed", str(e))
+            self._set(p, r, state="clone_failed", error=str(e), **({"made_clone": True} if e.made else {}))
             return False
-        record.made_clone = record.made_clone or made
-        record.state = "drafting"
-        self.store.save(record)
+        self._set(p, r, state="drafting", **({"made_clone": True} if made else {}))
         return True
 
-    async def _draft(self, record: SetupRecord) -> None:
-        record.state, record.error = "drafting", ""
-        self.store.save(record)
+    async def _draft(self, p: str, r: str) -> None:
+        record = self._set(p, r, state="drafting", error="")
         clone_dir = self._checkout(record)
         both_own = not needs_environment_file(*_skills(record.answers))
         deny = [*self._secret_paths, *((clone_dir / u["path"]).absolute() for u in record.uploads)]
         outcome = await run_draft(
-            self._llm, clone_dir=clone_dir,
-            session_dir=self.store.dir_of(record.project_id, record.repo_id) / "session",
+            self._llm, clone_dir=clone_dir, session_dir=self.store.dir_of(p, r) / "session",
             prompt=draft_prompt(record.answers, clone_dir=clone_dir, both_own=both_own),
             model=self._read_model(), deny=deny, environ=self._environ)
         if outcome.kind == "quota":
             lifts = f": it lifts at {outcome.retry_at.isoformat()}" if outcome.retry_at else ""
-            self._fail(record, "draft_failed", f"the usage limit{lifts}")
+            self._set(p, r, state="draft_failed", error=f"the usage limit{lifts}")
             return
         if outcome.kind == "login":
-            self._fail(record, "draft_failed", "the claude login on the host has failed: log in there")
+            self._set(p, r, state="draft_failed", error="the claude login on the host has failed: log in there")
             return
         if outcome.kind != "ok":
-            self._fail(record, "draft_failed", outcome.error or "the draft session failed")
+            self._set(p, r, state="draft_failed", error=outcome.error or "the draft session failed")
             return
-        record.draft_reply = outcome.text[:_REPLY_KEPT]
-        self.store.save(record)
+        self._set(p, r, draft_reply=outcome.text[:_REPLY_KEPT])
         try:
             draft = await asyncio.to_thread(parse_draft, outcome.text, clone_dir=clone_dir)
         except NotADraft:
-            self._fail(record, "draft_failed", "the session's reply was not a draft")
+            self._set(p, r, state="draft_failed", error="the session's reply was not a draft")
             return
-        record.draft = draft
-        record.fields = fields_from_draft(draft, both_own=both_own)
-        record.draft_cost_usd, record.draft_turns = outcome.cost_usd, outcome.turns
-        record.state = "review"
-        self.store.save(record)
+        self._set(p, r, draft=draft, fields=fields_from_draft(draft, both_own=both_own),
+                  draft_cost_usd=outcome.cost_usd, draft_turns=outcome.turns, state="review")
 
     async def idle(self) -> None:
         if self._task is not None:
             await asyncio.wait({self._task})
 
     async def _cancel(self) -> None:
-        task, self._task = self._task, None
+        """Cancel the task and wait until it has ended; it stays referenced, so a caller that comes meanwhile sees
+        it running."""
+        task = self._task
         if task is not None and not task.done():
             task.cancel()
             await asyncio.wait({task})
@@ -276,8 +362,8 @@ class SetupService:
         return self.view()
 
     def save_fields(self, fields: dict) -> dict:
-        record = self._active(("review",))
-        record.fields = fields
+        record = self._active(("review",), during_upload=True)
+        record.fields = _fields_shape(fields, strict=True)
         self.store.save(record)
         return self.view()
 
@@ -285,14 +371,18 @@ class SetupService:
         record = self.store.active()
         if record is None:
             raise SetupRefused("no_setup")
-        if record.state not in ("review", "written"):
+        if record.state not in ("review", "written") or self._discarding or self._task_running():
             raise SetupRefused("state", state=record.state)
-        if rel not in [item.get("path") for item in record.fields.get("required_files", [])]:
+        listed = _fields_shape(record.fields, strict=False).get("required_files", [])
+        if rel not in [item["path"] for item in listed]:
             raise SetupRefused("upload", text="not one of the listed files")
+        self._uploads += 1      # a redraft, a discard and a write wait for it to end: the session never sees it
         try:
             size = await place_upload(self._checkout(record), rel, body)
         except UploadRefused as e:
             raise SetupRefused("upload", text=str(e)) from None
+        finally:
+            self._uploads -= 1
         record = self.store.get(record.project_id, record.repo_id)   # as it is now, after the await
         if record is None:
             raise SetupRefused("no_setup")
@@ -305,23 +395,33 @@ class SetupService:
         record = self.store.active()
         if record is None:
             raise SetupRefused("no_setup")
+        record = dataclasses.replace(record, fields=_fields_shape(record.fields, strict=False))
         return {"environment": environment_preview(record, self._config_dir, self._template()),
                 "files": files_to_write(record)}
 
     async def write(self, build_values: dict[str, str]) -> dict:
         record = self._active(("review",))   # refused while a write holds the lock: never queued
         async with self._write_lock:
+            # The record names the variables this write is about to add, so that recover() can take them back
+            # after a restart cuts the write; never a name .env already held.
+            existing = read_existing_vars(self._env_path)
+            record.build_env_added = [name for name in build_values if name not in existing]
+            self.store.save(record)
             try:
                 files = await write_config(
                     record, config_dir=self._config_dir, env_path=self._env_path, template=self._template(),
                     build_values=build_values, environ=self._environ,
                     check=lambda staged: check_config(staged, self._env_path, repo_root=self._repo_root))
-            except WriteFailed as e:
+            except BaseException as e:       # write_config has taken its variables back
                 current = self.store.get(record.project_id, record.repo_id)
                 if current is not None:
-                    current.error = str(e)
+                    current.build_env_added = []
+                    if isinstance(e, WriteFailed):
+                        current.error = str(e)
                     self.store.save(current)
-                raise SetupRefused("write", text=str(e), fields=e.fields, file=e.file, field=e.field) from None
+                if isinstance(e, WriteFailed):
+                    raise SetupRefused("write", text=str(e), fields=e.fields, file=e.file, field=e.field) from None
+                raise
             current = self.store.get(record.project_id, record.repo_id) or record   # keeps an upload made meanwhile
             current.build_env_added, current.files_written = record.build_env_added, files
             current.state, current.error = "written", ""
@@ -330,14 +430,18 @@ class SetupService:
 
     async def discard(self) -> None:
         record = self._active(_BEFORE_WRITTEN)
-        await self._cancel()
-        record = self.store.get(record.project_id, record.repo_id) or record   # as the task left it
-        self._take_back([*record.env_added, *record.build_env_added])
-        if record.made_clone:
-            path = self._checkout(record)
-            shutil.rmtree(path, ignore_errors=True)
-            shutil.rmtree(path.with_name(path.name + ".setup-clone"), ignore_errors=True)
-        self.store.remove(record)
+        self._discarding = True      # one discard at a time; every other step is refused meanwhile
+        try:
+            await self._cancel()
+            record = self.store.get(record.project_id, record.repo_id) or record   # as the task left it
+            self._take_back([*record.env_added, *record.build_env_added])
+            if record.made_clone:
+                path = self._checkout(record)
+                shutil.rmtree(path, ignore_errors=True)
+                shutil.rmtree(path.with_name(path.name + ".setup-clone"), ignore_errors=True)
+            self.store.remove(record)
+        finally:
+            self._discarding = False
 
     def close(self) -> None:
         record = self._active(("written",))
@@ -377,10 +481,11 @@ class SetupService:
         if record is None:
             return None
         checkout = self._checkout(record)
+        fields = _fields_shape(record.fields, strict=False)    # a record damaged by hand still gives a view
         uploads = {u["path"]: {"size": u["size"], "at": u["at"]} for u in record.uploads}
-        files = [{"path": item["path"], "why": item.get("why", ""), "present": (checkout / item["path"]).is_file(),
+        files = [{"path": item["path"], "why": item["why"], "present": (checkout / item["path"]).is_file(),
                   "uploaded": uploads.get(item["path"])}
-                 for item in record.fields.get("required_files", [])]
+                 for item in fields.get("required_files", [])]
         return {
             "project_id": record.project_id, "repo_id": record.repo_id, "mode": record.mode,
             "state": record.state, "error": record.error,
@@ -388,9 +493,9 @@ class SetupService:
             "both_own": not needs_environment_file(*_skills(record.answers)),
             "sources": _sources(record.draft),
             "open": list((record.draft or {}).get("open", [])),
-            "fields": record.fields,
+            "fields": fields,
             "files": files,
-            "variables": [{"name": name, "set": name in self._environ} for name in record.fields.get("build_env", [])],
+            "variables": [{"name": name, "set": name in self._environ} for name in fields.get("build_env", [])],
             "checkout": str(checkout),
             "files_written": record.files_written,
             "env_added": [*record.env_added, *record.build_env_added],

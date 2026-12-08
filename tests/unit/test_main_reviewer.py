@@ -8,7 +8,6 @@ import logging
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 import respx
@@ -61,6 +60,7 @@ from orchestrator.reviewer.posting import Posting
 from orchestrator.reviewer.reply_llm import ReplyParser
 from orchestrator.reviewer.small_jobs import SmallRunnerConfig
 from orchestrator.reviewer.store import ReviewerStore
+from orchestrator.setup.service import SetupService
 from orchestrator.tg_live import LiveMessages
 from tests.unit.test_main_startup import _MINIMAL_GLOBAL_YAML
 
@@ -510,29 +510,22 @@ def test_main_gives_the_dashboard_the_replies_action_layer(tmp_path, monkeypatch
     assert kwargs["reviewer_replies"] is built["replies"]
 
 
-def test_the_dashboard_gets_the_loops_wake_and_a_rescan_that_polls_for_what_it_added(tmp_path, monkeypatch):
+def test_the_dashboard_gets_the_loops_wake_and_the_setup_service(tmp_path, monkeypatch):
     apps: list[dict] = []
     monkeypatch.setattr(dashboard.web, "create_app", lambda *args, **kwargs: apps.append(kwargs) or "app")
     monkeypatch.setattr(uvicorn, "Config", lambda app, **kwargs: app)
     monkeypatch.setattr(uvicorn, "Server", _NoServer)
     _, built, _ = _run_main(tmp_path, monkeypatch, [], with_dashboard=True)
     [kwargs] = apps
-    loop, serving, orch = built["loop"], built["serving"], built["orchestrator"]
+    loop = built["loop"]
 
     assert not loop.wake_event.is_set()
     kwargs["wake"]()
     assert loop.wake_event.is_set()
 
-    orch.poll_added = AsyncMock()
-    serving.rescan = AsyncMock(return_value=["demo"])
-    assert asyncio.run(kwargs["rescan"]()) == ["demo"]
-    serving.rescan.assert_awaited_once()
-    orch.poll_added.assert_awaited_once()
-    orch.poll_added.reset_mock()
-    serving.rescan = AsyncMock(return_value=[])
-    assert asyncio.run(kwargs["rescan"]()) == []
-    serving.rescan.assert_awaited_once()
-    orch.poll_added.assert_not_awaited()
+    assert isinstance(kwargs["setup"], SetupService)
+    assert kwargs["setup"].store.dir_of("acme", "app") == tmp_path / "rv" / "setup" / "acme" / "app"
+    assert "rescan" not in kwargs and "atlas_fn" not in kwargs
 
 
 def test_main_builds_the_runner_with_reviewer_contexts(tmp_path, monkeypatch, capsys):

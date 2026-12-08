@@ -7,7 +7,6 @@ import logging
 import os
 import tempfile
 import time
-from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -298,8 +297,6 @@ def create_app(
     global_config: Any | None = None,
     projects: dict[str, Any] | None = None,
     config_dir: str | None = None,
-    atlas_fn: Any | None = None,
-    env_path: Any | None = None,
     switches: Any | None = None,
     credential_health: Any | None = None,
     reviewer: Any | None = None,
@@ -315,7 +312,6 @@ def create_app(
     run_actions: Any | None = None,
     run_take: Any | None = None,
     run_take_assigned: Any | None = None,
-    rescan: Callable[[], Awaitable[list[str]]] | None = None,
     setup: Any | None = None,
 ) -> Starlette:
     """Create the Starlette dashboard application."""
@@ -518,21 +514,6 @@ def create_app(
         routes.extend(build_setup_routes(
             setup, config_dir=Path(config_dir) if config_dir else Path("config-live"),
             global_chat_id=global_config.telegram.default_chat_id if global_config is not None else ""))
-
-    # Project-create route
-    from dashboard.project_create import build_create_route
-
-    async def _default_atlas_fn(workspace, config_dir):
-        raise RuntimeError("atlas_fn not configured")
-
-    create_route_handler = build_create_route(
-        workspace_base_dir=Path(workspace_base_dir),
-        config_dir=Path(config_dir) if config_dir else Path("config-live"),
-        env_path=Path(env_path) if env_path is not None else Path(".env"),
-        atlas_fn=atlas_fn or _default_atlas_fn,
-        rescan=rescan,
-    )
-    routes.append(Route("/api/projects/create", create_route_handler, methods=["POST"]))
 
     from dashboard.setup_validate import build_validate_routes
     routes.extend(build_validate_routes(

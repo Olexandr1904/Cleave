@@ -66,7 +66,7 @@ STILL_REACHED = {
 STAGED_MEMBERS = {
     "set_mode_handler", "set_switches", "set_skill_intake", "set_comparisons", "set_skill_worked",
     "set_poll_listener", "set_reviewed_repos", "get_active_workspaces", "get_recent_completions",
-    "compared_tickets", "analyze_ticket_ids", "_get_chat_id", "poll_added",
+    "compared_tickets", "analyze_ticket_ids", "_get_chat_id",
 }
 
 

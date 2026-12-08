@@ -30,7 +30,6 @@ tools:
 
 inputs:
   - "operation (add | list | remove)"
-  - "meta/input.md (orchestrator mode — pre-provided answers)"
   - "meta/answers.md (orchestrator mode — human replies to questions)"
 
 outputs:
@@ -611,34 +610,6 @@ S12. End with one message that holds:
        `The repo is served after a restart of the daemon.` — only when the check of S10
        passed. After a failed check, say instead
        `The repo is not served yet. Do not restart the daemon until .venv/bin/python -m integrations.config.setup_cli check-config --config config-live prints "success": true.`
-
-## Operation: Add (orchestrator mode)
-
-When `meta/input.md` exists in the current workspace, Atlas MUST NOT ask
-questions. Instead:
-
-1. Read `meta/input.md` and parse the key-value pairs under each section.
-2. Read env vars referenced as `token_var:` — they are already set in the
-   process environment by the dashboard handler.
-3. Check for `pre_validated: true` under `## Meta` in `input.md`.
-   - **If present**: credentials were already validated step-by-step by the
-     dashboard wizard before this input was generated. Skip all validator tool
-     calls. Proceed directly to writing config files and emit `status: pass`.
-   - **If absent**: call the matching validator (`validate_jira` or
-     `validate_trello`, then `validate_github` or `validate_gitlab`). On failure,
-     write `reports/project-setup-output.md` with the validation error and raise.
-4. Write `project.yaml` and `repos/{repo_id}.yaml` in the current working
-   directory using `${TOKEN_VAR}` references (never raw values). Use the
-   staged flow's provider-branched YAML templates of steps 28–29 (Phase 7), never
-   the skill skeletons of **The skill flow**. Set `tracker_label` in the repo YAML
-   to the second trigger label (the repo-specific one, not `ai-pipeline`). The
-   handler will copy these into the config directory automatically.
-5. Do NOT write a `ci:` block (CI/CD is out of scope for the web flow).
-6. Write `reports/project-setup-output.md` with a summary of what was created,
-   including the list of env var names that must remain set for the project
-   to operate.
-
-An input that names no flow is set up on the staged flow, as today.
 
 ## Operation: List
 

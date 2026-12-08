@@ -1,4 +1,4 @@
-"""The Telegram language on the dashboard: the YAML edit, the Settings routes, and the wizard's choice."""
+"""The Telegram language on the dashboard: the YAML edit and the Settings routes."""
 from __future__ import annotations
 
 import stat
@@ -10,7 +10,6 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from config.config_loader import load_config
-from dashboard.project_create_payload import PayloadValidationError, redact_to_input_md, validate_payload
 from dashboard.telegram_language import YamlEditError, build_language_routes, set_yaml_language
 
 PROJECT = """\
@@ -168,82 +167,3 @@ def test_put_refuses_a_cross_site_request(config):
     assert r.status_code == 403
     assert projects["acme"].config.telegram.language == ""
 
-
-# --- The wizard -----------------------------------------------------------------------------------------------------
-
-def _payload(language=None):
-    extras = {"telegram_chat_id": "123", "protected_files": []}
-    if language is not None:
-        extras["telegram_language"] = language
-    return {
-        "identity": {"project_id": "acme", "display_name": "Acme", "repo_id": "app", "repo_display_name": "App"},
-        "tracker": {"provider": "jira", "jira": {"url": "https://acme.example", "project_key": "AC",
-                                                 "email": "bot@acme.example", "token": "t",
-                                                 "trigger_labels": ["ai-pipeline"]}},
-        "vcs": {"provider": "github", "github": {"owner": "acme", "repo": "app", "token": "t"}},
-        "extras": extras,
-    }
-
-
-def test_create_writes_the_wizards_language_once_the_agent_wrote_the_project(tmp_path, monkeypatch):
-    import copy
-    import time
-
-    from tests.integration.test_project_create_flow import VALID_PAYLOAD, _make_app
-
-    monkeypatch.delenv("ACME_JIRA_TOKEN", raising=False)
-    monkeypatch.delenv("ACME_GITHUB_TOKEN", raising=False)
-
-    async def fake_atlas(workspace, config_dir):
-        proj = config_dir / "projects" / workspace.project_id
-        (proj / "repos").mkdir(parents=True)
-        (proj / "project.yaml").write_text(PROJECT, encoding="utf-8")
-
-    payload = copy.deepcopy(VALID_PAYLOAD)
-    payload["extras"]["telegram_language"] = "uk"
-    resp = TestClient(_make_app(tmp_path, fake_atlas)).post("/api/projects/create", json=payload)
-    assert resp.status_code == 202
-    project_yaml = tmp_path / "config-live" / "projects" / "acme" / "project.yaml"
-    deadline = time.time() + 2
-    while time.time() < deadline and 'language: "uk"' not in (
-            project_yaml.read_text(encoding="utf-8") if project_yaml.exists() else ""):
-        time.sleep(0.05)
-    assert project_yaml.read_text(encoding="utf-8") == PROJECT.replace('telegram:\n', 'telegram:\n  language: "uk"\n')
-    meta = tmp_path / "workspace" / "acme" / "acme-app" / "setup" / "meta" / "input.md"
-    assert "- telegram_language: uk\n" in meta.read_text(encoding="utf-8")
-
-
-def test_wizard_language_is_validated_and_listed():
-    validate_payload(_payload("uk"))
-    validate_payload(_payload())
-    with pytest.raises(PayloadValidationError) as e:
-        validate_payload(_payload("ua"))
-    assert "extras.telegram_language" in e.value.field_errors
-    assert "- telegram_language: uk\n" in redact_to_input_md(_payload("uk"))
-    assert "telegram_language" not in redact_to_input_md(_payload())  # none chosen: the global one
-
-
-def test_create_without_a_language_leaves_the_project_on_the_global_one(tmp_path, monkeypatch):
-    import time
-
-    from tests.integration.test_project_create_flow import VALID_PAYLOAD, _make_app
-
-    monkeypatch.delenv("ACME_JIRA_TOKEN", raising=False)
-    monkeypatch.delenv("ACME_GITHUB_TOKEN", raising=False)
-    done = []
-
-    async def fake_atlas(workspace, config_dir):
-        proj = config_dir / "projects" / workspace.project_id
-        (proj / "repos").mkdir(parents=True)
-        (proj / "project.yaml").write_text(PROJECT, encoding="utf-8")
-        done.append(True)
-
-    from dashboard import project_create as pc
-
-    resp = TestClient(_make_app(tmp_path, fake_atlas)).post("/api/projects/create", json=VALID_PAYLOAD)
-    assert resp.status_code == 202
-    deadline = time.time() + 2
-    while time.time() < deadline and (not done or pc._busy):
-        time.sleep(0.05)
-    assert not pc._busy
-    assert (tmp_path / "config-live" / "projects" / "acme" / "project.yaml").read_text(encoding="utf-8") == PROJECT

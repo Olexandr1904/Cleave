@@ -369,7 +369,7 @@ def build_escalated_comment_message(
 
 - [ ] **Step 4: Verify the Button import path**
 
-Run: `grep -rn "class Button" /home/admin0/tot/integrations/telegram/`
+Run: `grep -rn "class Button" ~/cleave/integrations/telegram/`
 Expected: shows the `Button` dataclass location. If it's `integrations/telegram/notifier.py` or similar, update the import in `escalation_view.py` accordingly. The orchestrator imports it as `from integrations.telegram.types import Button` based on existing code — verify and align.
 
 - [ ] **Step 5: Run tests — must pass**

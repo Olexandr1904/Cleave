@@ -4,7 +4,7 @@
 
 **Goal:** Set up dev/prod separation with two directories, semantic versioning via git tags, and a deploy script for managing releases.
 
-**Architecture:** Development stays in `/home/admin0/tot/`, production runs from `/home/admin0/cleave-prod/` (a separate git clone pinned to a tag). A `scripts/deploy.sh` script handles first-time init and subsequent deploys. The systemd service is updated to point at the prod directory.
+**Architecture:** Development stays in `~/cleave/`, production runs from `~/cleave-prod/` (a separate git clone pinned to a tag). A `scripts/deploy.sh` script handles first-time init and subsequent deploys. The systemd service is updated to point at the prod directory.
 
 **Tech Stack:** Bash (deploy script), Python (version logging), systemd
 
@@ -31,7 +31,7 @@ def test_version_printed_at_startup(self, capsys, monkeypatch):
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd /home/admin0/tot && source .venv/bin/activate && python -m pytest tests/unit/test_main.py::TestMain::test_version_printed_at_startup -v`
+Run: `cd ~/cleave && source .venv/bin/activate && python -m pytest tests/unit/test_main.py::TestMain::test_version_printed_at_startup -v`
 
 Expected: FAIL — "Cleave v" not found in output (current startup line is "Cleave starting with config:")
 
@@ -68,13 +68,13 @@ print(f"Cleave v{version} starting with config: {args.config}")
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd /home/admin0/tot && source .venv/bin/activate && python -m pytest tests/unit/test_main.py::TestMain::test_version_printed_at_startup -v`
+Run: `cd ~/cleave && source .venv/bin/activate && python -m pytest tests/unit/test_main.py::TestMain::test_version_printed_at_startup -v`
 
 Expected: PASS
 
 - [ ] **Step 5: Run full test suite to check for regressions**
 
-Run: `cd /home/admin0/tot && source .venv/bin/activate && python -m pytest tests/unit/test_main.py -v`
+Run: `cd ~/cleave && source .venv/bin/activate && python -m pytest tests/unit/test_main.py -v`
 
 Expected: All tests PASS
 
@@ -105,7 +105,7 @@ set -euo pipefail
 #   ./scripts/deploy.sh --init v0.1.0   # First-time setup
 #   ./scripts/deploy.sh v0.2.0          # Deploy a tagged version
 
-PROD_DIR="/home/admin0/cleave-prod"
+PROD_DIR="~/cleave-prod"
 REPO_URL="$(git -C "$(dirname "$0")/.." remote get-url origin)"
 SERVICE_NAME="cleave"
 
@@ -268,17 +268,17 @@ fi
 
 - [ ] **Step 2: Make it executable**
 
-Run: `chmod +x /home/admin0/tot/scripts/deploy.sh`
+Run: `chmod +x ~/cleave/scripts/deploy.sh`
 
 - [ ] **Step 3: Verify script parses without errors**
 
-Run: `bash -n /home/admin0/tot/scripts/deploy.sh`
+Run: `bash -n ~/cleave/scripts/deploy.sh`
 
 Expected: No output (syntax OK)
 
 - [ ] **Step 4: Verify help output**
 
-Run: `cd /home/admin0/tot && ./scripts/deploy.sh --help`
+Run: `cd ~/cleave && ./scripts/deploy.sh --help`
 
 Expected: Usage text showing `--init` and deploy modes
 
@@ -296,7 +296,7 @@ git commit -m "Add deploy script for prod init and tag-based deploys"
 **Files:**
 - Modify: `deploy/cleave.service`
 
-The current service file uses `/opt/cleave` and `User=pipeline`. Per the spec, production is at `/home/admin0/cleave-prod` and runs as the current user.
+The current service file uses `/opt/cleave` and `User=pipeline`. Per the spec, production is at `~/cleave-prod` and runs as the current user.
 
 - [ ] **Step 1: Update cleave.service**
 
@@ -309,11 +309,11 @@ After=network.target
 
 [Service]
 Type=simple
-User=admin0
-Group=admin0
-WorkingDirectory=/home/admin0/cleave-prod
-ExecStart=/home/admin0/cleave-prod/.venv/bin/python3 main.py --config config-live
-EnvironmentFile=/home/admin0/cleave-prod/.env
+User=<user>
+Group=<user>
+WorkingDirectory=~/cleave-prod
+ExecStart=~/cleave-prod/.venv/bin/python3 main.py --config config-live
+EnvironmentFile=~/cleave-prod/.env
 Restart=always
 RestartSec=10
 StandardOutput=append:/var/log/cleave/cleave.log
@@ -326,7 +326,7 @@ WantedBy=multi-user.target
 
 - [ ] **Step 2: Validate service file syntax**
 
-Run: `systemd-analyze verify /home/admin0/tot/deploy/cleave.service 2>&1 || true`
+Run: `systemd-analyze verify ~/cleave/deploy/cleave.service 2>&1 || true`
 
 Expected: No critical errors (warnings about unit not being loaded are OK)
 
@@ -363,8 +363,8 @@ Replace the full content of `deploy/README.md` with:
 ## Directory Layout
 
 ```
-/home/admin0/tot/              Development (git repo, edit here)
-/home/admin0/cleave-prod/      Production (separate clone, pinned to tag)
+~/cleave/              Development (git repo, edit here)
+~/cleave-prod/      Production (separate clone, pinned to tag)
 /var/log/cleave/               Daemon logs
 ```
 
@@ -373,7 +373,7 @@ Replace the full content of `deploy/README.md` with:
 From your dev directory:
 
 ```bash
-cd /home/admin0/tot
+cd ~/cleave
 
 # Tag a release
 git tag v0.1.0
@@ -383,7 +383,7 @@ git push origin master --tags
 ./scripts/deploy.sh --init v0.1.0
 
 # Fill in API keys
-nano /home/admin0/cleave-prod/.env
+nano ~/cleave-prod/.env
 
 # Start the service
 sudo systemctl start cleave
@@ -392,7 +392,7 @@ sudo systemctl start cleave
 ## Deploying a New Version
 
 ```bash
-cd /home/admin0/tot
+cd ~/cleave
 
 # Bump version in pyproject.toml, commit, tag
 git tag v0.2.0
@@ -427,7 +427,7 @@ journalctl -u cleave -f
 ## Dry-Run Testing (Development)
 
 ```bash
-cd /home/admin0/tot
+cd ~/cleave
 source .venv/bin/activate
 source .env
 python main.py --config config-live --dry-run
@@ -452,7 +452,7 @@ The `deploy.sh --init` replaces `setup.sh`. The old script used `/opt/cleave`, a
 
 - [ ] **Step 1: Remove setup.sh**
 
-Run: `git rm /home/admin0/tot/deploy/setup.sh`
+Run: `git rm ~/cleave/deploy/setup.sh`
 
 - [ ] **Step 2: Commit**
 
@@ -466,7 +466,7 @@ git commit -m "Remove legacy setup.sh, replaced by scripts/deploy.sh --init"
 
 - [ ] **Step 1: Verify current version in pyproject.toml**
 
-Run: `grep 'version' /home/admin0/tot/pyproject.toml`
+Run: `grep 'version' ~/cleave/pyproject.toml`
 
 Expected: `version = "0.1.0"`
 

@@ -60,7 +60,7 @@ def test_slow_no_commit_uses_generic_reason(self, tmp_path):
 - [ ] **Step 2: Run tests to confirm they fail**
 
 ```bash
-cd /home/admin0/tot
+cd ~/cleave
 python -m pytest tests/unit/test_stage_verifier.py::TestDevVerifier::test_fast_exit_no_commit_uses_diagnostic_reason tests/unit/test_stage_verifier.py::TestDevVerifier::test_slow_no_commit_uses_generic_reason -v
 ```
 
@@ -379,7 +379,7 @@ Inside the existing ` ```markdown ` template block in Step 4, add a new section 
 - [ ] **Step 3: Verify the file reads correctly**
 
 ```bash
-grep -n "Android/Kotlin Checklist" /home/admin0/tot/agents/ba-agent.md
+grep -n "Android/Kotlin Checklist" ~/cleave/agents/ba-agent.md
 ```
 
 Expected: two matches — one in the instruction paragraph, one in the template.

@@ -32,7 +32,7 @@ Rename the project from "Cleave" (Python package / brand) and "tot" (repo/direct
 | File | Change |
 |---|---|
 | `deploy/cleave.service` | Rename file to `deploy/cleave.service`; update description, `WorkingDirectory`, `ExecStart`, `EnvironmentFile`, log paths from `cleave-prod`/`/var/log/cleave` to `cleave-prod`/`/var/log/cleave` |
-| `scripts/deploy.sh` | `PROD_DIR="/home/admin0/cleave-prod"` → `cleave-prod`; `SERVICE_NAME="cleave"` → `"cleave"`; `cp deploy/cleave.service` → `cleave.service`; log dir `/var/log/cleave` → `/var/log/cleave` |
+| `scripts/deploy.sh` | `PROD_DIR="~/cleave-prod"` → `cleave-prod`; `SERVICE_NAME="cleave"` → `"cleave"`; `cp deploy/cleave.service` → `cleave.service`; log dir `/var/log/cleave` → `/var/log/cleave` |
 
 ### 3. Config Defaults (High)
 
@@ -166,5 +166,5 @@ Order:
 
 ## Out of Scope
 
-- Renaming the local directory `/home/admin0/tot` — this is a filesystem path. The user may want to do this manually. The Python package name and brand are what matter.
+- Renaming the local directory `~/cleave` — this is a filesystem path. The user may want to do this manually. The Python package name and brand are what matter.
 - Updating any live/deployed production environment — this spec covers the source repo only.

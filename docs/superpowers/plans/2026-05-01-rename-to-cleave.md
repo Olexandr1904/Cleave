@@ -94,11 +94,11 @@ After=network.target
 
 [Service]
 Type=simple
-User=admin0
-Group=admin0
-WorkingDirectory=/home/admin0/cleave-prod
-ExecStart=/home/admin0/cleave-prod/.venv/bin/python3 main.py --config config-live
-EnvironmentFile=/home/admin0/cleave-prod/.env
+User=<user>
+Group=<user>
+WorkingDirectory=~/cleave-prod
+ExecStart=~/cleave-prod/.venv/bin/python3 main.py --config config-live
+EnvironmentFile=~/cleave-prod/.env
 Restart=always
 RestartSec=10
 StandardOutput=append:/var/log/cleave/cleave.log
@@ -116,7 +116,7 @@ In `scripts/deploy.sh`, apply these changes:
 | Line | Old | New |
 |---|---|---|
 | 4 | `# Cleave deploy script` | `# Cleave deploy script` |
-| 9 | `PROD_DIR="/home/admin0/cleave-prod"` | `PROD_DIR="/home/admin0/cleave-prod"` |
+| 9 | `PROD_DIR="~/cleave-prod"` | `PROD_DIR="~/cleave-prod"` |
 | 11 | `SERVICE_NAME="cleave"` | `SERVICE_NAME="cleave"` |
 | 94 | `sudo cp deploy/cleave.service /etc/systemd/system/cleave.service` | `sudo cp deploy/cleave.service /etc/systemd/system/cleave.service` |
 | 99 | `sudo mkdir -p /var/log/cleave` | `sudo mkdir -p /var/log/cleave` |
@@ -399,10 +399,10 @@ git commit -m "chore: update test fixtures and assertions cleave → cleave"
 - [ ] **Step 1: Replace cleave paths and service name**
 
 ```bash
-sed -i 's|/data/cleave/|/data/cleave/|g; s|journalctl --user -u cleave|journalctl --user -u cleave|g; s|/home/admin0/tot/|/home/admin0/tot/|g' .claude/settings.local.json
+sed -i 's|/data/cleave/|/data/cleave/|g; s|journalctl --user -u cleave|journalctl --user -u cleave|g; s|~/cleave/|~/cleave/|g' .claude/settings.local.json
 ```
 
-Note: the `/home/admin0/tot/` paths in settings.local.json refer to the local working directory — leave those as-is unless the directory itself is renamed.
+Note: the `~/cleave/` paths in settings.local.json refer to the local working directory — leave those as-is unless the directory itself is renamed.
 
 Verify:
 ```bash
@@ -480,7 +480,7 @@ Expected: no output (or only this plan file itself, which is expected).
 - [ ] **Step 2: Check "tot" as repo reference specifically**
 
 ```bash
-grep -rn "\"tot\"\|/tot\b\|tot\.git\|cd tot" . --include="*.md" --include="*.yaml" --include="*.sh" --include="*.json" 2>/dev/null | grep -v ".git/" | grep -v "admin0/tot"
+grep -rn "\"tot\"\|/tot\b\|tot\.git\|cd tot" . --include="*.md" --include="*.yaml" --include="*.sh" --include="*.json" 2>/dev/null | grep -v ".git/" | grep -v "~/cleave"
 ```
 Expected: no output.
 

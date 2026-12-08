@@ -107,7 +107,7 @@ class TestAwaitingApproval:
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_workspace.py::TestAwaitingApproval -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_workspace.py::TestAwaitingApproval -v`
 Expected: FAIL — `AWAITING_APPROVAL` not in `VALID_STATES`, transitions not defined.
 
 - [ ] **Step 3: Implement AWAITING_APPROVAL state**
@@ -168,7 +168,7 @@ Update the `transition` method (line 145-169) to handle `AWAITING_APPROVAL` the 
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_workspace.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_workspace.py -v`
 Expected: ALL PASS (including existing tests and new `TestAwaitingApproval`).
 
 - [ ] **Step 5: Commit**
@@ -220,7 +220,7 @@ class TestNewConfigSchemas:
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_config_loader.py::TestNewConfigSchemas -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_config_loader.py::TestNewConfigSchemas -v`
 Expected: FAIL — `PipelineConfig` and `IntentParserConfig` do not exist.
 
 - [ ] **Step 3: Add new dataclasses to schemas.py**
@@ -270,7 +270,7 @@ class ProjectConfig:
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_config_loader.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_config_loader.py -v`
 Expected: ALL PASS.
 
 - [ ] **Step 5: Commit**
@@ -386,7 +386,7 @@ class TestQuickQuery:
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_claude_code_adapter.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_claude_code_adapter.py -v`
 Expected: FAIL — `ClaudeCodeAdapter` has no `quick_query` method.
 
 - [ ] **Step 3: Implement quick_query**
@@ -460,7 +460,7 @@ Add to `integrations/llm/claude_code_adapter.py` after the `execute_in_workspace
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_claude_code_adapter.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_claude_code_adapter.py -v`
 Expected: ALL PASS.
 
 - [ ] **Step 5: Commit**
@@ -563,7 +563,7 @@ class TestIntentParser:
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_intent_parser.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_intent_parser.py -v`
 Expected: FAIL — module does not exist.
 
 - [ ] **Step 3: Implement IntentParser**
@@ -675,7 +675,7 @@ class IntentParser:
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_intent_parser.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_intent_parser.py -v`
 Expected: ALL PASS.
 
 - [ ] **Step 5: Commit**
@@ -782,7 +782,7 @@ class TestStatusHandler:
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_handler_status.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_handler_status.py -v`
 Expected: FAIL — module does not exist.
 
 - [ ] **Step 3: Implement status handler**
@@ -912,7 +912,7 @@ class StatusHandler:
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_handler_status.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_handler_status.py -v`
 Expected: ALL PASS.
 
 - [ ] **Step 5: Commit**
@@ -996,7 +996,7 @@ class TestModeHandler:
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_handler_mode.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_handler_mode.py -v`
 Expected: FAIL — module does not exist.
 
 - [ ] **Step 3: Implement mode handler**
@@ -1058,7 +1058,7 @@ class ModeHandler:
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_handler_mode.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_handler_mode.py -v`
 Expected: ALL PASS.
 
 - [ ] **Step 5: Commit**
@@ -1150,7 +1150,7 @@ class TestApprovalHandler:
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_handler_approval.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_handler_approval.py -v`
 Expected: FAIL — module does not exist.
 
 - [ ] **Step 3: Implement approval handler**
@@ -1210,7 +1210,7 @@ class ApprovalHandler:
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_handler_approval.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_handler_approval.py -v`
 Expected: ALL PASS.
 
 - [ ] **Step 5: Commit**
@@ -1296,7 +1296,7 @@ class TestAnalyzeHandler:
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_handler_analyze.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_handler_analyze.py -v`
 Expected: FAIL — module does not exist.
 
 - [ ] **Step 3: Implement analyze handler**
@@ -1351,7 +1351,7 @@ class AnalyzeHandler:
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_handler_analyze.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_handler_analyze.py -v`
 Expected: ALL PASS.
 
 - [ ] **Step 5: Commit**
@@ -1471,7 +1471,7 @@ class TestCommandHandler:
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_command_handler.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_command_handler.py -v`
 Expected: FAIL — module does not exist.
 
 - [ ] **Step 3: Implement CommandHandler**
@@ -1683,7 +1683,7 @@ class CommandHandler:
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_command_handler.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_command_handler.py -v`
 Expected: ALL PASS.
 
 - [ ] **Step 5: Commit**
@@ -1767,7 +1767,7 @@ class TestCommandHandlerIntegration:
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_telegram_adapter.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_telegram_adapter.py -v`
 Expected: FAIL — `set_command_handler` and `_handle_incoming` don't exist.
 
 - [ ] **Step 3: Modify TelegramAdapter**
@@ -1891,7 +1891,7 @@ Key changes:
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_telegram_adapter.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_telegram_adapter.py -v`
 Expected: ALL PASS.
 
 - [ ] **Step 5: Commit**
@@ -2034,7 +2034,7 @@ class TestApprovalGates:
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_orchestrator_modes.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_orchestrator_modes.py -v`
 Expected: FAIL — `_mode_handler` and `_should_approval_gate` don't exist on Orchestrator.
 
 - [ ] **Step 3: Modify Orchestrator for mode awareness**
@@ -2187,12 +2187,12 @@ After `workspace.transition("DONE")` on line 405 and 441 and the dev redirect on
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_orchestrator_modes.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_orchestrator_modes.py -v`
 Expected: ALL PASS.
 
 - [ ] **Step 5: Run full test suite**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/ -v`
+Run: `cd ~/cleave && python -m pytest tests/ -v`
 Expected: ALL PASS (no regressions).
 
 - [ ] **Step 6: Commit**
@@ -2253,7 +2253,7 @@ The exact placement depends on the current `main.py` structure — read it first
 
 - [ ] **Step 3: Run full test suite to verify no regressions**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/ -v`
+Run: `cd ~/cleave && python -m pytest tests/ -v`
 Expected: ALL PASS.
 
 - [ ] **Step 4: Commit**
@@ -2290,7 +2290,7 @@ class TestAwaitingApprovalState:
 
 - [ ] **Step 2: Run test to verify it passes**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_workflow_router.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_workflow_router.py -v`
 Expected: ALL PASS (these tests should pass immediately since AWAITING_APPROVAL is NOT in the workflow — they just document the design).
 
 - [ ] **Step 3: Add AWAITING_APPROVAL to orchestrator's state mapping**
@@ -2376,12 +2376,12 @@ class TestManualModeFlow:
 
 - [ ] **Step 2: Run integration test**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/integration/test_manual_mode_flow.py -v`
+Run: `cd ~/cleave && python -m pytest tests/integration/test_manual_mode_flow.py -v`
 Expected: ALL PASS.
 
 - [ ] **Step 3: Run full test suite**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/ -v`
+Run: `cd ~/cleave && python -m pytest tests/ -v`
 Expected: ALL PASS.
 
 - [ ] **Step 4: Commit**

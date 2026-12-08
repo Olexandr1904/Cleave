@@ -18,7 +18,7 @@ Cleave is developed and will run in production on the same VPS. All code, prompt
 ## Filesystem Layout
 
 ```
-/home/admin0/tot/                ← DEVELOPMENT (git repo, edit here)
+~/cleave/                ← DEVELOPMENT (git repo, edit here)
   main.py
   pyproject.toml                 ← version = "X.Y.Z"
   .env                           ← dev secrets (not in git)
@@ -38,7 +38,7 @@ Cleave is developed and will run in production on the same VPS. All code, prompt
     environment.template         ← .env reference
   ...
 
-/home/admin0/cleave-prod/        ← PRODUCTION (separate git clone, pinned to tag)
+~/cleave-prod/        ← PRODUCTION (separate git clone, pinned to tag)
   .env                           ← prod secrets (not in git)
   .venv/                         ← prod virtualenv
   config-live/                   ← config at the tagged version
@@ -53,7 +53,7 @@ Cleave is developed and will run in production on the same VPS. All code, prompt
 
 ### Release Process
 
-1. Develop and commit in `/home/admin0/tot/`
+1. Develop and commit in `~/cleave/`
 2. When ready to release:
    - Bump `version` in `pyproject.toml`
    - Commit: `git commit -m "Release v0.2.0"`
@@ -83,7 +83,7 @@ Deploy any previous tag: `./scripts/deploy.sh v0.1.0`
 
 ### First-Time Init (`--init`)
 
-1. Clone the repo to `/home/admin0/cleave-prod/`
+1. Clone the repo to `~/cleave-prod/`
 2. Checkout the specified tag
 3. Create `.venv`, install dependencies
 4. Copy `environment.template` to `.env`
@@ -94,7 +94,7 @@ Deploy any previous tag: `./scripts/deploy.sh v0.1.0`
 ### Subsequent Deploys
 
 1. `systemctl stop cleave`
-2. `cd /home/admin0/cleave-prod`
+2. `cd ~/cleave-prod`
 3. `git fetch origin`
 4. `git checkout <tag>`
 5. `source .venv/bin/activate && pip install -e .`
@@ -112,7 +112,7 @@ Deploy any previous tag: `./scripts/deploy.sh v0.1.0`
 
 ```bash
 # Dev testing
-cd /home/admin0/tot
+cd ~/cleave
 source .venv/bin/activate
 source .env
 python main.py --config config-live --dry-run
@@ -128,7 +128,7 @@ The existing `deploy/cleave.service` manages the prod instance:
 - Auto-restarts on crash
 - Logs to journald (`journalctl -u cleave -f`)
 - Starts on boot
-- Working directory: `/home/admin0/cleave-prod`
+- Working directory: `~/cleave-prod`
 
 ### Secrets Management
 
@@ -136,8 +136,8 @@ Each directory maintains its own `.env`:
 
 | File | Purpose |
 |------|---------|
-| `/home/admin0/tot/.env` | Dev secrets (can match prod or use test values) |
-| `/home/admin0/cleave-prod/.env` | Prod secrets (real tokens) |
+| `~/cleave/.env` | Dev secrets (can match prod or use test values) |
+| `~/cleave-prod/.env` | Prod secrets (real tokens) |
 | `environment.template` | Reference template (in git) |
 
 `.env` is in `.gitignore` — never committed.

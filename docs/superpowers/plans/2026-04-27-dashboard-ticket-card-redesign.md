@@ -35,7 +35,7 @@ No new files.
 
 ## Conventions for this plan
 
-- Run pytest via the venv: `.venv/bin/pytest`. The repo is at `/home/admin0/tot` — run commands from there.
+- Run pytest via the venv: `.venv/bin/pytest`. The repo is at `~/cleave` — run commands from there.
 - Commit at the end of every task. One task = one commit. Commit messages use `feat:`, `refactor:`, `test:` prefixes (matches the repo's style — see `git log --oneline | head`).
 - Frontend has no JS test runner. Verification is visual via `python -m main` on the dev port and browser inspection.
 
@@ -62,7 +62,7 @@ In `tests/unit/test_workspace.py`, inside `class TestWorkspaceState`, add:
 - [ ] **Step 2: Run test, verify it fails**
 
 ```bash
-cd /home/admin0/tot
+cd ~/cleave
 .venv/bin/pytest tests/unit/test_workspace.py::TestWorkspaceState::test_title_defaults_to_none -v
 ```
 
@@ -575,7 +575,7 @@ function renderCard(ws) {
 - [ ] **Step 2: Verify no other code in `board.js` references the removed class names**
 
 ```bash
-cd /home/admin0/tot
+cd ~/cleave
 grep -n "card-header\|card-repo\|card-ticket\|card-iter\|card-manual-label" dashboard/static/js/board.js
 ```
 
@@ -752,7 +752,7 @@ This task has no automated test — it's the human-eyes pass that confirms the l
 If the dashboard daemon is already running locally, just hard-refresh the browser. Otherwise:
 
 ```bash
-cd /home/admin0/tot
+cd ~/cleave
 .venv/bin/python -m main --config config-live
 ```
 

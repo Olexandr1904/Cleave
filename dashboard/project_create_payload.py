@@ -72,6 +72,14 @@ def _check_tracker(errors: dict[str, str], tracker: dict) -> None:
         errors["tracker.provider"] = "must be 'jira' or 'trello'"
 
 
+def gitlab_url_refusal(url: str) -> str:
+    """Why a token may not go to this GitLab URL, or "" when it may: only https, with no user or password."""
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+        return "must be an https URL with no user or password"
+    return ""
+
+
 def _check_vcs(errors: dict[str, str], vcs: dict, mode: Any) -> None:
     provider = vcs.get("provider")
     if provider not in VCS_PROVIDERS:
@@ -83,10 +91,8 @@ def _check_vcs(errors: dict[str, str], vcs: dict, mode: Any) -> None:
     else:
         gl = vcs.get("gitlab") or {}
         url = _require(errors, gl, "url", "vcs.gitlab.url")
-        if url is not None:
-            parts = urlsplit(str(url))
-            if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
-                errors["vcs.gitlab.url"] = "must be an https URL with no user or password"
+        if url is not None and (refusal := gitlab_url_refusal(str(url))):
+            errors["vcs.gitlab.url"] = refusal
         path = _require(errors, gl, "project_path", "vcs.gitlab.project_path")
         if path is not None and str(path).isdigit():
             errors["vcs.gitlab.project_path"] = "the project's path, not its numeric id"

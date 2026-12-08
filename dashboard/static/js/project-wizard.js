@@ -816,6 +816,8 @@ async function pollOnce(chain) {
   }
 }
 
+const NO_ENVIRONMENT = 'No environment file: both skills are the repo\'s own.';
+
 // --- Draft ---
 
 // The view with the screen's edits: rows added on the screen are files not yet in the checkout.
@@ -865,7 +867,10 @@ async function loadPreview() {
   const r = await loadSetupPreview();
   state.preview = r.status === 200 ? r.body : { error: refusal(r) };
   const box = els?.body.querySelector('#wizard-preview');
-  if (box) box.replaceChildren(...previewNodes());
+  if (box) {
+    box.replaceChildren();
+    put(box, previewNodes());
+  }
 }
 
 function previewNodes() {
@@ -873,7 +878,7 @@ function previewNodes() {
   if (!p) return [line('hint', 'Loading the preview…')];
   if (p.error) return [line('check-fail', p.error)];
   return [
-    p.environment ? el('pre', { class: 'wizard-preview' }, p.environment) : null,
+    p.environment ? el('pre', { class: 'wizard-preview' }, p.environment) : line('hint', NO_ENVIRONMENT),
     el('div', { class: 'wizard-label' }, 'The files the write makes'),
     el('ul', { class: 'wizard-list' }, (p.files || []).map(name => el('li', {}, el('code', {}, name)))),
   ];
@@ -1199,10 +1204,18 @@ async function lookServed(setup) {
 }
 
 // The served line; a written setup is done (close) only when the daemon serves its repo.
+// close takes no scope: it is sent only while the modal still shows Done of this same written setup, never late, after
+// the operator closed it and another setup may have started.
+function stillOpenOn(setup) {
+  const now = state.setup;
+  return !els.modal.classList.contains('hidden') && state.step === 'done' && now?.state === 'written'
+    && now.project_id === setup.project_id && now.repo_id === setup.repo_id;
+}
+
 async function showServed(started, setup) {
   const scope = scopeOf(setup);
   state.served = { text: M.servedLine(started, scope), served: M.isServed(started, scope) };
-  if (state.served.served && !state.closed) {
+  if (state.served.served && !state.closed && stillOpenOn(setup)) {
     const r = await closeSetup();
     if (r.status === 200) state.closed = true;
     else state.served.refusal = refusal(r);

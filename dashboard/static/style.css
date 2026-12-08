@@ -1061,6 +1061,8 @@
   .modal-panel { color: #1f2937; }
   .modal-panel h2, .modal-panel h3, .modal-panel h4, .modal-panel label, .modal-panel .wizard-label { color: #111827; }
   .modal-panel .hint, .modal-panel p.hint, .modal-panel .form-field .hint, .modal-panel .wizard-source { color: #6b7280; }
+  .modal-panel .check-pass { color: #16a34a; }
+  .modal-panel .check-fail { color: #dc2626; }
   .wizard-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
   .wizard-preview { white-space: pre-wrap; max-height: 320px; overflow: auto; font-size: 12px; background: #f5f5f5; padding: 8px; border-radius: 4px; }
   .wizard-label { font-weight: 600; margin: 12px 0 4px; }

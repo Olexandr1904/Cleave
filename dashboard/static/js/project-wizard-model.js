@@ -224,9 +224,10 @@ export function fileStatus(setup, path) {
   return { present: Boolean(known?.present), uploaded: known?.uploaded || null };
 }
 
-// The variables a run would miss: not in the daemon's environment and no value typed (`typed`: name -> value).
+// The variables a run would miss: not in the daemon's environment and no value typed (`typed`: name -> value). A row
+// whose name is not typed yet names no variable.
 export function unsetVariablesLine(setup, typed) {
-  const n = buildValuesNeeded(setup).filter(name => !typed?.[name]).length;
+  const n = buildValuesNeeded(setup).filter(name => name.trim() && !typed?.[name]).length;
   return n ? `${n} variable(s) are not set in the daemon's environment and have no value here: a run stops on a ` +
     'missing variable. Give a value or remove the row.' : '';
 }

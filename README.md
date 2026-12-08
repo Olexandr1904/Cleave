@@ -39,7 +39,7 @@ On repos with `reviewer.enabled`, reviews and re-checks of the PRs where it is y
 Embedded web UI at [http://localhost:8080](http://localhost:8080) — Board, Reviews (the PRs that involve you on repos with reviewer mode on), Ticket Detail with reports viewer, Event Log, Settings (model picker), credential strip, Tickets switch panel, Take Control, and a **+ New Project** wizard that checks credentials live, clones the repo, drafts its facts for you to correct, writes the skill flow's config and restarts the daemon. ([dashboard reference](docs/dashboard.md))
 
 ### Operations
-Auto / manual mode, approve / reject / retry from dashboard or Telegram, DEFERRED auto-resume on quota or transient errors, stage verifier (catches silent agent failures), project hot-reload (no restart). 3-level config cascade — `global.yaml` → `project.yaml` → `repo.yaml`. ([config docs](docs/features/configuration-cascade.md))
+Auto / manual mode, approve / reject / retry from dashboard or Telegram, DEFERRED auto-resume on quota or transient errors, stage verifier (catches silent agent failures), project hot-reload (a project added on disk is loaded by the running daemon, its tracker and forge registered; the skill flow serves its repos after a restart). 3-level config cascade — `global.yaml` → `project.yaml` → `repo.yaml`. ([config docs](docs/features/configuration-cascade.md))
 
 ### Planned
 GitLab, Jenkins, multi-stack pluggable failure recovery. See [docs/features/index.md](docs/features/index.md).

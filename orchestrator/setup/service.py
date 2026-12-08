@@ -59,8 +59,10 @@ from orchestrator.setup.write import (
 
 logger = logging.getLogger(__name__)
 
-# Host check 5 decides its final value: whether a skill session in a checkout nobody trusted runs as in a trusted one.
-CHECKOUT_TRUST_NEEDED = True
+# Host check 5 (CLI 2.1.332): two `claude -p` sessions in a checkout the wizard's path made, with no trust entry for it
+# in the CLI's config, listed and ran Cleave's plugin skill and a skill of the repo's own, and ran `git status` and
+# Read; the CLI only said it ignores the repo's own permissions.allow, which Cleave does not use. No trust step.
+CHECKOUT_TRUST_NEEDED = False
 TEMPLATE = Path("plugins/cleave/skills/fix-this/environment.example.md")
 _REPLY_KEPT = 100_000
 _BEFORE_WRITTEN = ("cloning", "clone_failed", "drafting", "draft_failed", "review")

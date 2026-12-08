@@ -1,228 +1,489 @@
+import copy
+import json
+from pathlib import Path
+
 import pytest
+import yaml
 
 from dashboard.project_create_payload import (
+    MODES,
     PayloadValidationError,
+    check_against_config,
     derive_env_vars,
-    redact_to_input_md,
+    existing_projects,
+    forge_token_var,
+    redacted,
+    telegram_language,
     validate_payload,
 )
 
+JIRA_SECRET = "jira-secret-1"
+FORGE_SECRET = "forge-secret-2"
+BOT_SECRET = "bot-secret-3"
 
-VALID_PAYLOAD = {
-    "identity": {
-        "project_id": "acme",
-        "display_name": "Acme Corp",
-        "repo_id": "acme-app",
-        "repo_display_name": "Acme App",
-    },
-    "tracker": {
+R5 = ("A ticket is taken for this repo only when it carries every trigger label of the project ({labels}) "
+      "and also '{label}'.")
+
+
+def jira_tracker(labels=("ai-pipeline",)):
+    return {
         "provider": "jira",
         "jira": {
-            "url": "https://acme.atlassian.net",
+            "url": "https://tracker.example.com",
             "project_key": "ACME",
-            "email": "bot@acme.com",
-            "token": "jira-raw",
-            "trigger_labels": ["ai-pipeline", "acme-app"],
+            "email": "bot@example.com",
+            "token": JIRA_SECRET,
+            "trigger_labels": list(labels),
             "ignore_labels": [],
-            "statuses": {
-                "todo": "To Do",
-                "in_progress": "In Progress",
-                "in_review": "In Review",
-                "done": "Done",
-            },
+            "statuses": {"todo": "To Do", "in_progress": "In Progress", "in_review": "In Review", "done": "Done"},
         },
-    },
-    "vcs": {
-        "provider": "github",
-        "github": {
-            "owner": "acme",
-            "repo": "acme-app",
-            "token": "gh-raw",
-            "default_branch": "develop",
-            "branch_prefix": "feature",
-            "merge_method": "squash",
+    }
+
+
+def trello_tracker():
+    return {
+        "provider": "trello",
+        "trello": {
+            "api_key": "trello-key-4",
+            "token": "trello-token-5",
+            "board_id": "board-1",
+            "trigger_labels": ["ai-pipeline"],
+            "ignore_labels": [],
+            "lists": {"todo": "L1", "in_progress": "L2", "in_review": "L3", "done": "L4"},
         },
-    },
-    "quality": {
-        "lint":  {"command": "npm run lint",  "hard_gate": True},
-        "test":  {"command": "npm test",      "hard_gate": True},
-        "build": {"command": "npm run build", "hard_gate": True},
-    },
-    "extras": {
-        "telegram_bot_token": None,
-        "telegram_chat_id": None,
-        "arch_rules_file": "docs/arch-rules.md",
-        "protected_files": [],
-        "max_concurrent_tickets": None,
-    },
-}
+    }
 
 
-def test_validate_payload_happy_path():
-    validate_payload(VALID_PAYLOAD)  # does not raise
+def github_vcs(label="app", **extra):
+    return {"provider": "github", "github": {"owner": "acme", "repo": "app"},
+            "default_branch": "main", "tracker_label": label, **extra}
 
 
-def test_validate_payload_rejects_missing_project_id():
-    p = {**VALID_PAYLOAD, "identity": {**VALID_PAYLOAD["identity"]}}
-    del p["identity"]["project_id"]
+def new_project(label="app", trigger_labels=("ai-pipeline", "app"), **telegram):
+    return {
+        "mode": "new_project",
+        "identity": {"project_id": "acme", "display_name": "Acme", "repo_id": "app", "repo_display_name": "App"},
+        "tracker": jira_tracker(trigger_labels),
+        "vcs": github_vcs(label, token=FORGE_SECRET),
+        "telegram": telegram or {"bot_token": BOT_SECRET, "chat_id": "-100", "language": "en"},
+    }
+
+
+def add_repo(project="acme", repo="web", label="web", token=FORGE_SECRET, token_from_repo=None):
+    vcs = github_vcs(label)
+    if token is not None:
+        vcs["token"] = token
+    if token_from_repo is not None:
+        vcs["token_from_repo"] = token_from_repo
+    return {
+        "mode": "add_repo",
+        "identity": {"project_id": project, "repo_id": repo, "repo_display_name": "Web"},
+        "vcs": vcs,
+    }
+
+
+def write_repo(config_dir: Path, project: str, repo: str, *, label: str, provider="github",
+               token="${ACME_GITHUB_TOKEN}") -> None:
+    repos = config_dir / "projects" / project / "repos"
+    repos.mkdir(parents=True, exist_ok=True)
+    (repos / f"{repo}.yaml").write_text(yaml.safe_dump({
+        "repo": {"id": repo, "name": repo},
+        "tracker_label": label,
+        "vcs": {"provider": provider, provider: {"token": token}},
+    }))
+
+
+def config_with(config_dir: Path, *, project="acme", trigger_labels=("ai-pipeline",), chat_id="-100",
+                repos=(("app", "app"),)) -> Path:
+    """A config with one Jira project and its repos (repo id, tracker label)."""
+    pdir = config_dir / "projects" / project
+    pdir.mkdir(parents=True, exist_ok=True)
+    (pdir / "project.yaml").write_text(yaml.safe_dump({
+        "project": {"id": project, "name": project.title()},
+        "tracker": {"provider": "jira", "jira": {"token": "${ACME_JIRA_TOKEN}",
+                                                 "trigger_labels": list(trigger_labels)}},
+        "telegram": {"default_chat_id": chat_id},
+    }))
+    for repo, label in repos:
+        write_repo(config_dir, project, repo, label=label)
+    return config_dir
+
+
+def refusal(fn, *args, **kwargs) -> dict[str, str]:
     with pytest.raises(PayloadValidationError) as exc:
-        validate_payload(p)
-    assert "identity.project_id" in exc.value.field_errors
+        fn(*args, **kwargs)
+    return exc.value.field_errors
 
 
-def test_validate_payload_rejects_bad_slug():
-    p = {**VALID_PAYLOAD, "identity": {**VALID_PAYLOAD["identity"], "project_id": "Bad Slug!"}}
-    with pytest.raises(PayloadValidationError) as exc:
-        validate_payload(p)
-    assert "identity.project_id" in exc.value.field_errors
+# --- validate_payload ---------------------------------------------------------------------------------------
+
+
+def test_modes():
+    assert MODES == ("new_project", "add_repo")
+
+
+def test_a_new_project_payload_passes():
+    validate_payload(new_project())
+
+
+def test_a_new_trello_project_payload_passes():
+    p = new_project()
+    p["tracker"] = trello_tracker()
+    validate_payload(p)
+
+
+def test_an_add_repo_payload_passes():
+    validate_payload(add_repo())
+
+
+def test_an_add_repo_payload_that_borrows_a_token_passes():
+    validate_payload(add_repo(token=None, token_from_repo="app"))
+
+
+def test_a_gitlab_payload_passes():
+    p = add_repo()
+    p["vcs"] = {"provider": "gitlab", "gitlab": {"url": "https://gitlab.example.com", "project_path": "acme/app"},
+                "default_branch": "main", "tracker_label": "web", "token": FORGE_SECRET}
+    validate_payload(p)
+
+
+def test_an_unknown_mode_is_refused():
+    p = new_project()
+    p["mode"] = "staged"
+    assert "mode" in refusal(validate_payload, p)
+
+
+def test_a_missing_mode_is_refused():
+    p = new_project()
+    del p["mode"]
+    assert "mode" in refusal(validate_payload, p)
 
 
 @pytest.mark.parametrize("key", ["project_id", "repo_id"])
-def test_validate_payload_rejects_slug_ending_with_a_line_break(key):
-    p = {**VALID_PAYLOAD, "identity": {**VALID_PAYLOAD["identity"], key: "acme\n"}}
-    with pytest.raises(PayloadValidationError) as exc:
-        validate_payload(p)
-    assert f"identity.{key}" in exc.value.field_errors
+@pytest.mark.parametrize("value", ["Bad Slug!", "acme\n", ""])
+def test_ids_must_be_slugs(key, value):
+    p = new_project()
+    p["identity"][key] = value
+    assert f"identity.{key}" in refusal(validate_payload, p)
 
 
-def test_validate_payload_rejects_empty_trigger_labels():
-    p = {**VALID_PAYLOAD, "tracker": {
-        "provider": "jira",
-        "jira": {**VALID_PAYLOAD["tracker"]["jira"], "trigger_labels": []},
-    }}
-    with pytest.raises(PayloadValidationError) as exc:
-        validate_payload(p)
-    assert "tracker.jira.trigger_labels" in exc.value.field_errors
+def test_a_new_project_needs_a_display_name():
+    p = new_project()
+    del p["identity"]["display_name"]
+    assert "identity.display_name" in refusal(validate_payload, p)
 
 
-def test_validate_payload_rejects_bad_vcs_provider():
-    p = {**VALID_PAYLOAD, "vcs": {**VALID_PAYLOAD["vcs"], "provider": "bitbucket"}}
-    with pytest.raises(PayloadValidationError):
-        validate_payload(p)
-
-
-def test_derive_env_vars_github():
-    vars = derive_env_vars(VALID_PAYLOAD)
-    assert vars == {
-        "ACME_JIRA_TOKEN": "jira-raw",
-        "ACME_GITHUB_TOKEN": "gh-raw",
-    }
-
-
-def test_derive_env_vars_includes_telegram_when_provided():
-    p = {**VALID_PAYLOAD}
-    p["extras"] = {**VALID_PAYLOAD["extras"], "telegram_bot_token": "tg-raw"}
-    vars = derive_env_vars(p)
-    assert vars["ACME_TELEGRAM_BOT_TOKEN"] == "tg-raw"
-
-
-def test_redact_to_input_md_contains_var_names_not_secrets():
-    md = redact_to_input_md(VALID_PAYLOAD)
-    assert "jira-raw" not in md
-    assert "gh-raw" not in md
-    assert "ACME_JIRA_TOKEN" in md
-    assert "ACME_GITHUB_TOKEN" in md
-    assert "trigger_labels: [ai-pipeline, acme-app]" in md
-
-
-def test_redact_to_input_md_uses_tracker_repo_label():
-    """The redacted input.md uses tracker_repo_label for the label key."""
-    md = redact_to_input_md(VALID_PAYLOAD)
-    assert "tracker_repo_label:" in md
-    assert "jira_repo_label" not in md
-
-
-def _trello_payload():
-    return {
-        "identity": {
-            "project_id": "marketing",
-            "display_name": "Marketing",
-            "repo_id": "main",
-            "repo_display_name": "Marketing site",
-        },
-        "tracker": {
-            "provider": "trello",
-            "trello": {
-                "api_key": "kkk",
-                "token": "ttt",
-                "board_id": "board-xyz",
-                "trigger_labels": ["ai-pipeline"],
-                "ignore_labels": [],
-                "lists": {
-                    "todo": "L1", "in_progress": "L2", "in_review": "L3", "done": "L4",
-                },
-            },
-        },
-        "vcs": {
-            "provider": "github",
-            "github": {"owner": "acme", "repo": "site", "token": "gh"},
-        },
-    }
-
-
-def test_validate_trello_payload_passes():
-    validate_payload(_trello_payload())
-
-
-def test_validate_trello_missing_in_review_errors():
-    p = _trello_payload()
-    p["tracker"]["trello"]["lists"]["in_review"] = ""
-    with pytest.raises(PayloadValidationError) as exc:
-        validate_payload(p)
-    assert "tracker.trello.lists.in_review" in exc.value.field_errors
-
-
-def test_validate_unknown_provider_errors():
-    p = _trello_payload()
-    p["tracker"]["provider"] = "linear"
-    with pytest.raises(PayloadValidationError) as exc:
-        validate_payload(p)
-    assert "tracker.provider" in exc.value.field_errors
-
-
-def test_legacy_jira_top_level_lifted():
-    p = _trello_payload()
-    del p["tracker"]
-    p["jira"] = {
-        "url": "https://acme.atlassian.net",
-        "project_key": "ACME",
-        "email": "bot@acme.com",
-        "token": "secret",
-        "trigger_labels": ["ai-pipeline"],
-    }
+def test_add_repo_needs_no_display_name():
+    p = add_repo()
+    assert "display_name" not in p["identity"]
     validate_payload(p)
-    # Provider correctly set
-    assert p["tracker"]["provider"] == "jira"
-    # Contents are preserved — same dict, no transformation
-    assert p["tracker"]["jira"]["url"] == "https://acme.atlassian.net"
-    assert p["tracker"]["jira"]["project_key"] == "ACME"
-    assert p["tracker"]["jira"]["token"] == "secret"
-    assert p["tracker"]["jira"]["trigger_labels"] == ["ai-pipeline"]
 
 
-def test_legacy_jira_empty_dict_raises():
-    """Lifting an empty `jira: {}` produces tracker.jira={} which then fails required-field validation."""
-    p = _trello_payload()
+def test_add_repo_with_a_tracker_section_is_refused():
+    p = add_repo()
+    p["tracker"] = jira_tracker()
+    assert "tracker" in refusal(validate_payload, p)
+
+
+def test_add_repo_with_a_telegram_section_is_refused():
+    p = add_repo()
+    p["telegram"] = {"chat_id": "-100"}
+    assert "telegram" in refusal(validate_payload, p)
+
+
+def test_a_new_project_needs_a_tracker():
+    p = new_project()
     del p["tracker"]
-    p["jira"] = {}
-    with pytest.raises(PayloadValidationError) as exc:
-        validate_payload(p)
-    # The empty dict gets lifted, then the Jira required-fields check fires
-    assert "tracker.jira.url" in exc.value.field_errors
+    assert "tracker.provider" in refusal(validate_payload, p)
 
 
-def test_derive_env_vars_trello():
-    vars = derive_env_vars(_trello_payload())
-    assert vars["MARKETING_TRELLO_KEY"] == "kkk"
-    assert vars["MARKETING_TRELLO_TOKEN"] == "ttt"
-    assert vars["MARKETING_GITHUB_TOKEN"] == "gh"
-    assert "MARKETING_JIRA_TOKEN" not in vars
+def test_empty_trigger_labels_are_refused():
+    p = new_project()
+    p["tracker"]["jira"]["trigger_labels"] = []
+    assert "tracker.jira.trigger_labels" in refusal(validate_payload, p)
 
 
-def test_redact_trello_input_md_has_tracker_section():
-    md = redact_to_input_md(_trello_payload())
-    assert "## Tracker" in md
-    assert "- provider: trello" in md
-    assert "- board_id: board-xyz" in md
-    assert "kkk" not in md
-    assert "ttt" not in md
+def test_a_trello_list_is_required():
+    p = new_project()
+    p["tracker"] = trello_tracker()
+    p["tracker"]["trello"]["lists"]["in_review"] = ""
+    assert "tracker.trello.lists.in_review" in refusal(validate_payload, p)
+
+
+def test_an_unknown_tracker_is_refused():
+    p = new_project()
+    p["tracker"]["provider"] = "linear"
+    assert "tracker.provider" in refusal(validate_payload, p)
+
+
+def test_a_legacy_top_level_jira_is_not_lifted():
+    p = new_project()
+    p["jira"] = p.pop("tracker")["jira"]
+    assert "tracker.provider" in refusal(validate_payload, p)
+
+
+def test_an_unknown_forge_is_refused():
+    p = new_project()
+    p["vcs"]["provider"] = "bitbucket"
+    assert "vcs.provider" in refusal(validate_payload, p)
+
+
+@pytest.mark.parametrize("key", ["owner", "repo"])
+def test_github_fields_are_required(key):
+    p = new_project()
+    del p["vcs"]["github"][key]
+    assert f"vcs.github.{key}" in refusal(validate_payload, p)
+
+
+@pytest.mark.parametrize("key", ["default_branch", "tracker_label"])
+def test_branch_and_label_are_required(key):
+    p = new_project()
+    del p["vcs"][key]
+    assert f"vcs.{key}" in refusal(validate_payload, p)
+
+
+def gitlab_payload(url="https://gitlab.example.com", path="acme/app"):
+    p = new_project()
+    p["vcs"] = {"provider": "gitlab", "gitlab": {"url": url, "project_path": path},
+                "default_branch": "main", "tracker_label": "app", "token": FORGE_SECRET}
+    return p
+
+
+@pytest.mark.parametrize("url", ["http://gitlab.example.com", "https://user:pw@gitlab.example.com",
+                                 "https://user@gitlab.example.com", "gitlab.example.com", "https://"])
+def test_the_gitlab_url_is_https_without_credentials(url):
+    assert "vcs.gitlab.url" in refusal(validate_payload, gitlab_payload(url=url))
+
+
+def test_the_gitlab_project_path_is_not_a_numeric_id():
+    errors = refusal(validate_payload, gitlab_payload(path="1234"))
+    assert errors["vcs.gitlab.project_path"] == "the project's path, not its numeric id"
+
+
+def test_the_gitlab_project_path_is_required():
+    assert "vcs.gitlab.project_path" in refusal(validate_payload, gitlab_payload(path=""))
+
+
+def test_both_token_and_token_from_repo_is_refused():
+    assert "vcs.token" in refusal(validate_payload, add_repo(token=FORGE_SECRET, token_from_repo="app"))
+
+
+def test_no_token_is_refused():
+    assert "vcs.token" in refusal(validate_payload, add_repo(token=None))
+
+
+def test_token_from_repo_only_with_add_repo():
+    p = new_project()
+    del p["vcs"]["token"]
+    p["vcs"]["token_from_repo"] = "app"
+    assert "vcs.token_from_repo" in refusal(validate_payload, p)
+
+
+@pytest.mark.parametrize("skills", [{"bug_skill": "fix-bug", "task_skill": "cleave:implement-this"},
+                                    {"bug_skill": "plugin:skill_2"}, {}])
+def test_good_skill_names_pass(skills):
+    p = new_project()
+    p["skills"] = skills
+    validate_payload(p)
+
+
+@pytest.mark.parametrize("name", ["-fix", "fix bug", "fix/bug", "", "cleave:other"])
+def test_bad_skill_names_are_refused(name):
+    p = new_project()
+    p["skills"] = {"bug_skill": "fix-bug", "task_skill": name}
+    assert "skills.task_skill" in refusal(validate_payload, p)
+
+
+def test_an_unknown_language_is_refused():
+    p = new_project(language="fr")
+    assert "telegram.language" in refusal(validate_payload, p)
+
+
+def test_telegram_fields_are_each_optional():
+    validate_payload(new_project(language="uk"))
+    p = new_project()
+    del p["telegram"]
+    validate_payload(p)
+
+
+def test_telegram_language():
+    assert telegram_language(new_project(language="uk")) == "uk"
+    assert telegram_language(add_repo()) == ""
+
+
+# --- check_against_config -----------------------------------------------------------------------------------
+
+
+def test_a_free_new_project_has_no_refusal(tmp_path):
+    assert check_against_config(new_project(), tmp_path, global_chat_id="") == {}
+
+
+def test_a_new_project_that_is_on_disk_is_refused(tmp_path):
+    errors = refusal(check_against_config, new_project(), config_with(tmp_path), global_chat_id="1")
+    assert errors["identity.project_id"] == "Project ID 'acme' is taken (projects/acme/project.yaml)."
+
+
+def test_add_repo_to_a_project_not_on_disk_is_refused(tmp_path):
+    errors = refusal(check_against_config, add_repo(project="other"), config_with(tmp_path), global_chat_id="1")
+    assert errors == {"identity.project_id": "no such project"}
+
+
+def test_add_repo_to_a_project_without_any_chat_is_refused(tmp_path):
+    config = config_with(tmp_path, chat_id="")
+    errors = refusal(check_against_config, add_repo(), config, global_chat_id="")
+    assert errors["identity.project_id"] == (
+        "Project 'acme' has no Telegram chat and global.yaml has none (telegram.default_chat_id): "
+        "a repo added to it would not be served.")
+
+
+def test_add_repo_to_a_project_without_a_chat_passes_with_a_global_chat(tmp_path):
+    config = config_with(tmp_path, chat_id="", trigger_labels=["ai-pipeline", "web"])
+    assert check_against_config(add_repo(), config, global_chat_id="-1") == {}
+
+
+@pytest.mark.parametrize("make", [lambda: add_repo(repo="app", label="other"), lambda: new_project()])
+def test_a_repo_id_taken_in_any_project_is_refused(tmp_path, make):
+    config = config_with(tmp_path, project="beta", repos=[("app", "app")])
+    config_with(tmp_path, project="acme", repos=[])
+    payload = make()
+    if payload["mode"] == "new_project":
+        payload["identity"]["project_id"] = "gamma"
+    errors = refusal(check_against_config, payload, config, global_chat_id="1")
+    assert errors["identity.repo_id"] == (
+        "Repo ID 'app' is taken (projects/beta/repos/app.yaml). "
+        "Two projects that share a repo ID are not served by the skill flow.")
+
+
+def test_a_label_another_repo_of_the_project_has_is_refused(tmp_path):
+    errors = refusal(check_against_config, add_repo(label="app"), config_with(tmp_path), global_chat_id="1")
+    assert errors["vcs.tracker_label"] == "Label 'app' already routes tickets to repo 'app'."
+
+
+@pytest.mark.parametrize("provider, token", [("github", "${A_GITHUB_TOKEN} "), ("github", "plain"),
+                                             ("gitlab", "${A_GITLAB_TOKEN}")])
+def test_a_token_from_a_repo_without_a_variable_of_the_forge_is_refused(tmp_path, provider, token):
+    config = config_with(tmp_path, repos=[])
+    write_repo(config, "acme", "app", label="app", provider=provider, token=token)
+    errors = refusal(check_against_config, add_repo(token=None, token_from_repo="app"), config, global_chat_id="1")
+    assert errors["vcs.token_from_repo"] == "repo 'app' has no github token variable"
+
+
+def test_a_token_from_a_repo_not_in_the_project_is_refused(tmp_path):
+    config = config_with(tmp_path)
+    errors = refusal(check_against_config, add_repo(token=None, token_from_repo="nope"), config,
+                     global_chat_id="1")
+    assert errors["vcs.token_from_repo"] == "repo 'nope' has no github token variable"
+
+
+def test_a_new_project_without_any_chat_is_refused(tmp_path):
+    p = new_project(language="en")
+    errors = refusal(check_against_config, p, tmp_path, global_chat_id="")
+    assert errors["telegram.chat_id"] == (
+        "No Telegram chat: give one here, or set telegram.default_chat_id in global.yaml.")
+
+
+def test_a_new_project_without_a_chat_passes_with_a_global_chat(tmp_path):
+    assert check_against_config(new_project(language="en"), tmp_path, global_chat_id="-1") == {}
+
+
+def test_the_label_note_names_every_trigger_label(tmp_path):
+    notes = check_against_config(add_repo(label="backend"), config_with(tmp_path, trigger_labels=["ai-pipeline"]),
+                                 global_chat_id="1")
+    assert notes == {"vcs.tracker_label": R5.format(labels="ai-pipeline", label="backend")}
+
+
+def test_the_label_note_of_a_new_project_uses_the_payloads_labels(tmp_path):
+    p = new_project(label="backend", trigger_labels=("ai-pipeline", "team"))
+    notes = check_against_config(p, tmp_path, global_chat_id="1")
+    assert notes == {"vcs.tracker_label": R5.format(labels="ai-pipeline, team", label="backend")}
+
+
+# --- variables ----------------------------------------------------------------------------------------------
+
+
+def test_forge_token_var_of_a_new_project(tmp_path):
+    assert forge_token_var(new_project(), tmp_path) == "ACME_GITHUB_TOKEN"
+    assert forge_token_var(gitlab_payload(), tmp_path) == "ACME_GITLAB_TOKEN"
+
+
+def test_forge_token_var_of_an_added_repo(tmp_path):
+    assert forge_token_var(add_repo(project="my-co", repo="web-app"), tmp_path) == "MY_CO_WEB_APP_GITHUB_TOKEN"
+
+
+def test_forge_token_var_of_a_borrowed_token(tmp_path):
+    config = config_with(tmp_path, repos=[])
+    write_repo(config, "acme", "app", label="app", token="${SHARED_GITHUB_TOKEN}")
+    assert forge_token_var(add_repo(token=None, token_from_repo="app"), config) == "SHARED_GITHUB_TOKEN"
+
+
+def test_env_vars_of_a_new_project():
+    assert derive_env_vars(new_project()) == {"ACME_JIRA_TOKEN": JIRA_SECRET, "ACME_GITHUB_TOKEN": FORGE_SECRET,
+                                              "ACME_TELEGRAM_BOT_TOKEN": BOT_SECRET}
+
+
+def test_env_vars_of_a_new_trello_project_without_a_bot():
+    p = new_project(chat_id="-100")
+    p["tracker"] = trello_tracker()
+    assert derive_env_vars(p) == {"ACME_TRELLO_KEY": "trello-key-4", "ACME_TRELLO_TOKEN": "trello-token-5",
+                                  "ACME_GITHUB_TOKEN": FORGE_SECRET}
+
+
+def test_env_vars_of_an_added_repo_with_its_own_token():
+    assert derive_env_vars(add_repo(project="acme", repo="web-app", token="g")) == {"ACME_WEB_APP_GITHUB_TOKEN": "g"}
+
+
+def test_an_added_repo_that_borrows_a_token_adds_no_variable(tmp_path):
+    assert derive_env_vars(add_repo(token=None, token_from_repo="app")) == {}
+
+
+def test_redacted_holds_no_secret(tmp_path):
+    payload = new_project()
+    before = copy.deepcopy(payload)
+    out = redacted(payload, tmp_path)
+    text = json.dumps(out)
+    assert all(secret not in text for secret in (JIRA_SECRET, FORGE_SECRET, BOT_SECRET))
+    assert out["tracker"]["jira"]["token"] == {"var": "ACME_JIRA_TOKEN"}
+    assert out["vcs"]["token"] == {"var": "ACME_GITHUB_TOKEN"}
+    assert out["telegram"]["bot_token"] == {"var": "ACME_TELEGRAM_BOT_TOKEN"}
+    assert payload == before
+
+
+def test_redacted_trello_holds_no_secret(tmp_path):
+    p = new_project()
+    p["tracker"] = trello_tracker()
+    out = redacted(p, tmp_path)
+    assert out["tracker"]["trello"]["api_key"] == {"var": "ACME_TRELLO_KEY"}
+    assert out["tracker"]["trello"]["token"] == {"var": "ACME_TRELLO_TOKEN"}
+
+
+def test_redacted_of_a_borrowed_token_keeps_the_repo_name(tmp_path):
+    p = add_repo(token=None, token_from_repo="app")
+    assert redacted(p, tmp_path) == p
+
+
+# --- existing_projects --------------------------------------------------------------------------------------
+
+
+def test_existing_projects_lists_repos_with_variable_names_only(tmp_path):
+    config = config_with(tmp_path, trigger_labels=["ai-pipeline", "app"], chat_id="", repos=[("app", "app")])
+    write_repo(config, "acme", "web", label="web", provider="gitlab", token="literal-secret-6")
+    config_with(tmp_path, project="beta", chat_id="-200", repos=[])
+    projects = existing_projects(config, global_chat_id="")
+    assert projects == [
+        {"id": "acme", "name": "Acme", "has_chat": False, "trigger_labels": ["ai-pipeline", "app"],
+         "tracker": "jira",
+         "repos": [{"id": "app", "provider": "github", "tracker_label": "app", "token_var": "ACME_GITHUB_TOKEN"},
+                   {"id": "web", "provider": "gitlab", "tracker_label": "web", "token_var": ""}]},
+        {"id": "beta", "name": "Beta", "has_chat": True, "trigger_labels": ["ai-pipeline"], "tracker": "jira",
+         "repos": []},
+    ]
+    assert "literal-secret-6" not in json.dumps(projects)
+
+
+def test_existing_projects_has_chat_from_the_global_chat(tmp_path):
+    config = config_with(tmp_path, chat_id="")
+    assert existing_projects(config, global_chat_id="-1")[0]["has_chat"] is True
+
+
+def test_no_projects_on_disk(tmp_path):
+    assert existing_projects(tmp_path, global_chat_id="") == []

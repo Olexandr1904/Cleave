@@ -11,7 +11,7 @@ A BMAD-style agent (`project-setup-agent`, codename Atlas) that onboards new pro
 
 ## The skill flow in `/add-project`
 
-The Add flow of `/add-project` (`agents/project-setup-agent.md`, `.claude/commands/add-project.md`) sets a repo up on the [skill flow](../skill-flow.md), the only flow since 2026-12-08:
+The Add flow of `/add-project` (`.claude/project-setup-agent.md`, `.claude/commands/add-project.md`) sets a repo up on the [skill flow](../skill-flow.md), the only flow since 2026-12-08:
 
 - **One more repo.** For a project id that exists, a fourth choice beside overwrite, another id and abort: add a repo to it. That path asks no tracker questions and writes no `project.yaml`. It refuses, before any other question, a repo id that this or any other project already has, and a tracker label another repo of the project routes by; when the label is not one of the project's trigger labels, it says what a ticket must then carry to be taken.
 - **The skill path.** It looks for the repo's own skills (below) and says what it found before any question about skills: with none, `The repo has no skills of its own (.claude/skills/ on <branch>). Cleave's skills will be used: cleave:fix-this for bugs, cleave:implement-this for tasks.`; with some, their names; when it could not look, the reason, and never that there are none. With some, or after a failed look, it asks the skill for bugs and for tasks, Cleave's as the default, and says that a repo's own skill gets no plan review. It asks the repo's facts once, shows the summary and, on the operator's yes, writes `project.yaml` (a new project only), the environment file when a skill is Cleave's (filled from the plugin's template), then the repo's YAML with its `skill_flow` section and both skills written out by name. It ends with what is left on the host: the checkout to clone, the files to place in it, the host steps of `deploy/README.md`, and a restart. On GitLab it asks the project's path (`group/app`) and writes no clone URL.
@@ -28,23 +28,23 @@ The dashboard's **+ New Project** wizard does not run this agent: `/add-project`
 
 - FR1: Config tools module (`integrations/config/config_tools.py`) providing CRUD operations against `config-live/projects/`
 - FR2: `resolve_env_var` parses `${VAR_NAME}` references and resolves them from `os.environ`, raising a clear error if unset
-- FR3: `list_projects` scans `{config_dir}/projects/` for subdirectories containing `project.yaml` and returns id/name/repo_count/enabled for each
+- FR3: `list_projects` scans `{config_dir}/projects/` for subdirectories containing `project.yaml` and returns id/name/repo_count/enabled for each (removed 2026-12-08 with the tool sandbox: the `/add-project` session reads and moves the files itself)
 - FR4: `read_project_config` returns the parsed `project.yaml` plus all repo YAMLs keyed by repo id
 - FR5: `write_project_config` creates `{config_dir}/projects/{project_id}/project.yaml`, validates ID with `PROJECT_ID_PATTERN`, writes YAML, and returns `{success, path}` (or `{success: False, error}` on bad YAML)
 - FR5b: `write_repo_config` creates `{config_dir}/projects/{project_id}/repos/{repo_id}.yaml` with the same ID validation for both project_id and repo_id
-- FR5c: `remove_project` backs up `{config_dir}/projects/{project_id}/` to `{config_dir}/.backups/{project_id}-{YYYYMMDD-HHMMSS}/` via `shutil.copytree` then removes the project dir; backup failure leaves the project intact
+- FR5c: `remove_project` backs up `{config_dir}/projects/{project_id}/` to `{config_dir}/.backups/{project_id}-{YYYYMMDD-HHMMSS}/` via `shutil.copytree` then removes the project dir; backup failure leaves the project intact (removed 2026-12-08 with the tool sandbox: the `/add-project` session reads and moves the files itself)
 - FR6-future: write/remove/validation tools for project and repo configs (remove, credential validation)
 - FR6: validate credentials against live APIs (Jira, GitHub, GitLab, Jenkins) before writing config
   - [x] `validate_jira`: hits `/rest/api/3/project/{key}` with Basic auth; returns project name or specific error
   - [x] `validate_github`: hits `https://api.github.com/repos/{owner}/{repo}` with Bearer token; returns full_name and default_branch
   - [x] `validate_gitlab`: hits `{url}/api/v4/projects/{project_id}` with Private-Token header; returns project name
-  - [x] `validate_jenkins`: hits `{url}/job/{job_key}/api/json` with Basic auth; returns job displayName
-- FR7: Config tools registered as sandboxed tools in `orchestrator/tool_sandbox.py` with handlers, allowlist entries, and Claude API tool definitions (the tool sandbox is removed with the staged flow, 2026-12-08)
+  - [x] `validate_jenkins`: hits `{url}/job/{job_key}/api/json` with Basic auth; returns job displayName (removed 2026-12-08 with the tool sandbox: the `/add-project` session reads and moves the files itself)
+- FR7: Config tools registered as sandboxed tools in `orchestrator/tool_sandbox.py` with handlers, allowlist entries, and Claude API tool definitions (the tool sandbox is removed with the staged flow, 2026-12-08) (removed 2026-12-08 with the tool sandbox: the `/add-project` session reads and moves the files itself)
   - [x] All 9 config tools added to `ALL_TOOLS` allowlist
   - [x] Handler methods `_tool_*` implemented for all 9 tools
   - [x] Tool definitions with `input_schema` / `required` added to `get_tool_definitions`
   - [x] Config tools bypass workspace path confinement (operate on `config_dir` directly — by design)
-- FR8: Future: Atlas agent prompt file (`agents/project-setup-agent.md`) with persona, tools, and interactive flow
+- FR8: Future: Atlas agent prompt file (`.claude/project-setup-agent.md`) with persona, tools, and interactive flow
 - FR9: Future: add/list/remove operations invoked from CLI or orchestrator
 
 ## Technical Approach
@@ -65,13 +65,13 @@ The dashboard's **+ New Project** wizard does not run this agent: `/add-project`
 ## Acceptance Criteria
 
 - [x] `resolve_env_var` resolves `${VAR}` from environment; raises on missing var; passes plain strings through
-- [x] `list_projects` returns all projects with id/name/repo_count/enabled; handles missing/empty projects dir
+- [x] `list_projects` returns all projects with id/name/repo_count/enabled; handles missing/empty projects dir (removed 2026-12-08 with the tool sandbox: the `/add-project` session reads and moves the files itself)
 - [x] `read_project_config` returns project + repos dict; raises `FileNotFoundError` on unknown project
 - [x] `read_project_config` rejects `project_id` values outside `[a-zA-Z0-9_-]+` to prevent path traversal from LLM-supplied input
 - [x] `resolve_env_var` delegates to `config.config_loader.resolve_env_vars` so embedded references (e.g. `"Bearer ${TOKEN}"`) resolve consistently with the rest of the codebase
 - [x] `write_project_config` writes `project.yaml`; rejects invalid project_id; validates YAML in memory before writing (no corrupt files left on disk); returns success/error dict
 - [x] `write_repo_config` writes `repos/{repo_id}.yaml`; rejects invalid project_id and repo_id; validates YAML in memory before writing; returns success/error dict
-- [x] `remove_project` backs up project to `.backups/` before removal; backup failure leaves project intact; rejects invalid project_id via `PROJECT_ID_PATTERN`
+- [x] `remove_project` backs up project to `.backups/` before removal; backup failure leaves project intact; rejects invalid project_id via `PROJECT_ID_PATTERN` (removed 2026-12-08 with the tool sandbox: the `/add-project` session reads and moves the files itself)
 - [x] Remove project with user confirmation (wired via Atlas Operation: Remove and `/remove-project` slash command)
 - [x] Credential validation against live APIs for Jira, GitHub, GitLab, Jenkins
 - [x] Config tools registered in tool sandbox (FR7; removed with the staged flow, 2026-12-08)
@@ -106,3 +106,4 @@ The dashboard's **+ New Project** wizard does not run this agent: `/add-project`
 | 2026-12-05 | The id checks of `read_project_config`, `write_project_config`, `write_repo_config` and `remove_project` (and the New Project wizard's slug check in `dashboard/project_create_payload.py`) use `fullmatch`, so an id that ends with a line break is refused |
 | 2026-12-08 | The dashboard's wizard runs without the agent; the section "Operation: Add (orchestrator mode)" and the `meta/input.md` input leave `agents/project-setup-agent.md`, and `_production_atlas_fn` leaves `main.py`. `/add-project` is unchanged |
 | 2026-12-08 | The staged flow is deleted: `/add-project` sets every repo up on the skill flow; the tool sandbox's config-tool handlers and `AdminWorkspace` go with the staged flow |
+| 2026-12-08 | The prompt moves to `.claude/project-setup-agent.md` (`agents/` leaves); its flow question, the staged path and its health checks go; `orchestrator/tool_sandbox.py`, `orchestrator/agent_runtime.py` and `config/resource_registry.py` are deleted, and with them `config_tools`' `list_projects`, `remove_project` and `validate_jenkins`: the prompt lists and removes projects by reading and moving the files |

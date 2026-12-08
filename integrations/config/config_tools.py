@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import shutil
-from datetime import date, datetime, timezone
+from datetime import date
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -41,44 +41,6 @@ def resolve_env_var(value: str) -> str:
         return resolve_env_vars(value)
     except ConfigError as e:
         raise ValueError(str(e)) from e
-
-
-def list_projects(config_dir: str) -> list[dict[str, Any]]:
-    """List all projects in the config directory.
-
-    Scans {config_dir}/projects/ for subdirectories containing project.yaml.
-
-    Returns:
-        List of dicts with keys: id, name, repo_count, enabled.
-    """
-    projects_dir = Path(config_dir) / "projects"
-    if not projects_dir.exists():
-        return []
-
-    results = []
-    for entry in sorted(projects_dir.iterdir()):
-        if not entry.is_dir():
-            continue
-        project_file = entry / "project.yaml"
-        if not project_file.exists():
-            continue
-
-        data = yaml.safe_load(project_file.read_text(encoding="utf-8")) or {}
-        project_info = data.get("project", {})
-
-        repos_dir = entry / "repos"
-        repo_count = 0
-        if repos_dir.exists():
-            repo_count = sum(1 for f in repos_dir.iterdir() if f.suffix in (".yaml", ".yml"))
-
-        results.append({
-            "id": project_info.get("id", entry.name),
-            "name": project_info.get("name", entry.name),
-            "repo_count": repo_count,
-            "enabled": project_info.get("enabled", True),
-        })
-
-    return results
 
 
 def read_project_config(config_dir: str, project_id: str) -> dict[str, Any]:
@@ -231,44 +193,6 @@ def write_environment_file(config_dir: str, project_id: str, repo_id: str, conte
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
     return {"success": True, "path": str(path), "backup": str(backup) if backup else None}
-
-
-def remove_project(config_dir: str, project_id: str) -> dict[str, Any]:
-    """Remove a project, backing it up first.
-
-    Backs up to {config_dir}/.backups/{project_id}-{YYYYMMDD-HHMMSS}/.
-    Fails if the backup cannot be created — the project is left intact.
-
-    Raises:
-        ValueError: If project_id contains characters other than alphanumerics,
-            hyphens, or underscores.
-
-    Returns:
-        Dict with keys: success (bool), backup_path (str), error (str, if failed).
-    """
-    if not project_id or not PROJECT_ID_PATTERN.fullmatch(project_id):
-        raise ValueError(
-            f"Invalid project_id '{project_id}': must contain only alphanumerics, "
-            f"hyphens, and underscores."
-        )
-
-    proj_dir = Path(config_dir) / "projects" / project_id
-    if not proj_dir.exists():
-        return {"success": False, "error": f"Project '{project_id}' not found at {proj_dir}"}
-
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
-    backup_dir = Path(config_dir) / ".backups" / f"{project_id}-{timestamp}"
-    try:
-        shutil.copytree(str(proj_dir), str(backup_dir))
-    except OSError as e:
-        return {"success": False, "error": f"Backup failed: {e}"}
-
-    try:
-        shutil.rmtree(str(proj_dir))
-    except OSError as e:
-        return {"success": False, "error": f"Removal failed (backup preserved at {backup_dir}): {e}"}
-
-    return {"success": True, "backup_path": str(backup_dir)}
 
 
 async def validate_jira(
@@ -623,35 +547,3 @@ async def validate_trello(*, api_key: str, token: str, board_id: str) -> dict:
             for l in lists_data
         ],
     }
-
-
-async def validate_jenkins(
-    url: str, username: str, token: str, job_key: str
-) -> dict[str, Any]:
-    """Validate Jenkins credentials and job access.
-
-    Hits {url}/job/{job_key}/api/json with Basic auth.
-
-    Returns:
-        Dict with keys: success (bool), job_name (str), error (str, if failed).
-    """
-    url = url.rstrip("/")
-    # Jenkins job keys can contain "/" for folder paths — encode each segment.
-    safe_job = "/".join(quote(seg, safe="") for seg in job_key.split("/") if seg)
-    try:
-        async with httpx.AsyncClient(
-            auth=(username, token),
-            timeout=VALIDATE_TIMEOUT,
-        ) as client:
-            response = await client.get(f"{url}/job/{safe_job}/api/json")
-            if response.status_code == 200:
-                data = response.json()
-                return {"success": True, "job_name": data.get("displayName", job_key)}
-            return {
-                "success": False,
-                "error": f"Jenkins returned HTTP {response.status_code} for job '{job_key}'",
-            }
-    except httpx.TimeoutException:
-        return {"success": False, "error": f"Connection to {url} timed out"}
-    except httpx.RequestError as e:
-        return {"success": False, "error": f"Request to {url} failed: {type(e).__name__}"}

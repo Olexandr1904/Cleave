@@ -130,8 +130,7 @@ class Daemon:
         )
         self.notifier = Notifier()
         chat = ReviewerChat(self.notifier, CHAT, store=self.store)
-        service = ReviewerService([ctx], self.store, self.switches, lambda key: False, chat.send,
-                                  lambda project, repo: set())
+        service = ReviewerService([ctx], self.store, self.switches, lambda key: False, chat.send)
         self.replies = ReviewerReplies([ctx], self.store, service, chat,
                                        Posting(self.store, ledgers_dir=self.data / "ledgers"), None, None,
                                        credential_failing=lambda key: False)

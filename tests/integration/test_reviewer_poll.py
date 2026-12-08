@@ -53,7 +53,6 @@ async def test_poll_end_to_end(tmp_path):
     readiness = CommandReadiness(cfg.readiness, repo="acme-org/acme-app", token="tok")
     ctx = RepoContext("acme", "app", cfg, clone, readiness, FakeForge())
     service = ReviewerService([ctx], store, Switches(conn), lambda key: False, None,
-                              lambda project_id, repo_id: set(),
                               now=lambda: datetime(2026, 11, 20, 10, 0, tzinfo=timezone.utc))
     await service.poll(ctx)
     state = store.repo_state("acme/app")

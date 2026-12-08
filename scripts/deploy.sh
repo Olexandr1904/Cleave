@@ -5,8 +5,11 @@ set -euo pipefail
 # Usage:
 #   ./scripts/deploy.sh --init v0.1.0   # First-time setup
 #   ./scripts/deploy.sh v0.2.0          # Deploy a tagged version
+#
+# CLEAVE_PROD_DIR sets the production clone (default: ~/cleave-prod).
+# The service runs as the user who runs this script.
 
-PROD_DIR="/home/admin0/cleave-prod"
+PROD_DIR="${CLEAVE_PROD_DIR:-$HOME/cleave-prod}"
 REPO_URL="$(git -C "$(dirname "$0")/.." remote get-url origin)"
 SERVICE_NAME="cleave"
 
@@ -57,6 +60,13 @@ get_current_version() {
     fi
 }
 
+# Renders deploy/cleave.service for this user and PROD_DIR and installs it.
+install_unit() {
+    sed -e "s|@USER@|$USER|g" -e "s|@PROD_DIR@|$PROD_DIR|g" \
+        "$PROD_DIR/deploy/cleave.service" \
+        | sudo tee /etc/systemd/system/cleave.service > /dev/null
+}
+
 # --- Init mode ---
 
 do_init() {
@@ -91,7 +101,7 @@ do_init() {
 
     # 4. Systemd service
     info "Installing systemd service..."
-    sudo cp deploy/cleave.service /etc/systemd/system/cleave.service
+    install_unit
     sudo systemctl daemon-reload
     sudo systemctl enable "$SERVICE_NAME"
 
@@ -148,7 +158,7 @@ do_deploy() {
     .venv/bin/pip install -e . --quiet
 
     # 4. Update systemd unit (in case it changed)
-    sudo cp deploy/cleave.service /etc/systemd/system/cleave.service
+    install_unit
     sudo systemctl daemon-reload
 
     # 5. Start service

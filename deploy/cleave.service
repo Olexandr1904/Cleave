@@ -2,13 +2,14 @@
 Description=Cleave — Autonomous AI Development Pipeline
 After=network.target
 
+# A template: scripts/deploy.sh fills in the user and the production directory when it installs it.
 [Service]
 Type=simple
-User=admin0
-Group=admin0
-WorkingDirectory=/home/admin0/cleave-prod
-ExecStart=/home/admin0/cleave-prod/.venv/bin/python3 main.py --config config-live
-EnvironmentFile=/home/admin0/cleave-prod/.env
+User=@USER@
+Group=@USER@
+WorkingDirectory=@PROD_DIR@
+ExecStart=@PROD_DIR@/.venv/bin/python3 main.py --config config-live
+EnvironmentFile=@PROD_DIR@/.env
 Restart=always
 RestartSec=10
 StandardOutput=append:/var/log/cleave/cleave.log

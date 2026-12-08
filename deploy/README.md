@@ -28,7 +28,8 @@ cd ~/cleave
 git tag v0.1.0
 git push origin master --tags
 
-# Initialize production
+# Initialize production (CLEAVE_PROD_DIR=/some/dir picks another place;
+# the service runs as the user who runs the script)
 ./scripts/deploy.sh --init v0.1.0
 
 # Fill in API keys

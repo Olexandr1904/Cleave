@@ -321,6 +321,19 @@ async def test_a_build_variable_another_projects_repo_reads_a_secret_from_is_ref
         assert exc.value.fields == {f"build_env.{name}": "Cleave's config reads a secret from it"}
 
 
+async def test_an_added_repo_whose_project_directory_is_a_symlink_is_refused(tmp_path, config, env):
+    elsewhere = tmp_path / "elsewhere"
+    _add_project(elsewhere)
+    (config / "projects").mkdir()
+    (config / "projects" / "acme").symlink_to(elsewhere / "projects" / "acme")
+    before = snapshot(elsewhere)
+    with pytest.raises(WriteFailed) as exc:
+        await _write(_add_repo_record(), config, env, check=_never_called)
+    assert "projects/acme" in str(exc.value) and "symlink" in str(exc.value)
+    assert exc.value.file == str(config / "projects" / "acme")
+    assert snapshot(elsewhere) == before and not (config / STAGING).exists()
+
+
 async def _never_called(staging: Path) -> dict:
     raise AssertionError("the check ran")
 

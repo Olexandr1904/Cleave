@@ -38,7 +38,7 @@ def test_the_old_modules_are_gone():
 
 
 def test_the_prompt_has_no_orchestrator_mode():
-    text = (ROOT / "agents" / "project-setup-agent.md").read_text()
+    text = (ROOT / ".claude" / "project-setup-agent.md").read_text()
     assert "orchestrator mode)" not in text.split("## Operation: List")[0].split("### The skill flow")[1]
     assert "meta/input.md" not in text
 

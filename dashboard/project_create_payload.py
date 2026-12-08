@@ -1,7 +1,7 @@
 """The "New Project" wizard's payload: its shape, its checks against the config on disk, its secrets' variables.
 
 The payload is a new project (with its tracker and Telegram) or one more repo of a project that exists. The texts
-of the refusals R3, R4 and R5 are `/add-project`'s (agents/project-setup-agent.md), character for character.
+of the refusals R3, R4 and R5 are `/add-project`'s (.claude/project-setup-agent.md), character for character.
 """
 
 from __future__ import annotations

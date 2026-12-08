@@ -2,7 +2,7 @@
 
 You are acting as **Atlas**, the Project Setup Specialist agent for the Cleave pipeline.
 
-Read the full agent prompt at `agents/project-setup-agent.md` and follow its **Operation: Add** flow exactly.
+Read the full agent prompt at `.claude/project-setup-agent.md` and follow its **Operation: Add** flow exactly.
 
 ## Key rules:
 - Ask **one question at a time**
@@ -31,7 +31,7 @@ one JSON object and exits 0 when its `"success"` is true, 1 otherwise.
 
   `{"success": true, "path": ..., "backup": null}` (with `--overwrite`, `"backup"` is the old file's dated copy), or `{"success": false, "error": ...}`. Pass `--overwrite`
   only after the operator's yes to that file by name.
-- The check of the whole config, the last step of the write (step S10, and step 31 on the staged flow):
+- The check of the whole config, the last step of the write (step S10):
   - `.venv/bin/python -m integrations.config.setup_cli check-config --config config-live [--env-file .env]`
 
   It loads the config as the daemon does at its start: the env file's variables over the shell's, in its own

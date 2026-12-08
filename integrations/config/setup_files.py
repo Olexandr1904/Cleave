@@ -1,6 +1,6 @@
 """The files a new repo on the skill flow needs, built from the operator's answers as `/add-project` writes them
-(`agents/project-setup-agent.md`: S9 for the environment file, S10's skeletons for the repo's YAML, step 28 for
-`project.yaml`), and the checks of the operator's fields. Pure functions: nothing here reads or writes a file."""
+(`.claude/project-setup-agent.md`: S9 for the environment file, S10's skeletons for the repo's YAML, the skeleton of
+`project.yaml` in S10), and the checks of the operator's fields. Pure functions: nothing here reads or writes a file."""
 from __future__ import annotations
 
 import json
@@ -144,7 +144,7 @@ def repo_yaml(a: RepoAnswers) -> str:
 
 
 def project_yaml(a: ProjectAnswers) -> str:
-    """`project.yaml` of a new project: step 28's `project` and `tracker` sections, then `telegram:`."""
+    """`project.yaml` of a new project: the skeleton's `project` and `tracker` sections, then `telegram:`."""
     provider = a.tracker["provider"]
     t = a.tracker[provider]
     lines = [

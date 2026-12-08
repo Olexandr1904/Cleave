@@ -11,7 +11,7 @@ import yaml
 from config.config_loader import load_config
 
 ROOT = Path(__file__).resolve().parents[2]
-PROMPT = ROOT / "agents" / "project-setup-agent.md"
+PROMPT = ROOT / ".claude" / "project-setup-agent.md"
 TEMPLATE = ROOT / "plugins" / "cleave" / "skills" / "fix-this" / "environment.example.md"
 
 # One value per placeholder of the two skeletons; a list's value is what goes between its brackets.

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-PACKAGES = ("config", "dashboard", "health", "integrations", "orchestrator", "workspace")
+PACKAGES = ("config", "dashboard", "health", "integrations", "orchestrator")
 
 # Modules the deletion removed: no module may name one again.
 DELETED = (
@@ -23,7 +23,8 @@ DELETED = (
     "orchestrator.skillflow.compare_messages", "orchestrator.skillflow.compare_store", "orchestrator.skillflow.keeper",
     "orchestrator.skillflow.sides", "orchestrator.skillflow.verdict", "dashboard.actions", "dashboard.comparisons_api",
     "integrations.telegram.handlers.approval", "integrations.telegram.handlers.analyze",
-    "workspace.workspace_manager",
+    "orchestrator.agent_runtime", "orchestrator.tool_sandbox", "orchestrator.git_ops", "config.resource_registry",
+    "workspace",
 )
 
 

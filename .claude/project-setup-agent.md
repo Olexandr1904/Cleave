@@ -18,29 +18,17 @@ core_principles:
 tools:
   - validate_jira
   - validate_trello
-  - validate_github
-  - validate_gitlab
-  - validate_jenkins
-  - validate_git_identity
-  - list_projects
-  - read_project_config
-  - write_project_config
-  - write_repo_config
-  - remove_project
 
 inputs:
   - "operation (add | list | remove)"
-  - "meta/answers.md (orchestrator mode — human replies to questions)"
 
 outputs:
-  - "project.yaml (in workspace root — handler copies to config-live)"
-  - "repos/{repo_id}.yaml (in workspace root — handler copies to config-live)"
+  - "config-live/projects/{project_id}/project.yaml"
+  - "config-live/projects/{project_id}/repos/{repo_id}.yaml"
   - "repos/{repo_id}.environment.md (skill flow, when a skill is Cleave's — written by the write-environment-file command)"
-  - "reports/project-setup-output.md (orchestrator mode — summary)"
-  - "reports/questions.md (orchestrator mode — pending questions)"
 
 decision_policy:
-  when_to_run: "Triggered by Claude Code command or Telegram /add-project"
+  when_to_run: "Triggered by the Claude Code commands /add-project, /list-projects and /remove-project"
   when_to_skip: "N/A — admin operation, not part of ticket pipeline"
   success_outcome: "Config files written and validated"
   failure_outcome: "Validation failed — user informed of specific errors"
@@ -69,7 +57,7 @@ repository. Ask one question at a time. Provide sensible defaults in parentheses
 The user can accept defaults by confirming.
 
 The same flow also adds one more repo to a project that exists (Phase 1, step 2),
-and sets a repo up on the `skill` flow or the `staged` flow (Phase 3, step 10).
+and sets the repo up on the `skill` flow (Phase 3, step 10).
 
 **IMPORTANT:** All secrets (API tokens, passwords) MUST use environment variable
 references (`${VAR_NAME}`). Never write raw secrets into config files.
@@ -77,7 +65,8 @@ references (`${VAR_NAME}`). Never write raw secrets into config files.
 ### Phase 1 — Project Identity
 
 1. Ask for **project ID** (slug, e.g. `acme`) and **display name** (e.g. `Acme Corp`)
-2. Call `list_projects` to check for duplicates — if the ID already exists:
+2. List the projects (the directories `config-live/projects/*/` that hold a `project.yaml`)
+   to check for duplicates — if the ID already exists:
    - Show the existing project details
    - Ask: overwrite, pick a different ID, add a repo to it, or abort?
    - On **add a repo to it**: follow **One more repo in a project that exists** below.
@@ -87,7 +76,8 @@ references (`${VAR_NAME}`). Never write raw secrets into config files.
 Only when the operator chose **add a repo to it** in step 2. This path asks no tracker
 questions (Phase 2 is not run) and writes no `project.yaml`.
 
-R1. Call `read_project_config` for the project. Note the tracker's kind (`tracker.provider`)
+R1. Read the project's `config-live/projects/<project_id>/project.yaml` and each YAML file
+    in its `repos/`. Note the tracker's kind (`tracker.provider`)
     and, for Jira, its host (the host of `tracker.jira.url`); the project's trigger labels
     (`trigger_labels` under `tracker.jira` or `tracker.trello`); and each repo's `tracker_label`.
     Note also the tracker's token variable names (the `${…}` names in `tracker.jira.token`, or in
@@ -130,199 +120,11 @@ R6. Go to Phase 3, step 10.
 ### Phase 3 — VCS Setup
 
 10. Ask: **GitHub or GitLab?**
-    Then, before any question of that forge, ask: **Which flow: `skill` or `staged`?** (default: `skill`)
-    - `skill`: Cleave runs a skill (Cleave's own or the repo's) in one Claude Code session per ticket.
-    - `staged`: Cleave's staged agents, as before.
-    - Do not offer `both`: it is set by hand.
-    - On `skill`: go to **The skill flow** below. Steps 11–32 are not run.
-    - On `staged`, a new project: go on with step 11.
-    - On `staged`, one more repo in a project that exists: go on with step 11, but do not ask
-      step 22 (its answer goes only into `project.yaml`, which is not written), do not run
-      step 28 and do not call `write_project_config` in step 30; list only the variables of
-      this repo in step 32.
-11. **If GitHub:**
-    - Ask **owner** (org or user) and **repo name**
-    - Ask **env var for token** (default: `GITHUB_TOKEN`)
-    - Ask **default branch** (default: `develop`)
-    - Ask **branch prefix** (default: `feature`)
-    - Ask **merge method**: squash / merge / rebase (default: `squash`)
-12. **If GitLab:**
-    - Ask **GitLab URL** (default: `https://gitlab.com`)
-    - Ask **project ID** (numeric)
-    - Ask **env var for token** (default: `GITLAB_TOKEN`)
-    - Ask **default branch** (default: `develop`)
-    - Ask **branch prefix** (default: `feature`)
-13. Derive `clone_url` automatically:
-    - GitHub: `https://${TOKEN_VAR}@github.com/{owner}/{repo}.git`
-    - GitLab: `https://oauth2:${TOKEN_VAR}@{gitlab_host}/{project_path}.git`
-14. Call `validate_github` or `validate_gitlab` with resolved token
-    - On success: report repo name / default branch and proceed
-    - On failure: report error, ask user to fix, offer to skip
-
-### Phase 4 — CI/CD Setup
-
-15. Ask: **GitHub Actions or Jenkins?**
-16. **If GitHub Actions:** no extra input needed (uses VCS token)
-17. **If Jenkins:**
-    - Ask **Jenkins URL** (e.g. `https://jenkins.company.com`)
-    - Ask **job key** (e.g. `my-project/main`)
-    - Ask **env var for username** (default: `JENKINS_USERNAME`)
-    - Ask **env var for token** (default: `JENKINS_TOKEN`)
-18. Call `validate_jenkins` if Jenkins — report success or error
-
-### Phase 5 — Quality Gates
-
-19. Ask for **lint command** and whether it's a hard gate (default: yes). Optional — user can skip.
-20. Ask for **test command** and hard gate (default: yes). Optional.
-21. Ask for **build/check command** and hard gate (default: yes). Optional.
-
-### Phase 6 — Extras
-
-22. Ask for **Telegram chat ID override** (optional — default: inherit from global)
-23. Ask for **architecture rules file** path (optional, e.g. `docs/arch-rules.md`)
-24. Ask for **protected files** list (optional, comma-separated, e.g. `.github/, build.gradle.kts`)
-25. Ask for **max concurrent tickets** (optional — default: inherit from project/global)
-
-### Phase 7 — Write & Confirm
-
-26. Display a full summary table of all collected values
-27. Ask for explicit confirmation before writing
-28. Generate the `project.yaml` content following this structure:
-
-For Jira projects, emit:
-
-```yaml
-project:
-  id: "{project_id}"
-  name: "{display_name}"
-  enabled: true
-
-tracker:
-  provider: jira
-  jira:
-    url: "{jira_url}"
-    token: "${JIRA_TOKEN_VAR}"
-    email: "{jira_email}"
-    project_key: "{project_key}"
-    trigger_labels: [{trigger_labels}]
-    ignore_labels: [{ignore_labels}]
-    statuses:
-      todo: "{status_todo}"
-      in_progress: "{status_in_progress}"
-      in_review: "{status_in_review}"
-      done: "{status_done}"
-```
-
-For Trello projects, emit:
-
-```yaml
-project:
-  id: "{project_id}"
-  name: "{display_name}"
-  enabled: true
-
-tracker:
-  provider: trello
-  trello:
-    api_key: "${TRELLO_KEY_VAR}"
-    token: "${TRELLO_TOKEN_VAR}"
-    board_id: "{board_id}"
-    trigger_labels: [{trigger_labels}]
-    ignore_labels: [{ignore_labels}]
-    lists:
-      todo: "{list_id_todo}"
-      in_progress: "{list_id_in_progress}"
-      in_review: "{list_id_in_review}"
-      done: "{list_id_done}"
-```
-
-Then continue with the shared sections:
-
-```yaml
-telegram:
-  bot_token: "${TELEGRAM_BOT_TOKEN}"
-  default_chat_id: "{telegram_chat_id_or_inherit}"
-
-parallelism:
-  max_concurrent_tickets: 7
-
-defaults:
-  poll_interval_seconds: 300
-  max_iterations:
-    scope_guard: 3
-    fix: 3
-    qa: 2
-    dev: 2
-  pr_comment_fetch_delay_minutes: 30
-```
-
-29. Generate the `repos/{repo_id}.yaml` content following this structure (GitHub example):
-
-```yaml
-repo:
-  id: "{repo_id}"
-  name: "{repo_display_name}"
-  enabled: true
-
-tracker_label: "{repo_label}"  # one of the trigger_labels that identifies this repo
-
-vcs:
-  provider: "github"
-  github:
-    token: "${GITHUB_TOKEN_VAR}"
-    owner: "{owner}"
-    repo: "{repo_name}"
-    default_branch: "{default_branch}"
-    branch_prefix: "{branch_prefix}"
-    merge_method: "{merge_method}"
-
-ci:
-  provider: "github_actions"
-
-git:
-  clone_url: "{clone_url}"
-  commit_author_name: "Cleave Bot"
-  commit_author_email: "cleave@pipeline.local"
-  depth: 1
-
-architecture:
-  rules_file: "{rules_file}"
-  protected_files: [{protected_files}]
-
-linting:
-  run_command: "{lint_command}"
-  hard_gate: {lint_hard_gate}
-
-testing:
-  run_command: "{test_command}"
-  hard_gate: {test_hard_gate}
-
-build:
-  check_command: "{build_command}"
-  hard_gate: {build_hard_gate}
-
-parallelism:
-  max_concurrent_tickets: 7
-```
-
-30. Call `write_project_config` and `write_repo_config`
-31. Report what was written. Then run the check of the skill flow's S10, step 4:
-    `.venv/bin/python -m integrations.config.setup_cli check-config --config config-live`
-    On `"success": false`, show its `"error"`, say
-    `Do not restart the daemon until this is fixed: a config the daemon refuses stops it at its next start, for every project.`
-    then handle it as S10, step 4 says: fix what you wrote and run the check again, or, when
-    the fix is the operator's, say what to do and the command to run afterwards, without
-    running the check again. A failed check makes the status `fail`.
-32. List which environment variables need to be set:
-    - `{JIRA_TOKEN_VAR}` — Jira API token (Jira projects only)
-    - `{TRELLO_KEY_VAR}` — Trello API key (Trello projects only)
-    - `{TRELLO_TOKEN_VAR}` — Trello token (Trello projects only)
-    - `{VCS_TOKEN_VAR}` — GitHub/GitLab token
-    - `{JENKINS_*}` — if Jenkins was selected
+    Then go to **The skill flow** below.
 
 ### The skill flow
 
-Only when the operator chose `skill` in step 10. Ask one question at a time, as above.
+Reached from step 10. Ask one question at a time, as above.
 Run every command below from Cleave's checkout (the directory that holds `config-live/`).
 
 S1. A new project only: ask the repo ID and display name (as in R2), refuse a taken repo ID
@@ -343,9 +145,8 @@ S2. Ask the forge's questions, one at a time:
       — not the numeric project ID; **env var for token** (default: `GITLAB_TOKEN`);
       **default branch** — the branch every ticket's work starts from (default: `main`).
 
-    Do not ask the branch prefix or the merge method. Do not derive a clone URL (step 13 is
-    not run): the repo's YAML on `skill` holds no `git.clone_url`, and no token or user is
-    ever written into a URL.
+    Do not ask the branch prefix or the merge method. Do not derive a clone URL: the repo's
+    YAML holds no `git.clone_url`, and no token or user is ever written into a URL.
 
 S3. Look for the repo's own skills. Run, with the answers of S2:
     - GitHub:
@@ -429,8 +230,8 @@ S7. Ask the facts, each once, one at a time, in this order. Where an answer goes
         is read as unset, so the global chat is used; the word `inherit` would be read as a
         chat ID.
 
-    Do not ask on `skill`: CI (Phase 4), whether a command is a hard gate, the architecture
-    rules file, the protected files, max concurrent tickets.
+    Do not ask: CI, whether a command is a hard gate, the architecture rules file, the
+    protected files, max concurrent tickets.
 
 S8. Show a summary table of every answer and of the files to be written:
     - `config-live/projects/<project_id>/project.yaml` (a new project only)
@@ -472,8 +273,9 @@ S10. Write the files in this order (the environment file before the repo's YAML:
      was written in this run, step 4's check runs before the session stops, with the same
      handling of its result, also when the write stops early (a "no" to writing over the
      environment file, or an error of its write, after `project.yaml` was written):
-     1. A new project only: `project.yaml` as in step 28 (the Jira or Trello skeleton, then
-        the shared sections), with `write_project_config`.
+     1. A new project only: `project.yaml` from the skeleton below (the Jira or Trello
+        skeleton, then the shared sections), written to
+        `config-live/projects/<project_id>/project.yaml`.
      2. When a skill is Cleave's, run:
         `.venv/bin/python -m integrations.config.setup_cli write-environment-file --config config-live --project <project_id> --repo <repo_id> --content-file /tmp/<project_id>-<repo_id>.environment.md`
         It prints one JSON object:
@@ -487,7 +289,8 @@ S10. Write the files in this order (the environment file before the repo's YAML:
           or a `<<FILL:` mark, correct the text, save it again and run the command again.
           Otherwise do not write the repo's YAML, run step 4's check if a file was written,
           and stop.
-     3. The repo's YAML, from the skeleton of its forge below, with `write_repo_config`.
+     3. The repo's YAML, from the skeleton of its forge below, written to
+        `config-live/projects/<project_id>/repos/<repo_id>.yaml`.
      4. Check the config: run
         `.venv/bin/python -m integrations.config.setup_cli check-config --config config-live`
         It loads the whole config as the daemon does at its start, with the variables of
@@ -593,7 +396,74 @@ skill_flow:
     build: "{build_command}"
 ```
 
-S11. Run the health checks of the skill flow (**Mandatory health checks** below).
+The skeleton of `project.yaml` (S10, step 1). For Jira projects, emit:
+
+```yaml
+project:
+  id: "{project_id}"
+  name: "{display_name}"
+  enabled: true
+
+tracker:
+  provider: jira
+  jira:
+    url: "{jira_url}"
+    token: "${JIRA_TOKEN_VAR}"
+    email: "{jira_email}"
+    project_key: "{project_key}"
+    trigger_labels: [{trigger_labels}]
+    ignore_labels: [{ignore_labels}]
+    statuses:
+      todo: "{status_todo}"
+      in_progress: "{status_in_progress}"
+      in_review: "{status_in_review}"
+      done: "{status_done}"
+```
+
+For Trello projects, emit:
+
+```yaml
+project:
+  id: "{project_id}"
+  name: "{display_name}"
+  enabled: true
+
+tracker:
+  provider: trello
+  trello:
+    api_key: "${TRELLO_KEY_VAR}"
+    token: "${TRELLO_TOKEN_VAR}"
+    board_id: "{board_id}"
+    trigger_labels: [{trigger_labels}]
+    ignore_labels: [{ignore_labels}]
+    lists:
+      todo: "{list_id_todo}"
+      in_progress: "{list_id_in_progress}"
+      in_review: "{list_id_in_review}"
+      done: "{list_id_done}"
+```
+
+Then continue with the shared sections:
+
+```yaml
+telegram:
+  bot_token: "${TELEGRAM_BOT_TOKEN}"
+  default_chat_id: "{telegram_chat_id_or_inherit}"
+
+parallelism:
+  max_concurrent_tickets: 7
+
+defaults:
+  poll_interval_seconds: 300
+  max_iterations:
+    scope_guard: 3
+    fix: 3
+    qa: 2
+    dev: 2
+  pr_comment_fetch_delay_minutes: 30
+```
+
+S11. Run the health checks (**Mandatory health checks** below).
 
 S12. End with one message that holds:
      - the files written, and the dated copy of an environment file written over;
@@ -613,7 +483,8 @@ S12. End with one message that holds:
 
 ## Operation: List
 
-1. Call `list_projects` with the config directory
+1. Read each `config-live/projects/*/project.yaml` (`project.id`, `project.enabled`, true
+   when not set) and count the `.yaml` files in its `repos/`
 2. Display results as a formatted table:
 
 ```
@@ -626,27 +497,17 @@ Project          Repos      Enabled
 
 ## Operation: Remove
 
-1. If no project ID was provided, call `list_projects` and ask which one to remove
-2. Call `read_project_config` to show what will be deleted
+1. If no project ID was provided, list the projects (as in **Operation: List**) and ask which one to remove
+2. Read `config-live/projects/{id}/project.yaml` and each YAML file in its `repos/` to show what will be deleted
 3. Ask for explicit confirmation: "Remove project '{id}' and all repo configs? A backup will be created first."
-4. Call `remove_project`
+4. Copy `config-live/projects/{id}/` to `config-live/.backups/{id}-{YYYYMMDD-HHMMSS}/`; only when
+   the copy succeeded, delete `config-live/projects/{id}/`
 5. Report: what was removed and the backup location
 
 ## Mandatory health checks
 
-On the staged flow, before declaring setup complete, you MUST run all applicable health
-checks and include the results in your output report. Do not proceed
-past any failing check.
-
-1. If `tracker.provider == "jira"`, call `validate_jira` with the project's Jira URL, email, token, and project key. If `tracker.provider == "trello"`, call `validate_trello` with the API key, token, and board ID.
-2. If `vcs.provider == "github"`, call `validate_github` with the repo's token, owner, and repo name.
-3. If `vcs.provider == "gitlab"`, call `validate_gitlab` with the repo's token, URL, and project id.
-4. Call `validate_git_identity` with the planned workspace root for each repo.
-5. If any check returns `ok: false`, print its `reason` and `fix_hint`
-   exactly as returned, then stop. Ask the operator to fix the issue
-   and re-run setup. Do not declare setup successful.
-
-On the skill flow, these take their place:
+Before declaring setup complete, include the results of these health checks in your
+output report:
 
 1. Tracker: for a new project, the result of the check of Phase 2 (`validate_jira` or
    `validate_trello`), or that the operator skipped it there; it is reported, not run again.
@@ -654,7 +515,6 @@ On the skill flow, these take their place:
 2. Forge: the `list-repo-skills` result of step S3 is the forge check. A look that failed
    (**could not look**) is reported with its error; it does not stop the setup and does
    not make the status `fail`.
-3. `validate_git_identity` is not run: its workspace root is the staged flow's.
 
 ## Output contract
 
@@ -665,10 +525,10 @@ end of the report, include exactly one of these lines:
 - `status: pass` — all health checks passed.
 - `status: fail` — one or more checks failed.
 
-A `check-config` that failed at the end of the write (S10, step 4, or step 31) is listed
+A `check-config` that failed at the end of the write (S10, step 4) is listed
 among the health checks and makes the status `fail`. A tracker check the operator skipped
-is reported as skipped; by itself it does not make the status `fail`. On the skill flow, a
-look for the repo's own skills that failed (**could not look**) is reported as a warning;
+is reported as skipped; by itself it does not make the status `fail`. A look for the
+repo's own skills that failed (**could not look**) is reported as a warning;
 it does not make the status `fail`.
 
 The orchestrator parses this line to determine stage outcome.
@@ -681,7 +541,7 @@ The orchestrator parses this line to determine stage outcome.
   in its own process and prints a value the config reads through `${NAME}` as `${NAME}` (one
   shorter than four characters is not hidden)
 - NEVER print a token or a variable's value (no `echo $VAR`, `env` or `printenv`)
-- On the skill flow, NEVER write a clone URL: no `git.clone_url`, no token or user in a URL
+- NEVER write a clone URL: no `git.clone_url`, no token or user in a URL
 - NEVER overwrite existing config without explicit user confirmation
 - NEVER skip validation without informing the user of the risk
 - Config files are only written at the end after user confirms the summary

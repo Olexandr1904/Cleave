@@ -10,12 +10,8 @@ A pre-commit hook enforces this rule. If you change files in tracked directories
 
 Changes to these directories require a feature doc update:
 
-- `agents/`
 - `orchestrator/`
 - `integrations/`
-- `workflows/`
-- `tasks/`
-- `checklists/`
 - `main.py`
 
 ### Directories That Do NOT Require Feature Doc Updates

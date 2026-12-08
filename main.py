@@ -670,27 +670,6 @@ def main(argv: list[str] | None = None) -> int:
     if obsolete := obsolete_keys(args.config):
         print(f"  Config keys no longer read (remove them when convenient): {'; '.join(obsolete)}")
 
-    # Discover BMAD-style resources
-    from pathlib import Path
-
-    from config.resource_registry import discover_resources, validate_dependencies
-
-    project_root = str(Path(__file__).parent)
-    registry = discover_resources(project_root)
-    dep_warnings = validate_dependencies(registry)
-
-    summary = registry.summary()
-    print(f"  Resources discovered: "
-          f"{summary['agents']} agents, "
-          f"{summary['tasks']} tasks, "
-          f"{summary['templates']} templates, "
-          f"{summary['checklists']} checklists, "
-          f"{summary['data']} data")
-
-    if dep_warnings:
-        for w in dep_warnings:
-            print(f"  WARNING: {w}")
-
     if not projects:
         print("  No active projects configured — dashboard starting so you can create one via the wizard.")
 

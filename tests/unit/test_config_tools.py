@@ -15,15 +15,12 @@ import respx
 
 from integrations.config.config_tools import (
     resolve_env_var,
-    list_projects,
     read_project_config,
     write_project_config,
     write_repo_config,
-    remove_project,
     validate_jira,
     validate_github,
     validate_gitlab,
-    validate_jenkins,
     validate_trello,
     list_repo_skills,
     write_environment_file,
@@ -51,51 +48,6 @@ class TestResolveEnvVar:
     def test_embedded_env_var_resolved(self, monkeypatch):
         monkeypatch.setenv("MY_TOKEN", "secret123")
         assert resolve_env_var("Bearer ${MY_TOKEN}") == "Bearer secret123"
-
-
-class TestListProjects:
-    def test_lists_projects(self, tmp_path):
-        # Create project structure
-        proj_dir = tmp_path / "projects" / "acme"
-        proj_dir.mkdir(parents=True)
-        repos_dir = proj_dir / "repos"
-        repos_dir.mkdir()
-
-        (proj_dir / "project.yaml").write_text(yaml.dump({
-            "project": {"id": "acme", "name": "Acme Corp", "enabled": True},
-        }))
-        (repos_dir / "api.yaml").write_text("repo:\n  id: api\n")
-        (repos_dir / "web.yaml").write_text("repo:\n  id: web\n")
-
-        result = list_projects(str(tmp_path))
-        assert len(result) == 1
-        assert result[0]["id"] == "acme"
-        assert result[0]["name"] == "Acme Corp"
-        assert result[0]["repo_count"] == 2
-        assert result[0]["enabled"] is True
-
-    def test_empty_config_dir(self, tmp_path):
-        (tmp_path / "projects").mkdir()
-        result = list_projects(str(tmp_path))
-        assert result == []
-
-    def test_missing_projects_dir(self, tmp_path):
-        result = list_projects(str(tmp_path))
-        assert result == []
-
-    def test_multiple_projects(self, tmp_path):
-        for pid in ["alpha", "beta"]:
-            proj_dir = tmp_path / "projects" / pid
-            proj_dir.mkdir(parents=True)
-            (proj_dir / "repos").mkdir()
-            (proj_dir / "project.yaml").write_text(yaml.dump({
-                "project": {"id": pid, "name": pid.title(), "enabled": True},
-            }))
-
-        result = list_projects(str(tmp_path))
-        assert len(result) == 2
-        ids = {r["id"] for r in result}
-        assert ids == {"alpha", "beta"}
 
 
 class TestReadProjectConfig:
@@ -231,90 +183,6 @@ class TestWriteRepoConfig:
         assert list(tmp_path.iterdir()) == []
 
 
-class TestRemoveProject:
-    def test_removes_project_with_backup(self, tmp_path):
-        proj_dir = tmp_path / "projects" / "old"
-        proj_dir.mkdir(parents=True)
-        (proj_dir / "project.yaml").write_text("project:\n  id: old\n")
-        repos_dir = proj_dir / "repos"
-        repos_dir.mkdir()
-        (repos_dir / "api.yaml").write_text("repo:\n  id: api\n")
-
-        result = remove_project(str(tmp_path), "old")
-        assert result["success"] is True
-        assert "backup_path" in result
-        assert not proj_dir.exists()
-
-        backup_path = Path(result["backup_path"])
-        assert backup_path.exists()
-        assert (backup_path / "project.yaml").exists()
-        assert (backup_path / "repos" / "api.yaml").exists()
-
-    def test_project_not_found(self, tmp_path):
-        (tmp_path / "projects").mkdir()
-        result = remove_project(str(tmp_path), "nonexistent")
-        assert result["success"] is False
-        assert "not found" in result["error"]
-
-    def test_backup_directory_created(self, tmp_path):
-        proj_dir = tmp_path / "projects" / "test"
-        proj_dir.mkdir(parents=True)
-        (proj_dir / "project.yaml").write_text("project:\n  id: test\n")
-
-        remove_project(str(tmp_path), "test")
-        backups = tmp_path / ".backups"
-        assert backups.exists()
-        backup_dirs = list(backups.iterdir())
-        assert len(backup_dirs) == 1
-        assert backup_dirs[0].name.startswith("test-")
-
-    @pytest.mark.parametrize("bad_id", ["../etc", "foo/bar", "with space", "", "..", ".hidden"])
-    def test_invalid_project_id_rejected(self, tmp_path, bad_id):
-        with pytest.raises(ValueError, match="Invalid project_id"):
-            remove_project(str(tmp_path), bad_id)
-
-    def test_project_id_ending_with_a_line_break_rejected(self, tmp_path):
-        proj_dir = tmp_path / "projects" / "beta\n"
-        proj_dir.mkdir(parents=True)
-        (proj_dir / "project.yaml").write_text("project:\n  id: beta\n")
-        with pytest.raises(ValueError, match="Invalid project_id"):
-            remove_project(str(tmp_path), "beta\n")
-        assert (proj_dir / "project.yaml").exists()
-        assert not (tmp_path / ".backups").exists()
-
-    def test_backup_failure_leaves_project_intact(self, tmp_path, monkeypatch):
-        import shutil as _shutil
-        proj_dir = tmp_path / "projects" / "alpha"
-        proj_dir.mkdir(parents=True)
-        (proj_dir / "project.yaml").write_text("project:\n  id: alpha\n")
-
-        def boom(*args, **kwargs):
-            raise OSError("disk full")
-
-        monkeypatch.setattr(_shutil, "copytree", boom)
-        result = remove_project(str(tmp_path), "alpha")
-        assert result["success"] is False
-        assert "Backup failed" in result["error"]
-        assert proj_dir.exists()
-        assert (proj_dir / "project.yaml").exists()
-
-    def test_rmtree_failure_returns_error_dict(self, tmp_path, monkeypatch):
-        import shutil as _shutil
-        proj_dir = tmp_path / "projects" / "beta"
-        proj_dir.mkdir(parents=True)
-        (proj_dir / "project.yaml").write_text("project:\n  id: beta\n")
-
-        def boom(*args, **kwargs):
-            raise OSError("permission denied")
-
-        monkeypatch.setattr(_shutil, "rmtree", boom)
-        result = remove_project(str(tmp_path), "beta")
-        assert result["success"] is False
-        assert "Removal failed" in result["error"]
-        assert "backup preserved" in result["error"]
-        assert proj_dir.exists()
-
-
 class TestValidateJira:
     @respx.mock
     async def test_success(self):
@@ -391,29 +259,6 @@ class TestValidateGitLab:
             return_value=httpx.Response(401)
         )
         result = await validate_gitlab("bad-token", "12345", "https://gitlab.com")
-        assert result["success"] is False
-
-
-class TestValidateJenkins:
-    @respx.mock
-    async def test_success(self):
-        respx.get("https://jenkins.acme.com/job/my-project/api/json").mock(
-            return_value=httpx.Response(200, json={"displayName": "My Project Build"})
-        )
-        result = await validate_jenkins(
-            "https://jenkins.acme.com", "admin", "token123", "my-project"
-        )
-        assert result["success"] is True
-        assert result["job_name"] == "My Project Build"
-
-    @respx.mock
-    async def test_auth_failure(self):
-        respx.get("https://jenkins.acme.com/job/my-project/api/json").mock(
-            return_value=httpx.Response(401)
-        )
-        result = await validate_jenkins(
-            "https://jenkins.acme.com", "admin", "bad-token", "my-project"
-        )
         assert result["success"] is False
 
 

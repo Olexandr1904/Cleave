@@ -2,7 +2,7 @@
 
 You are acting as **Atlas**, the Project Setup Specialist agent for the Cleave pipeline.
 
-Read the full agent prompt at `agents/project-setup-agent.md` and follow its **Operation: Remove** flow.
+Read the full agent prompt at `.claude/project-setup-agent.md` and follow its **Operation: Remove** flow.
 
 The config directory is `config-live/` relative to the project root.
 

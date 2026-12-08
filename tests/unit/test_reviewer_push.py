@@ -40,9 +40,9 @@ def pr(head=HEAD, **kw):
                   changed_files=1, **{**fields, **kw})
 
 
-def row(head=HEAD, pipeline=False, threads=("T1", "T2")):
+def row(head=HEAD, threads=("T1", "T2")):
     return BoardRow(N, "Fix cart sync ACME-1234", URL, "octo", ["author"], head, T0, False, 1,
-                    [{"action": "answer_threads", "threads": list(threads)}], [], False, pipeline, "ACME-1234",
+                    [{"action": "answer_threads", "threads": list(threads)}], [], False, "ACME-1234",
                     T0, T0)
 
 
@@ -209,13 +209,10 @@ async def test_push_refused_without_the_patch_or_the_job(rig):
     assert rig.clone.pushed == [] and rig.forge.reads == 0
 
 
-async def test_push_refused_while_a_ticket_workspace_holds_the_pr(rig):
-    rig.store.replace_board(SCOPE, {N: row(pipeline=True)})
-    out = await rig.push()
-    assert out.state == "refused"
-    assert out.text == ("A ticket of the pipeline still holds #1712's branch and may overwrite it: "
-                        'nothing pushed. Reply "push" again when the ticket is done.')
-    assert rig.clone.pushed == [] and rig.forge.reads == 0
+async def test_no_ticket_of_a_pipeline_refuses_a_push():
+    import inspect
+    from orchestrator.reviewer import posting
+    assert "pipeline still holds" not in inspect.getsource(posting)
 
 
 async def test_push_failure_is_reported_and_retryable(rig):

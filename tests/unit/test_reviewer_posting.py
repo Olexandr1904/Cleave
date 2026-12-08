@@ -1001,7 +1001,7 @@ async def test_a_poll_during_the_post_condition_leaves_the_job_to_the_post(tmp_p
     board = RepoContext("acme", "app", ReviewerConfig(enabled=True), FakeClone(tmp_path / "board"),
                         FakeReadiness(snap(spr(N, []))), BoardForge({N: det(N, head=HEAD)}))
     service = ReviewerService([board], rig.store, Switches(connect(tmp_path / "rv" / "reviewer.db")),
-                              lambda key: False, None, lambda project_id, repo_id: set(), now=lambda: T1)
+                              lambda key: False, None, now=lambda: T1)
     seen = []
 
     async def poll(seconds):  # between the post-condition's reads

@@ -1111,20 +1111,10 @@ def main(argv: list[str] | None = None) -> int:
         from orchestrator.reviewer.runner import JobRunner, RunnerConfig
         from orchestrator.reviewer.small_jobs import SmallJobRunner, SmallRunnerConfig
 
-        def _pipeline_prs(project_id: str, repo_id: str) -> set[int]:
-            """The PRs the ticket pipeline has open for this repo."""
-            return {
-                ws.state.pr_number for ws in orchestrator.get_active_workspaces()
-                if ws.state.company_id == project_id and ws.state.repo_id == repo_id
-                and ws.state.pr_number is not None
-            }
-
         reviewer = ReviewerService(
             reviewer_contexts, reviewer_store, switches, credential_health.failing,
-            reviewer_chat.send if reviewer_chat is not None else None, _pipeline_prs,
+            reviewer_chat.send if reviewer_chat is not None else None,
             event_bus=event_bus, language_of=_language_of,
-            # Read on each poll: the comparison store is attached to the orchestrator further down.
-            compared_tickets=orchestrator.compared_tickets,
             chat=reviewer_chat,
         )
         jobs = global_config.reviewer.jobs

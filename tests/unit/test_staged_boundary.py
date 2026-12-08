@@ -39,8 +39,6 @@ STILL_REACHED = {
         "workspace.workspace", "workspace.workspace_manager", "orchestrator.agent_runtime",
         "orchestrator.orchestrator", "orchestrator.workflow_router", "orchestrator.agent_failure_summarizer",
         "orchestrator.ticket_announce"},
-    # COMPARED_MARKS: the comparison's PR marks.
-    "orchestrator.reviewer.jobs": {"orchestrator.pr_creation"},
     # The staged pipeline's Ukrainian texts, loaded with the rest of the catalogue.
     "orchestrator.tg_uk": {"orchestrator.tg_uk.pipeline"},
 }
@@ -48,7 +46,7 @@ STILL_REACHED = {
 STAGED_MEMBERS = {
     "set_mode_handler", "set_switches", "set_skill_intake", "set_skill_worked",
     "set_poll_listener", "set_reviewed_repos", "get_active_workspaces", "get_recent_completions",
-    "compared_tickets", "analyze_ticket_ids", "_get_chat_id", "_runtime",
+    "analyze_ticket_ids", "_get_chat_id", "_runtime",
 }
 
 

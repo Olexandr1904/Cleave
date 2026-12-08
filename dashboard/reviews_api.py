@@ -49,7 +49,7 @@ def _pr(row: BoardRow, repo: dict) -> dict:
         "my_turns": list(dict.fromkeys(row.my_actions)),  # one address_review per reviewer
         "rerequest": _rerequest(row),
         "other_turns": [{"login": t["login"], "action": t["action"]} for t in row.other_turns],
-        "pipeline": row.pipeline, "draft": row.draft, "changed_files": row.changed_files,
+        "draft": row.draft, "changed_files": row.changed_files,
         "head": row.head_sha[:9],
         "job": None if job is None else {**_job(job), **repo["job_info"][row.number]},
         "last_change": row.last_change,

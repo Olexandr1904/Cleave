@@ -64,7 +64,7 @@ LONG_REPORT = (_HEAD_PART + "## Dropped (never posted)\n"
 def board_row(head=HEAD, actions=("review",), number=1712):
     turns = [{"action": a, "threads": ["T1"] if a == "recheck" else []} for a in actions]
     return BoardRow(number, "Fix cart sync", URL, "octo-author", ["reviewer"], head, T0.isoformat(), False, 14,
-                    turns, [], False, False, "ACME-1234", T0.isoformat(), T0.isoformat())
+                    turns, [], False, "ACME-1234", T0.isoformat(), T0.isoformat())
 
 def write_review(paths, report=REPORT, tg=TG):
     (paths.run_dir / f"report_{HEAD[:9]}.md").write_text(report, encoding="utf-8")
@@ -1163,8 +1163,7 @@ class Clash(Rig):
         self.running = asyncio.Event()
         super().__init__(tmp_path, monkeypatch, clone=lambda path: SharedClone(path, self.steps))
         ctx = RepoContext("acme", "app", CFG, self.clone, PollReadiness(self.steps["readiness"]), PollForge())
-        self.service = ReviewerService([ctx], self.store, self.switches, lambda key: False, None,
-                                       lambda project_id, repo_id: set(), now=lambda: self.t)
+        self.service = ReviewerService([ctx], self.store, self.switches, lambda key: False, None, now=lambda: self.t)
         self.poll = lambda: self.service.poll(ctx)
     def emit(self, event_type, message, *, project_id=None, data=None):
         super().emit(event_type, message, project_id=project_id, data=data)

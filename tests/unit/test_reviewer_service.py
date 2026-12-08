@@ -122,15 +122,13 @@ def locked(*args):
 
 class Rig:
     """A service on a real store and switches in tmp_path, a settable clock and recorded lines."""
-    def __init__(self, tmp_path, *contexts, failing=lambda key: False, send=None, bus=None,
-                 compared=lambda scope: frozenset(), chat=None):
+    def __init__(self, tmp_path, *contexts, failing=lambda key: False, send=None, bus=None, chat=None):
         conn = connect(tmp_path / "rv" / "reviewer.db")
         self.store, self.switches = ReviewerStore(conn), Switches(conn)
         self.lines, self.t = [], T0
         self.service = ReviewerService(list(contexts), self.store, self.switches, failing,
-                                       send or self._send, lambda project_id, repo_id: set(),
-                                       event_bus=bus, now=lambda: self.t, compared_tickets=compared,
-                                       chat=chat)
+                                       send or self._send,
+                                       event_bus=bus, now=lambda: self.t, chat=chat)
     async def _send(self, line, **anchor): self.lines.append(line)
     def state(self, scope="acme/app"): return self.store.repo_state(scope)
 
@@ -149,20 +147,14 @@ async def test_poll_builds_board_and_queues_review(tmp_path):
     assert (s.last_poll_at, s.last_ok_at) == (rig.t.isoformat(), rig.t.isoformat())
     assert s.next_poll_at == (rig.t + timedelta(seconds=300)).isoformat()
 
-@pytest.mark.parametrize("title, compared, queued", [
-    ("ACME-1: Fix 1 [staged]", {"acme/app": frozenset({"ACME-1"})}, []),
-    ("ACME-1: Fix 1 [skill]", {"acme/app": frozenset({"ACME-1"})}, []),
-    ("ACME-1: Fix 1 [staged]", {}, [1]),                                    # the verdict closed it
-    ("ACME-1: Fix 1", {"acme/app": frozenset({"ACME-1"})}, [1]),             # not one of the two PRs
-])
-async def test_a_compared_tickets_pr_gets_no_review_until_the_verdict(tmp_path, title, compared, queued):
-    c = ctx(tmp_path, FakeReadiness(review_snap()), FakeForge({1: dataclasses.replace(det(1), title=title)}))
-    rig = Rig(tmp_path, c, compared=lambda scope: compared.get(scope, frozenset()))
+async def test_a_pr_titled_with_a_comparison_mark_is_reviewed_like_any(tmp_path):
+    c = ctx(tmp_path, FakeReadiness(review_snap()),
+            FakeForge({1: dataclasses.replace(det(1), title="ACME-1: Fix 1 [staged]")}))
+    rig = Rig(tmp_path, c)
     await rig.service.poll(c)
     rig.t = T0 + timedelta(minutes=31)
     await rig.service.poll(c)
-    assert [j.number for j in rig.store.jobs("acme/app")] == queued
-    assert 1 in rig.store.board("acme/app")      # still on the board
+    assert [j.number for j in rig.store.jobs("acme/app")] == [1]
 
 async def test_first_poll_sends_no_turn_lines(tmp_path):
     merge = snap(spr(2, [Turn("octo", "merge")], author="octo"))
@@ -252,8 +244,7 @@ async def test_backoff_never_below_the_poll_interval(tmp_path):
 async def test_without_a_target_notices_stay_unsent(tmp_path, caplog):
     c = ctx(tmp_path, *review_pr(), clone=FakeClone(tmp_path / "app", doc=False))
     rig = Rig(tmp_path, c)
-    no_target = ReviewerService([c], rig.store, rig.switches, lambda key: False, None,
-                                lambda project_id, repo_id: set(), now=lambda: T0)
+    no_target = ReviewerService([c], rig.store, rig.switches, lambda key: False, None, now=lambda: T0)
     with caplog.at_level(logging.WARNING):
         await no_target.poll(c)
     assert not rig.store.notice_sent("acme/app", 0, "doc_missing", DOC)
@@ -511,8 +502,7 @@ async def test_large_notice_anchored_with_pr(tmp_path):
     rig = Rig(tmp_path, c)
     notifier = Notifier()
     chat = ReviewerChat(notifier, "-1001", store=rig.store, now=lambda: rig.t)
-    service = ReviewerService([c], rig.store, rig.switches, lambda key: False, chat.send,
-                              lambda project_id, repo_id: set(), now=lambda: rig.t)
+    service = ReviewerService([c], rig.store, rig.switches, lambda key: False, chat.send, now=lambda: rig.t)
     await service.poll(c)
     rig.t = T0 + timedelta(minutes=31)   # the large PR's quiet window is over, and a merge turn comes
     r.snapshot = board([Turn("octo", "merge")])
@@ -1287,23 +1277,21 @@ def fix_row(**changes):
     row = BoardRow(number=1, title="Fix 1 ACME-1", url="u1", author="octo", roles=["author"], head_sha=A,
                    head_first_seen_at=T0.isoformat(), draft=False, changed_files=3,
                    my_turns=[{"action": "answer_threads", "threads": ["T1"]}], other_turns=[],
-                   threads_truncated=False, pipeline=False, ticket_key="ACME-1",
+                   threads_truncated=False, ticket_key="ACME-1",
                    updated_at=T0.isoformat(), last_change=T0.isoformat())
     return dataclasses.replace(row, **changes)
 
 
-@pytest.mark.parametrize("cfg, changes, held, why", [
-    (ADDR_CFG, {}, frozenset(), ""),
-    (ADDR_CFG, {"my_turns": [{"action": "resolve_threads", "threads": ["T1"]}]}, frozenset(), ""),
-    (ADDR_CFG, {"my_turns": [{"action": "address_review", "threads": []}]}, frozenset(), ""),
-    (CFG, {}, frozenset(), "no address_doc"),
-    (ADDR_CFG, {"roles": ["reviewer"]}, frozenset(), "not your PR"),
-    (ADDR_CFG, {"my_turns": [{"action": "request_review", "threads": []}]}, frozenset(), "no thread turn"),
-    (ADDR_CFG, {"pipeline": True}, frozenset(), "a ticket workspace holds it"),
-    (ADDR_CFG, {}, frozenset({1}), "held by a comparison"),
+@pytest.mark.parametrize("cfg, changes, why", [
+    (ADDR_CFG, {}, ""),
+    (ADDR_CFG, {"my_turns": [{"action": "resolve_threads", "threads": ["T1"]}]}, ""),
+    (ADDR_CFG, {"my_turns": [{"action": "address_review", "threads": []}]}, ""),
+    (CFG, {}, "no address_doc"),
+    (ADDR_CFG, {"roles": ["reviewer"]}, "not your PR"),
+    (ADDR_CFG, {"my_turns": [{"action": "request_review", "threads": []}]}, "no thread turn"),
 ])
-def test_why_not_fixable(cfg, changes, held, why):
-    assert _why_not_fixable(cfg, fix_row(**changes), held) == why
+def test_why_not_fixable(cfg, changes, why):
+    assert _why_not_fixable(cfg, fix_row(**changes)) == why
 
 
 def address_ctx(tmp_path, cfg):
@@ -1454,8 +1442,6 @@ async def test_fix_findings_without_an_instruction_and_with_the_reviews_id(tmp_p
 @pytest.mark.parametrize("setup, why", [
     ("no_address_doc", "no address_doc"),
     ("not_author", "not your PR"),
-    ("pipeline", "a ticket workspace holds it"),
-    ("held", "held by a comparison"),
     ("no_review", "no finished self-review at this head"),
     ("review_running", "no finished self-review at this head"),
     ("review_failed", "no finished self-review at this head"),
@@ -1464,12 +1450,9 @@ async def test_fix_findings_without_an_instruction_and_with_the_reviews_id(tmp_p
     ("no_report", "no confirmed findings"),
 ])
 async def test_fix_findings_refuses_what_is_not_fixable(tmp_path, setup, why):
-    compared = {"acme/app": frozenset({"ACME-1"})} if setup == "held" else {}
-    rig = await findings_rig(tmp_path, CFG if setup == "no_address_doc" else ADDR_CFG,
-                             compared=lambda scope: compared.get(scope, frozenset()))
+    rig = await findings_rig(tmp_path, CFG if setup == "no_address_doc" else ADDR_CFG)
     row = rig.store.board("acme/app")[1]
-    changes = {"not_author": {"roles": ["reviewer"]}, "pipeline": {"pipeline": True},
-               "held": {"title": "ACME-1: Fix 1 [skill]", "ticket_key": "ACME-1"}}.get(setup)
+    changes = {"not_author": {"roles": ["reviewer"]}}.get(setup)
     if changes:
         rig.store.replace_board("acme/app", {1: dataclasses.replace(row, **changes)})
     if setup == "review_running":

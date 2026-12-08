@@ -496,7 +496,7 @@ export function cardHtml(scope, pr, view) {
   const column = columnOf(pr);
   const move = moveText(pr, column, view.me);
   const age = shortAge(pr.last_change, view.now);
-  const flags = [pr.large && 'large', pr.draft && 'draft', pr.pipeline && 'pipeline'].filter(Boolean)
+  const flags = [pr.large && 'large', pr.draft && 'draft'].filter(Boolean)
     .map(flag => `<span class="reviews-flag">${flag}</span>`).join('');
   const title = cardTitle(pr.title, pr.ticket_key);
   const buttons = mainButtonHtml(scope, pr, column, 'card') + buttonsHtml(scope, pr, 'card');

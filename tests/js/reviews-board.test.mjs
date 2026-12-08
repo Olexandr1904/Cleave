@@ -14,7 +14,7 @@ const ago = hours => new Date(NOW - hours * 3600e3).toISOString();
 function pr(number, fields = {}) {
   return {
     number, title: `ACME-${number}: change ${number}`, url: `https://github.com/acme-org/acme-app/pull/${number}`,
-    ticket_key: `ACME-${number}`, roles: ['reviewer'], my_turns: [], other_turns: [], pipeline: false,
+    ticket_key: `ACME-${number}`, roles: ['reviewer'], my_turns: [], other_turns: [],
     draft: false, changed_files: 3, head: H, job: null, last_change: ago(24), skipped: false, large: false,
     review: null, can_fix: false, fix: null, ...fields,
   };
@@ -566,4 +566,8 @@ test('a merge GitHub blocks while no check ran offers Re-run CI on its card and 
   assert.match(B.mainButtonHtml('acme/app', blocked, 'merge', 'panel'), /data-fk="panel:main:acme\/app#7"[^>]*>Re-run CI</);
   assert.deepEqual(B.turnMove({ ...blocked, no_checks: false }, 'merge'), { kind: 'merge' });
   assert.equal(B.moveText({ ...blocked, no_checks: false }, 'merge', 'octo').text, 'merge');
+});
+
+test('a PR stored with the old pipeline flag draws no pipeline flag', () => {
+  assert.doesNotMatch(B.cardHtml('acme/app', pr(1, { pipeline: true }), VIEW), />pipeline</);
 });

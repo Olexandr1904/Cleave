@@ -442,3 +442,56 @@ test('api helpers: a request that does not reach the server is status 0', async 
 test('api: createProject is gone', () => {
   assert.equal(API.createProject, undefined);
 });
+
+test('fileStatus: a row reads its status from the view by its current path', () => {
+  const s = setup();
+  assert.deepEqual(W.fileStatus(s, 'app/key.pem'), { present: true, uploaded: { size: 10, at: '2026-12-08T10:00:00Z' } });
+  assert.deepEqual(W.fileStatus(s, 'config/local.json'), { present: false, uploaded: null });
+  assert.deepEqual(W.fileStatus(s, 'a/path/typed/since'), { present: false, uploaded: null });
+  assert.deepEqual(W.fileStatus(s, ''), { present: false, uploaded: null });
+});
+
+test('isServed: only a repo the daemon lists as served', () => {
+  const started = { served: { 'acme/app': { served: true, bugs: 'b', tasks: 't' },
+    'acme/web': { served: false, reason: 'no Telegram chat' } } };
+  assert.equal(W.isServed(started, 'acme/app'), true);
+  assert.equal(W.isServed(started, 'acme/web'), false);
+  assert.equal(W.isServed(started, 'acme/api'), false);
+  assert.equal(W.isServed(null, 'acme/app'), false);
+});
+
+test('unsetVariablesLine: the unset variables with no value typed', () => {
+  const s = setup({ variables: [{ name: 'NPM_TOKEN', set: false }, { name: 'KEY', set: false }, { name: 'CI', set: true }] });
+  assert.equal(W.unsetVariablesLine(s, {}), '2 variable(s) are not set in the daemon\'s environment and have no ' +
+    'value here: a run stops on a missing variable. Give a value or remove the row.');
+  assert.ok(W.unsetVariablesLine(s, { KEY: 'x' }).startsWith('1 variable(s)'));
+  assert.equal(W.unsetVariablesLine(s, { KEY: 'x', NPM_TOKEN: 'y' }), '');
+});
+
+// The page's DOM helpers over a minimal fake document: a null, undefined or false child renders nothing.
+class FakeNode {}
+class FakeElement extends FakeNode {
+  constructor(tag) { super(); this.tag = tag; this.childNodes = []; this.className = ''; }
+  append(...kids) { this.childNodes.push(...kids); }
+  addEventListener() {}
+  setAttribute(k, v) { this[`@${k}`] = v; }
+}
+class FakeText extends FakeNode { constructor(text) { super(); this.text = text; } }
+globalThis.Node = FakeNode;
+globalThis.document = { createElement: tag => new FakeElement(tag), createTextNode: t => new FakeText(t) };
+const PAGE = await import('../../dashboard/static/js/project-wizard.js');
+
+test('el and put: null, undefined and false children render nothing', () => {
+  const child = PAGE.el('span', {}, 'x');
+  const node = PAGE.el('div', { class: 'a' }, null, 'text', undefined, [child, null], false, 0);
+  assert.deepEqual(node.childNodes.map(n => n.text ?? n.tag), ['text', 'span', '0']);
+  const parent = PAGE.el('div');
+  PAGE.put(parent, null, undefined, false, 'more', child);
+  assert.deepEqual(parent.childNodes.map(n => n.text ?? n.tag), ['more', 'span']);
+});
+
+test('el: a hostile string is a text node, never markup', () => {
+  const node = PAGE.el('div', {}, HOSTILE[0]);
+  assert.ok(node.childNodes[0] instanceof FakeText);
+  assert.equal(node.childNodes[0].text, HOSTILE[0]);
+});

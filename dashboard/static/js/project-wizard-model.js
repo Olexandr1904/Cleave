@@ -218,6 +218,19 @@ export function buildValuesNeeded(setup) {
   return (setup?.variables || []).filter(v => !v.set).map(v => v.name);
 }
 
+// A file row's status by the path it has now: a path typed since the last save is not in the checkout.
+export function fileStatus(setup, path) {
+  const known = (setup?.files || []).find(f => f.path === path);
+  return { present: Boolean(known?.present), uploaded: known?.uploaded || null };
+}
+
+// The variables a run would miss: not in the daemon's environment and no value typed (`typed`: name -> value).
+export function unsetVariablesLine(setup, typed) {
+  const n = buildValuesNeeded(setup).filter(name => !typed?.[name]).length;
+  return n ? `${n} variable(s) are not set in the daemon's environment and have no value here: a run stops on a ` +
+    'missing variable. Give a value or remove the row.' : '';
+}
+
 export function progressLine(setup) {
   switch (setup?.state) {
     case 'cloning': return 'Cloning the repo…';
@@ -234,6 +247,11 @@ export function servedLine(started, scope) {
   const entry = started?.served?.[scope];
   if (!entry) return 'Not served: the daemon did not list this repo';
   return entry.served ? `Served: bugs ${entry.bugs}, tasks ${entry.tasks}` : `Not served: ${entry.reason}`;
+}
+
+// Whether the daemon serves the repo: only then is a written setup done.
+export function isServed(started, scope) {
+  return Boolean(started?.served?.[scope]?.served);
 }
 
 // The restart's page: `before` is the daemon's start time before the restart, `started` the last answer of

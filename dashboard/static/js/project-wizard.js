@@ -41,15 +41,17 @@ const state = {
   uploadNotes: {},         // path -> the answer to its last upload
   doneLine: '',
   closed: false,           // the Done screen's close was sent
+  served: null,            // Done: the served line, once the daemon was asked
 };
 
 let els;
 let pollTimer = null;
+let pollChain = 0;         // a tick of an older chain (stopped while its request was out) ends there
 let saveTimer = null;
 
 // --- small DOM helpers: strings become text nodes ---
 
-function el(tag, attrs = {}, ...children) {
+export function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
     if (v === undefined || v === null || v === false) continue;
@@ -58,11 +60,17 @@ function el(tag, attrs = {}, ...children) {
     else if (k in node && k !== 'list') node[k] = v;
     else node.setAttribute(k, v === true ? '' : v);
   }
+  return put(node, ...children);
+}
+
+// Appends the children that are something: a null, undefined or false child (an optional node left out) renders
+// nothing, where the DOM's own append would write "null".
+export function put(parent, ...children) {
   for (const child of children.flat()) {
     if (child === null || child === undefined || child === false) continue;
-    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    parent.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
-  return node;
+  return parent;
 }
 
 const line = (cls, text) => el('div', { class: cls }, text);
@@ -107,6 +115,7 @@ export async function openWizard() {
   state.projects = r.body.projects || [];
   state.closed = false;
   state.doneLine = '';
+  state.served = null;
   state.globals = null;          // global.yaml may have changed since
   if (r.body.setup) {
     setSetup(r.body.setup);
@@ -132,6 +141,7 @@ function resetForm() {
     form: M.emptyForm(), step: 'project', errors: {}, refusal: '', checked: freshChecks(), repoCheck: null,
     skillCheck: null, labelNote: null, projectIdTyped: false, setup: null, fields: null, savePending: false,
     preview: null, buildValues: {}, writeErrors: {}, topLine: '', uploadNotes: {}, doneLine: '', closed: false,
+    served: null,
   });
 }
 
@@ -146,6 +156,7 @@ function render() {
   els.steps.replaceChildren(...steps.map((s, i) =>
     el('span', { class: 'step' + (i === at ? ' active' : i < at ? ' done' : '') }, `${i + 1}. ${s.title}`)));
   els.body.replaceChildren();
+  fileRows = [];
   const form = !['draft', 'done'].includes(state.step);
   els.back.style.display = form ? '' : 'none';
   els.back.disabled = at <= 0;
@@ -155,7 +166,7 @@ function render() {
     els.next.textContent = state.step === M.lastFormStep(state.form.mode) ? 'Clone and draft' : 'Next';
     RENDER[state.step](els.body);
     shownErrorsLeft(els.body);
-    if (state.refusal) els.body.append(line('check-gate-msg', state.refusal));
+    if (state.refusal) put(els.body, line('check-gate-msg', state.refusal));
     enterMovesOn();
   } else if (state.step === 'draft') {
     renderDraft(els.body);
@@ -181,7 +192,7 @@ function shownErrorsLeft(body) {
   const drawn = new Set([...body.querySelectorAll('[data-error-path]')].map(n => n.dataset.errorPath));
   const left = Object.entries(state.errors).filter(([path]) => M.fieldErrors({ fields: { [path]: '' } })[state.step]
     && !drawn.has(path));
-  for (const [path, text] of left) body.append(line('check-fail', `${path}: ${text}`));
+  for (const [path, text] of left) put(body, line('check-fail', `${path}: ${text}`));
 }
 
 function errorSpan(path) {
@@ -244,13 +255,13 @@ function renderProject(body) {
         state.errors = {};
         render();
       } }), ` ${text}`);
-  body.append(el('h3', {}, 'Project'),
+  put(body, el('h3', {}, 'Project'),
     el('div', { class: 'form-field' }, modeRadio('new_project', 'A new project'),
       modeRadio('add_repo', 'A repo in a project that exists', !state.projects.length), errorSpan('mode')));
   if (f.mode === 'new_project') {
     const idInput = textInput(id.project_id, v => { id.project_id = v; state.projectIdTyped = true; },
       { placeholder: 'acme' });
-    body.append(
+    put(body,
       field('Project name', textInput(id.display_name, v => {
         id.display_name = v;
         if (!state.projectIdTyped) idInput.value = id.project_id = slugify(v);
@@ -264,9 +275,9 @@ function renderProject(body) {
       state.checked.repo = false;
     } }, state.projects.map(p => el('option', { value: p.id, selected: p.id === id.project_id },
       `${p.name} (${p.id})`)));
-    body.append(field('Project', select, 'identity.project_id'));
+    put(body, field('Project', select, 'identity.project_id'));
   }
-  body.append(
+  put(body,
     field('Repo id', textInput(id.repo_id, v => { id.repo_id = v; }, { placeholder: 'app' }), 'identity.repo_id'),
     field('Repo name', textInput(id.repo_display_name, v => { id.repo_display_name = v; }, { placeholder: 'App' }),
       'identity.repo_display_name'));
@@ -464,7 +475,7 @@ function renderTracker(body) {
       render();
     } }), ` ${text}`);
   const fields = el('div', { id: 'tracker-fields' });
-  body.append(el('h3', {}, 'Tracker'), el('div', { class: 'form-field' }, el('label', {}, 'Provider'),
+  put(body, el('h3', {}, 'Tracker'), el('div', { class: 'form-field' }, el('label', {}, 'Provider'),
     el('div', {}, radio('jira', 'Jira'), radio('trello', 'Trello'))), fields);
   if (d.provider === 'jira') renderJiraFields(fields, d.jira);
   else renderTrelloFields(fields, d.trello);
@@ -525,16 +536,16 @@ function renderRepo(body) {
       invalidateRepo();
       render();
     } }), ` ${text}`);
-  body.append(el('h3', {}, 'Repository'), el('div', { class: 'form-field' }, el('label', {}, 'Forge'),
+  put(body, el('h3', {}, 'Repository'), el('div', { class: 'form-field' }, el('label', {}, 'Forge'),
     el('div', {}, providerRadio('github', 'GitHub'), providerRadio('gitlab', 'GitLab')), errorSpan('vcs.provider')));
   if (v.provider === 'gitlab') {
-    body.append(
+    put(body,
       field('GitLab URL', textInput(v.gitlab.url, changed(x => { v.gitlab.url = x; }),
         { placeholder: 'https://gitlab.com' }), 'vcs.gitlab.url'),
       field('Project path', textInput(v.gitlab.project_path, changed(x => { v.gitlab.project_path = x; }),
         { placeholder: 'acme/app' }), 'vcs.gitlab.project_path'));
   } else {
-    body.append(
+    put(body,
       field('Owner', textInput(v.github.owner, changed(x => { v.github.owner = x; }), { placeholder: 'acme' }),
         'vcs.github.owner'),
       field('Repo', textInput(v.github.repo, changed(x => { v.github.repo = x; }), { placeholder: 'app' }),
@@ -550,17 +561,17 @@ function renderRepo(body) {
         invalidateRepo();
         render();
       } }), ' ', text);
-    body.append(el('div', { class: 'form-field' }, el('label', {}, 'Token'),
+    put(body, el('div', { class: 'form-field' }, el('label', {}, 'Token'),
       choice('', 'A new token'),
       borrowable.map(r => choice(r.id, el('span', {}, 'the token of repo ', el('code', {}, r.id),
         r.token_var ? el('small', { class: 'hint' }, ` (${r.token_var})`) : null))),
       v.token_from_repo ? null : tokenInput, errorSpan('vcs.token'), errorSpan('vcs.token_from_repo')));
   } else {
-    body.append(field('Token', tokenInput, 'vcs.token'));
+    put(body, field('Token', tokenInput, 'vcs.token'));
   }
-  const branchInput = textInput(v.default_branch, x => { v.default_branch = x; }, { id: 'f-vcs-branch',
+  const branchInput = textInput(v.default_branch, changed(x => { v.default_branch = x; }), { id: 'f-vcs-branch',
     placeholder: 'main' });
-  body.append(field('Default branch', branchInput, 'vcs.default_branch',
+  put(body, field('Default branch', branchInput, 'vcs.default_branch',
     'Filled from the forge by the check when it is empty'));
   const checkBtn = el('button', { class: 'btn-check', type: 'button' }, 'Check repository access');
   checkBtn.onclick = () => pressing(checkBtn, async () => {
@@ -569,12 +580,12 @@ function renderRepo(body) {
     checkBtn.textContent = 'Check repository access';
     render();
   });
-  body.append(el('div', { class: 'form-field' }, checkBtn, el('div', { id: 'f-vcs-check-result' }, repoCheckLines())));
+  put(body, el('div', { class: 'form-field' }, checkBtn, el('div', { id: 'f-vcs-check-result' }, repoCheckLines())));
   const label = textInput(v.tracker_label, x => { v.tracker_label = x; },
     { placeholder: f.identity.repo_id || 'the repo id' });
   const note = state.labelNote && state.labelNote.label === (v.tracker_label || f.identity.repo_id)
     ? el('small', { class: 'wizard-note' }, state.labelNote.text) : null;
-  body.append(el('div', { class: 'form-field' }, el('label', {}, 'Tracker label'), label,
+  put(body, el('div', { class: 'form-field' }, el('label', {}, 'Tracker label'), label,
     el('small', { class: 'hint' }, 'The label that routes a ticket to this repo. Default: the repo id.'),
     errorSpan('vcs.tracker_label'), note));
 }
@@ -600,10 +611,19 @@ function repoCheckLines() {
 }
 
 // The forge's check, then the look for the repo's own skills.
+const GITLAB_BRANCH = 'Give the default branch: GitLab\'s check does not return it.';
+
 async function checkForge() {
   const v = state.form.vcs;
   const data = forgeData();
   state.skillCheck = null;
+  delete state.errors['vcs.default_branch'];
+  if (v.provider === 'gitlab' && !v.default_branch.trim()) {
+    state.checked.repo = false;
+    state.repoCheck = null;
+    state.errors['vcs.default_branch'] = GITLAB_BRANCH;
+    return;
+  }
   const r = await validateStep('vcs', data);
   if (!r.ok) {
     const c = (r.checks || [])[0] || {};
@@ -650,7 +670,7 @@ async function checkRepo() {
 async function renderTelegram(body) {
   const d = state.form.telegram;
   if (!state.globals) {
-    body.append(line('state-msg', 'Loading…'));
+    put(body, line('state-msg', 'Loading…'));
     const answer = await fetch('/api/projects/telegram-globals').then(r => r.json()).catch(() => null);
     state.globals = answer || { has_bot: false, has_chat: false, has_global: false };
     try {
@@ -694,7 +714,7 @@ async function renderTelegram(body) {
       <div id="f-tg-check-result"></div>
     </div>
   `;
-  body.append(...box.childNodes);
+  put(body, ...box.childNodes);
   body.querySelector('#f-ex-tg-token').oninput = (ev) => { d.bot_token = ev.target.value; state.checked.telegram = false; };
   body.querySelector('#f-ex-tg-chat').oninput = (ev) => { d.chat_id = ev.target.value; state.checked.telegram = false; };
   body.querySelector('#f-ex-tg-language').onchange = (ev) => {
@@ -765,18 +785,22 @@ function setSetup(setup) {
   else stopPoll();
 }
 
+// One chain of ticks at a time: stopPoll ends the chain, also a tick whose request is out.
 function startPoll() {
   if (pollTimer) return;
-  pollTimer = setTimeout(pollOnce, POLL_MS);
+  const chain = pollChain;
+  pollTimer = setTimeout(() => pollOnce(chain), POLL_MS);
 }
 
 function stopPoll() {
   clearTimeout(pollTimer);
   pollTimer = null;
+  pollChain += 1;
 }
 
-async function pollOnce() {
+async function pollOnce(chain) {
   const r = await loadSetup();
+  if (chain !== pollChain) return;
   pollTimer = null;
   if (els.modal.classList.contains('hidden')) return;
   if (r.status !== 200) return startPoll();        // not reached: try again at the next tick
@@ -798,10 +822,8 @@ async function pollOnce() {
 function localView() {
   const s = state.setup;
   const f = state.fields || {};
-  const files = (f.required_files || []).map(item => {
-    const known = (s.files || []).find(x => x.path === item.path);
-    return { path: item.path, why: item.why, present: Boolean(known?.present), uploaded: known?.uploaded || null };
-  });
+  const files = (f.required_files || []).map(item =>
+    ({ path: item.path, why: item.why, ...M.fileStatus(s, item.path) }));
   const variables = (f.build_env || []).map(name =>
     ({ name, set: Boolean((s.variables || []).find(x => x.name === name)?.set) }));
   return { ...s, fields: f, files, variables };
@@ -870,8 +892,17 @@ function updateDraftControls() {
   const write = els.body.querySelector('#wizard-write');
   if (write && !write.dataset.busy) write.disabled = !M.canWrite(localView());
   const missing = els.body.querySelector('#wizard-missing');
-  if (missing) missing.replaceChildren(missingLine(localView()) || '');
+  if (missing) {
+    missing.replaceChildren();
+    put(missing, missingLine(localView()));
+  }
+  const unset = els.body.querySelector('#wizard-unset-vars');
+  if (unset) unset.textContent = M.unsetVariablesLine(localView(), state.buildValues);
+  for (const refresh of fileRows) refresh();
 }
+
+// Each file row of the draft screen redraws its status from the view by the path it has now.
+let fileRows = [];
 
 function missingLine(view) {
   const n = view.files.filter(f => !f.present).length;
@@ -886,7 +917,7 @@ const sourceLine = source => (source ? el('small', { class: 'hint wizard-source'
 
 // A press answered beside its button: [button, its line].
 function action(text, cls, work) {
-  const out = el('span', { class: 'wizard-answer' });
+  const out = el('span', { class: 'wizard-answer wizard-refused' });
   const button = el('button', { class: cls, type: 'button' }, text);
   button.onclick = () => pressing(button, async () => {
     out.textContent = '';
@@ -899,21 +930,21 @@ function action(text, cls, work) {
 function renderDraft(body) {
   const s = state.setup;
   if (s.state !== 'review') {
-    body.append(el('h3', {}, 'Draft'));
+    put(body, el('h3', {}, 'Draft'));
     const failed = s.state === 'clone_failed' || s.state === 'draft_failed';
-    body.append(line(failed ? 'check-fail' : 'wizard-progress', M.progressLine(s)));
-    if (!failed) body.append(line('hint', 'The clone of a large repo and the session that reads it take minutes.'));
+    put(body, line(failed ? 'check-fail' : 'wizard-progress', M.progressLine(s)));
+    if (!failed) put(body, line('hint', 'The clone of a large repo and the session that reads it take minutes.'));
     const buttons = el('div', { class: 'wizard-actions' });
-    if (failed) buttons.append(...action('Try again', 'btn-primary', tryAgain));
-    buttons.append(...action('Discard', 'btn-secondary', discard));
-    body.append(buttons);
+    if (failed) put(buttons, ...action('Try again', 'btn-primary', tryAgain));
+    put(buttons, ...action('Discard', 'btn-secondary', discard));
+    put(body, buttons);
     return;
   }
   const view = localView();
   const top = el('div', { id: 'wizard-top-line', class: 'check-gate-msg' }, state.topLine);
   top.hidden = !state.topLine;
   // A write that failed, or one a restart cut, says so at the top; a refused press of this screen under it.
-  body.append(el('h3', {}, `Draft — ${scopeOf(s)}`),
+  put(body, el('h3', {}, `Draft — ${scopeOf(s)}`),
     M.progressLine(s) ? line('check-gate-msg', M.progressLine(s)) : null, top);
   const keyed = new Set();
   for (const group of M.draftGroups(view)) {
@@ -921,49 +952,52 @@ function renderDraft(body) {
       group.note ? el('p', { class: 'hint' }, group.note) : null);
     for (const row of group.rows) {
       keyed.add(row.key);
-      section.append(renderRow(row, keyed));
+      put(section, renderRow(row, keyed, group.title));
     }
-    body.append(section);
+    put(body, section);
   }
   const left = Object.entries(state.writeErrors).filter(([key]) => !keyed.has(key));
-  for (const [key, text] of left) body.append(line('check-fail', `${key}: ${text}`));
-  body.append(el('section', { class: 'wizard-group' }, el('h4', {}, 'Preview'),
+  for (const [key, text] of left) put(body, line('check-fail', `${key}: ${text}`));
+  put(body, el('section', { class: 'wizard-group' }, el('h4', {}, 'Preview'),
     el('div', { id: 'wizard-preview' }, previewNodes())));
   const [writeBtn, writeOut] = action('Write config', 'btn-primary', writeConfig);
   writeBtn.id = 'wizard-write';
   writeBtn.disabled = !M.canWrite(view);
-  body.append(el('div', { id: 'wizard-missing', class: 'wizard-note' }, missingLine(view)),
+  put(body, el('div', { id: 'wizard-missing', class: 'wizard-note' }, missingLine(view)),
     el('div', { class: 'wizard-actions' }, ...action('Draft again', 'btn-secondary', draftAgain),
       ...action('Discard', 'btn-secondary', discard), writeBtn, writeOut));
 }
 
-function renderRow(row, keyed) {
+// A row whose label is its group's title (the files, the variables) draws it once, as the group's.
+function renderRow(row, keyed, groupTitle) {
   const f = state.fields;
-  const box = el('div', { class: 'form-field wizard-row' }, el('label', {}, row.label));
+  const box = el('div', { class: 'form-field wizard-row' },
+    row.label === groupTitle ? null : el('label', {}, row.label));
   if (row.kind === 'text' || row.kind === 'area') {
     const attrs = { value: row.value, oninput: ev => { f[row.key] = ev.target.value; scheduleSave(); } };
-    box.append(row.kind === 'area' ? el('textarea', { rows: 3, ...attrs }) : el('input', attrs));
+    put(box, row.kind === 'area' ? el('textarea', { rows: 3, ...attrs }) : el('input', attrs));
   } else if (row.key === 'open') {
-    box.append(row.value.length ? el('ul', { class: 'wizard-list' }, row.value.map(item => el('li', {}, item.value)))
+    put(box, row.value.length ? el('ul', { class: 'wizard-list' }, row.value.map(item => el('li', {}, item.value)))
       : line('hint', 'Nothing.'));
   } else if (row.kind === 'list') {
     row.value.forEach((item, i) => {
       keyed.add(item.key);
-      box.append(el('div', { class: 'wizard-item' },
+      put(box, el('div', { class: 'wizard-item' },
         el('div', { class: 'wizard-item-line' },
           el('input', { value: item.value, oninput: ev => { f[row.key][i] = ev.target.value; scheduleSave(); } }),
           removeButton(row.key, i)),
         sourceLine(item.source), writeError(item.key)));
     });
-    box.append(addButton('+ Add', () => { (f[row.key] ||= []).push(''); }));
+    put(box, addButton('+ Add', () => { (f[row.key] ||= []).push(''); }));
   } else if (row.kind === 'files') {
-    row.value.forEach((item, i) => { keyed.add(item.key); box.append(fileItem(item, i)); });
-    box.append(addButton('+ Add a file', () => { (f.required_files ||= []).push({ path: '', why: '' }); }));
+    row.value.forEach((item, i) => { keyed.add(item.key); put(box, fileItem(item, i)); });
+    put(box, addButton('+ Add a file', () => { (f.required_files ||= []).push({ path: '', why: '' }); }));
   } else if (row.kind === 'variables') {
-    row.value.forEach((item, i) => { keyed.add(item.key); box.append(variableItem(item, i)); });
-    box.append(addButton('+ Add a variable', () => { (f.build_env ||= []).push(''); }));
+    row.value.forEach((item, i) => { keyed.add(item.key); put(box, variableItem(item, i)); });
+    put(box, addButton('+ Add a variable', () => { (f.build_env ||= []).push(''); }),
+      el('div', { id: 'wizard-unset-vars', class: 'wizard-note' }, M.unsetVariablesLine(localView(), state.buildValues)));
   }
-  box.append(sourceLine(row.source), writeError(row.key));
+  put(box, sourceLine(row.source), writeError(row.key));
   return box;
 }
 
@@ -984,22 +1018,33 @@ function removeButton(key, index) {
     onclick: () => structural(() => { state.fields[key].splice(index, 1); }) }, '×');
 }
 
+// A file row: its upload and its status follow the path as it is now, not as it was drawn.
 function fileItem(item, i) {
   const entry = state.fields.required_files[i];
+  const status = el('div', { class: 'wizard-item-line' });
+  const upload = uploadControl(() => entry.path);
+  const refresh = () => {
+    const now = M.fileStatus(state.setup, entry.path);
+    status.replaceChildren();
+    put(status, el('span', { class: now.present ? 'check-pass' : 'check-fail' },
+      now.present ? 'in the checkout' : 'not in the checkout'),
+    now.uploaded ? el('small', { class: 'hint' }, ` uploaded, ${now.uploaded.size} bytes`) : null);
+    upload.input.disabled = !entry.path || upload.busy();
+  };
+  refresh();
+  fileRows.push(refresh);
   return el('div', { class: 'wizard-item' },
     el('div', { class: 'wizard-item-line' },
       el('input', { value: item.path, placeholder: 'path in the repo', oninput: ev => {
-        entry.path = ev.target.value; scheduleSave();
+        entry.path = ev.target.value;
+        refresh();
+        scheduleSave();
       } }),
       removeButton('required_files', i)),
     el('input', { value: item.why, placeholder: 'why a build needs it', oninput: ev => {
       entry.why = ev.target.value; scheduleSave();
     } }),
-    el('div', { class: 'wizard-item-line' },
-      el('span', { class: item.present ? 'check-pass' : 'check-fail' },
-        item.present ? 'in the checkout' : 'not in the checkout'),
-      item.uploaded ? el('small', { class: 'hint' }, ` uploaded, ${item.uploaded.size} bytes`) : null),
-    uploadControl(item.path), sourceLine(item.source), writeError(item.key));
+    status, upload.node, sourceLine(item.source), writeError(item.key));
 }
 
 function variableItem(item, i) {
@@ -1011,37 +1056,47 @@ function variableItem(item, i) {
     item.set ? el('small', { class: 'check-pass' }, 'set in the daemon\'s environment')
       : el('input', { type: 'password', autocomplete: 'off', placeholder: 'its value, written to .env',
         value: state.buildValues[item.name] || '',
-        oninput: ev => { state.buildValues[list[i]] = ev.target.value; } }),
+        oninput: ev => { state.buildValues[list[i]] = ev.target.value; updateDraftControls(); } }),
     sourceLine(item.source), writeError(item.key));
 }
 
-// A file input for one listed path; the answer stays on the row.
-function uploadControl(path) {
-  const note = el('span', { class: 'wizard-answer' }, state.uploadNotes[path] || '');
-  const input = el('input', { type: 'file', disabled: !path });
+// A file input for a listed path, read when the file is chosen (`pathOf()`); the answer stays on the row, red only
+// for a refusal. Answers {node, input, busy()}.
+function uploadControl(pathOf) {
+  const noted = state.uploadNotes[pathOf()];
+  const note = el('span', { class: noted?.refused ? 'wizard-answer wizard-refused' : 'wizard-answer' }, noted?.text);
+  const say = (text, refused = false) => {
+    note.textContent = text;
+    note.className = refused ? 'wizard-answer wizard-refused' : 'wizard-answer';
+  };
+  let busy = false;
+  const input = el('input', { type: 'file', disabled: !pathOf() });
   input.onchange = async () => {
     const file = input.files[0];
-    if (!file || input.disabled) return;
+    if (!file || busy) return;
+    busy = true;
     input.disabled = true;
-    note.textContent = 'Uploading…';
-    if (state.step === 'draft' && !(await flushSave())) {
-      note.textContent = 'Not uploaded: the edits could not be saved first.';
-      input.disabled = false;
-      return;
-    }
-    const r = await uploadSetupFile(path, file);
-    if (r.status === 200) {
-      state.uploadNotes[path] = `Uploaded ${file.name}.`;
-      state.setup = r.body.setup;
-      render();
-    } else {
-      state.uploadNotes[path] = refusal(r);
-      note.textContent = state.uploadNotes[path];
+    say('Uploading…');
+    try {
+      if (state.step === 'draft' && !(await flushSave())) {
+        return say('Not uploaded: the edits could not be saved first.', true);
+      }
+      const path = pathOf();
+      const r = await uploadSetupFile(path, file);
+      if (r.status === 200) {
+        state.uploadNotes[path] = { text: `Uploaded ${file.name}.` };
+        state.setup = r.body.setup;
+        return render();
+      }
+      state.uploadNotes[path] = { text: refusal(r), refused: true };
+      say(refusal(r), true);
       input.value = '';
-      input.disabled = false;
+    } finally {
+      busy = false;
+      input.disabled = !pathOf();
     }
   };
-  return el('div', { class: 'wizard-item-line' }, input, note);
+  return { node: el('div', { class: 'wizard-item-line' }, input, note), input, busy: () => busy };
 }
 
 async function tryAgain() {
@@ -1083,6 +1138,8 @@ async function writeConfig() {
       state.buildValues = {};
       state.writeErrors = {};
       state.topLine = '';
+      state.uploadNotes = {};        // Done lists what the write's view says is missing, and its own uploads
+      state.served = null;
       setSetup(r.body.setup);
       state.step = 'done';
       render();
@@ -1103,30 +1160,58 @@ async function writeConfig() {
 function renderDone(body) {
   const s = state.setup;
   const list = items => el('ul', { class: 'wizard-list' }, items.map(x => el('li', {}, el('code', {}, x))));
-  // A file uploaded here stays listed with its answer.
+  // From the write's view; a file uploaded on this screen stays listed with its answer.
   const missing = (s.files || []).filter(f => !f.present || state.uploadNotes[f.path]);
-  body.append(el('h3', { class: 'check-pass' }, `Written — ${scopeOf(s)}`),
+  put(body, el('h3', { class: 'check-pass' }, `Written — ${scopeOf(s)}`),
     el('div', { class: 'wizard-label' }, 'Files written'), list(s.files_written || []),
     el('div', { class: 'wizard-label' }, 'Variables added to .env'),
     (s.env_added || []).length ? list(s.env_added) : line('hint', 'None.'),
     el('div', { class: 'wizard-label' }, 'The checkout'), el('div', {}, el('code', {}, s.checkout)));
   if (missing.length && !state.closed) {
-    body.append(el('div', { class: 'wizard-label' }, 'Files a build needs, not in the checkout yet'),
+    put(body, el('div', { class: 'wizard-label' }, 'Files a build needs, not in the checkout yet'),
       ...missing.map(f => el('div', { class: 'wizard-item' }, el('code', {}, f.path),
-        f.why ? el('small', { class: 'hint' }, ` ${f.why}`) : null, uploadControl(f.path))));
+        f.why ? el('small', { class: 'hint' }, ` ${f.why}`) : null, uploadControl(() => f.path).node)));
   }
-  body.append(el('div', { class: 'wizard-label' }, 'Left on the host'),
+  put(body, el('div', { class: 'wizard-label' }, 'Left on the host'),
     el('ul', { class: 'wizard-list' }, (s.left_on_host || []).map(x => el('li', {}, x))));
+  const served = el('div', { id: 'wizard-served' }, servedNodes());
   const restart = el('div', { class: 'wizard-restart' });
   mountRestart(restart, async (started, out) => {
-    out.replaceChildren(line('check-pass', M.servedLine(started, scopeOf(s))));
-    if (state.closed) return;
+    out.replaceChildren();
+    await showServed(started, s);
+  });
+  put(body, served, restart);
+  if (state.served === null) lookServed(s);
+  if (state.doneLine) put(body, line('check-gate-msg', state.doneLine));
+}
+
+function servedNodes() {
+  if (!state.served) return [];
+  return [line(state.served.served ? 'check-pass' : 'check-fail', state.served.text),
+    state.served.refusal ? line('check-fail', state.served.refusal) : null];
+}
+
+// Done asks the daemon once whether it serves the repo already (it may have been restarted by hand).
+async function lookServed(setup) {
+  state.served = false;          // asked; nothing to show yet
+  const r = await loadDaemonStarted();
+  if (r.status === 200 && r.body.served?.[scopeOf(setup)]) await showServed(r.body, setup);
+}
+
+// The served line; a written setup is done (close) only when the daemon serves its repo.
+async function showServed(started, setup) {
+  const scope = scopeOf(setup);
+  state.served = { text: M.servedLine(started, scope), served: M.isServed(started, scope) };
+  if (state.served.served && !state.closed) {
     const r = await closeSetup();
     if (r.status === 200) state.closed = true;
-    else out.append(line('check-fail', refusal(r)));
-  });
-  body.append(restart);
-  if (state.doneLine) body.append(line('check-gate-msg', state.doneLine));
+    else state.served.refusal = refusal(r);
+  }
+  const box = els.body.querySelector('#wizard-served');
+  if (box && state.step === 'done') {
+    box.replaceChildren();
+    put(box, servedNodes());
+  }
 }
 
 async function closeDone() {
@@ -1171,5 +1256,5 @@ export function mountRestart(container, onBack) {
       if (outcome === 'timeout') return out.replaceChildren(line('check-fail', TIMEOUT_LINE));
     }
   });
-  container.append(button, out);
+  put(container, button, out);
 }

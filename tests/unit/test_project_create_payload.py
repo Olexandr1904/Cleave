@@ -375,6 +375,49 @@ def test_a_token_from_a_repo_not_in_the_project_is_refused(tmp_path):
     assert errors["vcs.token_from_repo"] == "repo 'nope' has no github token variable"
 
 
+def gitlab_source(config_dir: Path, url: str | None) -> Path:
+    """A project whose repo 'app' keeps a GitLab token variable, with `url` as its vcs.gitlab.url (None: absent)."""
+    config = config_with(config_dir, repos=[])
+    gitlab = {"token": "${ACME_GITLAB_TOKEN}", **({"url": url} if url is not None else {})}
+    (config / "projects" / "acme" / "repos").mkdir()
+    (config / "projects" / "acme" / "repos" / "app.yaml").write_text(yaml.safe_dump({
+        "repo": {"id": "app"}, "tracker_label": "app", "vcs": {"provider": "gitlab", "gitlab": gitlab}}))
+    return config
+
+
+def borrowing_gitlab(url: str) -> dict:
+    p = add_repo(token=None, token_from_repo="app")
+    p["vcs"] = {**p["vcs"], "provider": "gitlab", "gitlab": {"url": url, "project_path": "acme/web"}}
+    del p["vcs"]["github"]
+    return p
+
+
+def test_a_borrowed_gitlab_token_for_another_host_is_refused(tmp_path):
+    config = gitlab_source(tmp_path, "https://gitlab.example.com")
+    errors = refusal(check_against_config, borrowing_gitlab("https://evil.example.net"), config, global_chat_id="1")
+    assert errors == {"vcs.token_from_repo":
+                      "repo 'app' has its token for gitlab.example.com, not for evil.example.net"}
+
+
+def test_a_borrowed_gitlab_token_for_its_host_in_other_letters_passes(tmp_path):
+    config = gitlab_source(tmp_path, "https://gitlab.example.com:8443/")
+    check_against_config(borrowing_gitlab("https://GitLab.Example.com:8443"), config, global_chat_id="1")
+    errors = refusal(check_against_config, borrowing_gitlab("https://gitlab.example.com"), config,
+                     global_chat_id="1")
+    assert errors == {"vcs.token_from_repo":
+                      "repo 'app' has its token for gitlab.example.com:8443, not for gitlab.example.com"}
+
+
+@pytest.mark.parametrize("source_url", [None, ""])
+def test_a_borrowed_gitlab_token_without_a_source_url_goes_only_to_gitlab_com(tmp_path, source_url):
+    config = gitlab_source(tmp_path, source_url)
+    check_against_config(borrowing_gitlab("https://gitlab.com"), config, global_chat_id="1")
+    errors = refusal(check_against_config, borrowing_gitlab("https://gitlab.example.com"), config,
+                     global_chat_id="1")
+    assert errors == {"vcs.token_from_repo":
+                      "repo 'app' has its token for gitlab.com, not for gitlab.example.com"}
+
+
 def test_a_new_project_without_any_chat_is_refused(tmp_path):
     p = new_project(language="en")
     errors = refusal(check_against_config, p, tmp_path, global_chat_id="")

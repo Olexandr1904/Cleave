@@ -19,12 +19,14 @@ from starlette.routing import Route
 
 from dashboard.project_create_payload import (
     PayloadValidationError,
+    borrowed_token_refusal,
     check_against_config,
     forge_token_var,
     validate_payload,
 )
 from health import validators
 from integrations.config import config_tools
+from integrations.config.config_tools import read_project_config
 
 NO_CHAT = "No Telegram chat: give one here, or set telegram.default_chat_id in global.yaml."
 NO_BOT = "No Telegram bot: give a bot token here, or set telegram.bot_token in global.yaml."
@@ -64,15 +66,22 @@ def build_validate_routes(*, config_dir: Path, global_chat_id: str, global_bot_t
         token_from = data.get("token_from")
         if not token_from:
             return data.get("token", ""), ""
-        repo_id = token_from.get("repo_id", "")
+        project_id = token_from.get("project_id") if isinstance(token_from, dict) else None
+        repo_id = token_from.get("repo_id") if isinstance(token_from, dict) else None
+        if not project_id or not repo_id:
+            return "", "token_from needs a project and one of its repos"
+        provider = data.get("provider")
         try:
-            name = forge_token_var({"mode": "add_repo", "identity": {"project_id": token_from.get("project_id", "")},
-                                    "vcs": {"provider": data.get("provider"), "token_from_repo": repo_id}},
-                                   config_dir)
+            repos = read_project_config(str(config_dir), project_id)["repos"]
         except (ValueError, FileNotFoundError):
-            return "", f"no project '{token_from.get('project_id', '')}'"
+            return "", f"no project '{project_id}'"
+        name = forge_token_var({"mode": "add_repo", "identity": {"project_id": project_id},
+                                "vcs": {"provider": provider, "token_from_repo": repo_id}}, config_dir)
         if not name:
-            return "", f"repo '{repo_id}' has no {data.get('provider')} token variable"
+            return "", f"repo '{repo_id}' has no {provider} token variable"
+        if refusal := borrowed_token_refusal(provider, repo_id, repos.get(repo_id) or {},
+                                             data.get("url") or "https://gitlab.com"):
+            return "", refusal
         if not environ.get(name):
             return "", f"{name} is not set in the daemon's environment"
         return environ[name], ""
@@ -92,9 +101,15 @@ def build_validate_routes(*, config_dir: Path, global_chat_id: str, global_bot_t
         return JSONResponse({"ok": not errors, "errors": errors})
 
     def repo_label(data: dict[str, Any]) -> JSONResponse:
-        label = (data.get("vcs") or {}).get("tracker_label")
-        if not label:
-            return JSONResponse({"ok": False, "errors": {"vcs.tracker_label": "required"}, "note": ""})
+        try:
+            validate_payload(data)
+            shape_errors: dict[str, str] = {}
+        except PayloadValidationError as e:
+            shape_errors = _only(e.field_errors, lambda path: path in ("mode", "vcs.tracker_label")
+                                 or path.startswith("identity."))
+        if shape_errors:
+            return JSONResponse({"ok": False, "errors": shape_errors, "note": ""})
+        label = data["vcs"]["tracker_label"]
         # The chat is the telegram step's (a later one): a placeholder keeps its refusal from hiding the note.
         telegram = {**(data.get("telegram") or {}), "chat_id": "-"}
         payload = {**data, "vcs": {"tracker_label": label}, "telegram": telegram}

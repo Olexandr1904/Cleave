@@ -202,6 +202,68 @@ def test_vcs_borrowing_from_a_repo_without_a_token_variable_is_refused(config_di
     assert "check_github" not in forge
 
 
+def write_gitlab_source(config_dir: Path, url: str | None) -> None:
+    """Repo 'app' of acme keeps a GitLab token variable, with `url` as its vcs.gitlab.url (None: absent)."""
+    gitlab = {"token": "${ACME_GITLAB_TOKEN}", **({"url": url} if url is not None else {})}
+    (config_dir / "projects" / "acme" / "repos" / "app.yaml").write_text(yaml.safe_dump({
+        "repo": {"id": "app"}, "tracker_label": "app", "vcs": {"provider": "gitlab", "gitlab": gitlab}}))
+
+
+def borrowed_gitlab(url, **extra):
+    return {"provider": "gitlab", "owner": "", "repo": "", "url": url, "project_path": "acme/web",
+            "token_from": {"project_id": "acme", "repo_id": "app"}, **extra}
+
+
+FOREIGN = "repo 'app' has its token for gitlab.example.com, not for evil.example.net"
+
+
+def test_vcs_sends_a_borrowed_gitlab_token_to_no_other_host(config_dir, forge):
+    write_gitlab_source(config_dir, "https://gitlab.example.com")
+    client = make_client(config_dir, environ={"ACME_GITLAB_TOKEN": FORGE_SECRET})
+    body = post(client, "vcs", borrowed_gitlab("https://evil.example.net"))
+    assert body["ok"] is False
+    assert body["checks"][0]["reason"] == FOREIGN
+    assert "check_gitlab" not in forge
+
+
+def test_skills_send_a_borrowed_gitlab_token_to_no_other_host(config_dir, forge):
+    write_gitlab_source(config_dir, "https://gitlab.example.com")
+    client = make_client(config_dir, environ={"ACME_GITLAB_TOKEN": FORGE_SECRET})
+    body = post(client, "skills", borrowed_gitlab("https://evil.example.net", default_branch="main"))
+    assert body["outcome"] == "failed"
+    assert body["line"] == f"Could not look for the repo's own skills: {FOREIGN}."
+    assert "list_repo_skills" not in forge
+
+
+def test_a_borrowed_gitlab_token_goes_to_its_host_in_other_letters(config_dir, forge):
+    write_gitlab_source(config_dir, "https://gitlab.example.com")
+    client = make_client(config_dir, environ={"ACME_GITLAB_TOKEN": FORGE_SECRET})
+    body = post(client, "vcs", borrowed_gitlab("https://GitLab.Example.COM"))
+    assert body["ok"] is True
+    assert forge["check_gitlab"][0] == FORGE_SECRET
+
+
+@pytest.mark.parametrize("source_url", [None, ""])
+def test_a_borrowed_gitlab_token_without_a_source_url_goes_only_to_gitlab_com(config_dir, forge, source_url):
+    write_gitlab_source(config_dir, source_url)
+    client = make_client(config_dir, environ={"ACME_GITLAB_TOKEN": FORGE_SECRET})
+    assert post(client, "vcs", borrowed_gitlab("https://gitlab.com"))["ok"] is True
+    refused = post(client, "vcs", borrowed_gitlab("https://gitlab.example.com"))
+    assert refused["checks"][0]["reason"] == "repo 'app' has its token for gitlab.com, not for gitlab.example.com"
+
+
+@pytest.mark.parametrize("token_from", [{"project_id": "acme"}, {"project_id": "acme", "repo_id": ""},
+                                        {"repo_id": "app"}])
+def test_a_token_from_without_a_project_and_a_repo_is_answered(config_dir, forge, token_from):
+    client = make_client(config_dir, environ={"ACME_GITHUB_TOKEN": FORGE_SECRET})
+    vcs = post(client, "vcs", {**GITHUB, "token_from": token_from})
+    assert vcs["ok"] is False
+    assert vcs["checks"][0]["reason"] == "token_from needs a project and one of its repos"
+    skills = post(client, "skills", {**GITHUB, "token_from": token_from, "default_branch": "main"})
+    assert skills["outcome"] == "failed"
+    assert forge == {}
+
+
 # --- repo_label ---------------------------------------------------------------------------------------------
 
 
@@ -233,6 +295,22 @@ def test_repo_label_of_a_new_project_before_its_telegram_step(tmp_path):
         "vcs": {"tracker_label": "app"},
     })
     assert body == {"ok": True, "errors": {}, "note": R5.format(labels="ai-pipeline", label="app")}
+
+
+@pytest.mark.parametrize("data, path", [
+    ({"identity": {"project_id": "acme", "repo_id": "web", "repo_display_name": "Web"},
+      "vcs": {"tracker_label": "web"}}, "mode"),
+    ({"mode": "add_repo", "vcs": {"tracker_label": "web"}}, "identity.project_id"),
+    ({"mode": "add_repo", "identity": {"project_id": "acme", "repo_display_name": "Web"},
+      "vcs": {"tracker_label": "web"}}, "identity.repo_id"),
+    ({"mode": "add_repo", "identity": {"project_id": "../x", "repo_id": "web", "repo_display_name": "Web"},
+      "vcs": {"tracker_label": "web"}}, "identity.project_id"),
+])
+def test_a_malformed_repo_label_request_is_answered(client_with_config, data, path):
+    body = post(client_with_config, "repo_label", data)
+    assert body["ok"] is False
+    assert path in body["errors"]
+    assert body["note"] == ""
 
 
 def test_an_empty_repo_label_is_required(client_with_config):

@@ -163,6 +163,29 @@ def _token_var_of(repo: dict, provider: str) -> str:
     return match.group(1) if match else ""
 
 
+def _host(url: str) -> str:
+    """The URL's host, lower-cased, with its port when it has one."""
+    parts = urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError:
+        return parts.netloc.lower()   # a port that is not a number: matches no repo's host
+    host = (parts.hostname or "").lower()
+    return f"{host}:{port}" if port else host
+
+
+def borrowed_token_refusal(provider: str, from_repo: str, source: dict, url: str) -> str:
+    """Why a token borrowed from repo `from_repo` (its raw YAML: `source`) may not go to `url`, or "" when it may.
+    A stored token goes only to the forge host of the repo it is borrowed from; GitHub's host is fixed."""
+    if provider != "gitlab":
+        return ""
+    source_url = ((source.get("vcs") or {}).get("gitlab") or {}).get("url") or "https://gitlab.com"
+    source_host, request_host = _host(str(source_url)), _host(str(url))
+    if source_host == request_host:
+        return ""
+    return f"repo '{from_repo}' has its token for {source_host}, not for {request_host}"
+
+
 def _trigger_labels(project: dict) -> list[str]:
     tracker = project.get("tracker") or {}
     return list((tracker.get(tracker.get("provider")) or {}).get("trigger_labels") or [])
@@ -202,8 +225,13 @@ def check_against_config(payload: dict[str, Any], config_dir: Path, *, global_ch
                 errors["vcs.tracker_label"] = f"Label '{label}' already routes tickets to repo '{other_id}'."
                 break
         from_repo = vcs.get("token_from_repo")
-        if from_repo and not _token_var_of(on_disk["repos"].get(from_repo) or {}, vcs["provider"]):
-            errors["vcs.token_from_repo"] = f"repo '{from_repo}' has no {vcs['provider']} token variable"
+        if from_repo:
+            source = on_disk["repos"].get(from_repo) or {}
+            if not _token_var_of(source, vcs["provider"]):
+                errors["vcs.token_from_repo"] = f"repo '{from_repo}' has no {vcs['provider']} token variable"
+            elif refusal := borrowed_token_refusal(vcs["provider"], from_repo, source,
+                                                   (vcs.get("gitlab") or {}).get("url", "")):
+                errors["vcs.token_from_repo"] = refusal
         trigger_labels = _trigger_labels(on_disk["project"])
 
     for taken in sorted((config_dir / "projects").glob(f"*/repos/{repo_id}.yaml")):

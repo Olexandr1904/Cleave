@@ -41,7 +41,10 @@ async def clone_checkout(path: Path, *, url: str, auth_user: str, token: str, br
         raise SetupCloneError(f"{path.parent} cannot be made: {e}") from None
     await _git(["clone", "--no-recurse-submodules", url, str(part)], _network_env(token, url, auth_user),
                path.parent, token, timeout)
-    os.rename(part, path)
+    try:
+        os.rename(part, path)
+    except OSError as e:   # the clone stays at `part`, which the next try removes and makes anew
+        raise SetupCloneError(f"the clone could not be moved to {path}: {e.strerror}") from None
     try:
         if not await _has_branch(path, branch, timeout):
             raise SetupCloneError(f"the forge has no branch '{branch}'")
@@ -69,7 +72,9 @@ async def _use_existing(path: Path, *, url: str, auth_user: str, token: str, bra
     try:
         await SkillCheckout(path, url, branch, token, timeout, auth_user=auth_user).prepare()
     except CheckoutError as e:
-        if not await _has_branch(path, branch, timeout):
+        # Only the checkout step's own failure can mean the branch is missing; a failed fetch keeps its own words.
+        moving = str(e).startswith(f"the skill checkout could not move to origin/{branch}:")
+        if moving and not await _has_branch(path, branch, timeout):
             raise SetupCloneError(f"the forge has no branch '{branch}'") from None
         raise SetupCloneError(redact(str(e), [token])) from None
 
@@ -84,9 +89,23 @@ def _clear_part(part: Path) -> None:
         if not ours:
             raise SetupCloneError(f"{part} is in the way of the clone and is not one an earlier try left: "
                                   "move it away")
-        shutil.rmtree(part)
+        # .git goes last: a removal cut at any point leaves a directory that holds .git, or an empty one, which
+        # the next try still recognises as its own.
+        for entry in list(part.iterdir()):
+            if entry.name != ".git":
+                _remove(entry)
+        if (part / ".git").exists() or (part / ".git").is_symlink():
+            _remove(part / ".git")
+        part.rmdir()
     except OSError as e:
         raise SetupCloneError(f"{part}, left by an earlier try, cannot be removed: {e}") from None
+
+
+def _remove(entry: Path) -> None:
+    if entry.is_dir() and not entry.is_symlink():
+        shutil.rmtree(entry)
+    else:
+        entry.unlink()
 
 
 async def _has_branch(path: Path, branch: str, timeout: float) -> bool:

@@ -529,6 +529,35 @@ async def test_recover_then_retry_continues_a_cut_setup(tmp_path, monkeypatch):
     await svc.aclose()
 
 
+async def _killed_after_the_renames(rig, svc) -> None:
+    """A write whose files are live, then the record as it was before its save of `written`."""
+    await in_review(svc)
+    await svc.write({"APP_KEY": "k1"})
+    record = svc.store.get("acme", "app")
+    record.state, record.files_written = "review", []
+    svc.store.save(record)
+
+
+async def test_recover_takes_a_review_whose_files_are_live_as_written(svc, rig):
+    await _killed_after_the_renames(rig, svc)
+    files = svc.preview()["files"]
+    again = rig.service()
+    again.recover()
+    view = again.view()
+    assert (view["state"], view["error"], view["files_written"]) == ("written", "", files)
+    assert view["env_added"] == [*SECRET_VARS, "APP_KEY"]
+    assert "APP_KEY" in read_existing_vars(rig.env) and rig.environ["APP_KEY"] == "k1"
+
+
+async def test_discard_of_a_review_whose_files_are_live_is_refused(svc, rig):
+    await _killed_after_the_renames(rig, svc)
+    before = rig.env.read_bytes()
+    with pytest.raises(SetupRefused) as e:
+        await svc.discard()
+    assert e.value.code == "state" and e.value.detail == {"state": "review"}
+    assert rig.env.read_bytes() == before and svc.view() is not None
+
+
 # --- busy and left on the host ---
 
 async def test_busy_names_a_clone_a_draft_or_a_write_under_way(svc, rig):

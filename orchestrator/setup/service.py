@@ -190,12 +190,21 @@ class SetupService:
     def _template(self) -> str:
         return (self._repo_root / TEMPLATE).read_text(encoding="utf-8")
 
+    def _files_live(self, record: SetupRecord) -> bool:
+        """A record in review whose every file is already in the live config directory: a write was cut after its
+        final renames, before the record was saved as written."""
+        return record.state == "review" and all((self._config_dir / f).exists() for f in files_to_write(record))
+
     def recover(self) -> None:
-        """Settle what a restart cut: a clone or a draft becomes its failed state; a write's build variables, which
-        the record names before the write adds them, are taken back."""
+        """Settle what a restart cut: a clone or a draft becomes its failed state; a write cut after its renames is
+        written, its build variables kept; a write cut before them has its build variables, which the record names
+        before the write adds them, taken back."""
         self.store.recover()
         record = self.store.active()
-        if record is not None and record.state == "review" and record.build_env_added:
+        if record is not None and self._files_live(record):
+            record.state, record.error, record.files_written = "written", "", files_to_write(record)
+            self.store.save(record)
+        elif record is not None and record.state == "review" and record.build_env_added:
             self._take_back(record.build_env_added)
             record.build_env_added, record.error = [], _WRITE_CUT
             self.store.save(record)
@@ -432,6 +441,8 @@ class SetupService:
 
     async def discard(self) -> None:
         record = self._active(_BEFORE_WRITTEN)
+        if self._files_live(record):      # its files are live: taking its variables back would break them
+            raise SetupRefused("state", state=record.state)
         self._discarding = True      # one discard at a time; every other step is refused meanwhile
         try:
             await self._cancel()

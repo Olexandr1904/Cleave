@@ -6,6 +6,7 @@ import pytest
 import orchestrator.setup.clone as clone_module
 from orchestrator.reviewer.commands import CommandResult, run_command
 from orchestrator.setup.clone import SetupCloneError, checkout_dir, clone_checkout
+from orchestrator.skillflow.checkout import CheckoutError, SkillCheckout
 
 SECRET = "forge-secret-1"
 
@@ -143,6 +144,75 @@ async def test_a_half_made_clone_does_not_block_the_next_try(origin, path, left)
         (part / "half.txt").write_text("half")
     assert await clone(path, origin[2]) is True
     assert not part.exists() and not (path / "half.txt").exists()
+
+
+async def test_a_leftover_holding_only_git_is_cleaned(origin, path):
+    # The state a kill late in the cleanup leaves: the work tree gone, .git still there.
+    part = path.with_name(path.name + ".setup-clone")
+    part.mkdir(parents=True)
+    subprocess.run(["git", "init", str(part)], check=True, capture_output=True)
+    assert await clone(path, origin[2]) is True
+    assert not part.exists()
+
+
+async def test_a_cleanup_cut_part_way_leaves_a_leftover_the_next_try_still_owns(origin, path, monkeypatch):
+    part = path.with_name(path.name + ".setup-clone")
+    part.mkdir(parents=True)
+    subprocess.run(["git", "init", str(part)], check=True, capture_output=True)
+    for name in ("a", "b", "c"):
+        (part / name).mkdir()
+        (part / name / "f.txt").write_text(name)
+    real_rmtree, cut = clone_module.shutil.rmtree, []
+
+    def rmtree_cut_once(target, *args, **kwargs):
+        if Path(target).name == "b" and not cut:
+            cut.append(target)
+            raise OSError("killed")
+        return real_rmtree(target, *args, **kwargs)
+    monkeypatch.setattr(clone_module.shutil, "rmtree", rmtree_cut_once)
+    with pytest.raises(SetupCloneError):
+        await clone(path, origin[2])
+    assert cut and (part / ".git").is_dir()
+    assert await clone(path, origin[2]) is True
+    assert not part.exists()
+
+
+async def test_a_failed_fetch_of_an_existing_clone_keeps_its_own_error(origin, path, monkeypatch):
+    await clone(path, origin[2])
+
+    async def failed_fetch(self):
+        raise CheckoutError("git fetch failed: fatal: Authentication failed")
+    monkeypatch.setattr(SkillCheckout, "prepare", failed_fetch)
+    with pytest.raises(SetupCloneError) as e:
+        await clone(path, origin[2], branch="nope")
+    assert str(e.value) == "git fetch failed: fatal: Authentication failed"
+
+
+async def test_a_checkout_that_cannot_move_to_a_missing_branch_says_no_branch(origin, path, monkeypatch):
+    await clone(path, origin[2])
+
+    async def cannot_move(self):
+        raise CheckoutError(f"the skill checkout could not move to origin/{self.base_branch}: git checkout failed")
+    monkeypatch.setattr(SkillCheckout, "prepare", cannot_move)
+    with pytest.raises(SetupCloneError) as e:
+        await clone(path, origin[2], branch="nope")
+    assert str(e.value) == "the forge has no branch 'nope'"
+
+
+async def test_a_failed_rename_into_place_is_reported_and_the_next_try_succeeds(origin, path, monkeypatch):
+    real_rename, failed = clone_module.os.rename, []
+
+    def rename_fails_once(src, dst):
+        if not failed:
+            failed.append(dst)
+            raise OSError(13, "Permission denied")
+        return real_rename(src, dst)
+    monkeypatch.setattr(clone_module.os, "rename", rename_fails_once)
+    with pytest.raises(SetupCloneError) as e:
+        await clone(path, origin[2])
+    assert str(path) in str(e.value) and "Permission denied" in str(e.value)
+    assert e.value.made is False and not path.exists()
+    assert await clone(path, origin[2]) is True
 
 
 async def test_a_leftover_that_is_not_a_half_made_clone_is_not_touched(origin, path):

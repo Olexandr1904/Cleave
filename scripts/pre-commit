@@ -4,7 +4,7 @@
 # without updating a feature doc in docs/features/.
 #
 
-TRACKED_DIRS="agents/ orchestrator/ integrations/ workflows/ tasks/ checklists/"
+TRACKED_DIRS="orchestrator/ integrations/"
 TRACKED_FILES="main.py"
 FEATURE_DOCS_DIR="docs/features/"
 

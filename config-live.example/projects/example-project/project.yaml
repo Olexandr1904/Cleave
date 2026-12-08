@@ -40,9 +40,3 @@ parallelism:
 
 defaults:
   poll_interval_seconds: 300
-  max_iterations:
-    scope_guard: 3
-    fix: 3
-    qa: 2
-    dev: 2
-  pr_comment_fetch_delay_minutes: 30

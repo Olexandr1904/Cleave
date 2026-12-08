@@ -45,3 +45,8 @@ def test_each_staged_key_is_named_with_its_file(tmp_path):
 def test_a_file_that_cannot_be_read_names_nothing(tmp_path):
     write(tmp_path, "telegram: [unclosed\n")
     assert obsolete_keys(str(tmp_path)) == []
+
+
+def test_the_example_config_has_no_obsolete_key():
+    from pathlib import Path
+    assert obsolete_keys(str(Path(__file__).resolve().parents[2] / "config-live.example")) == []

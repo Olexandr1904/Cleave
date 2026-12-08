@@ -26,8 +26,6 @@ git:
   depth: 1
 
 architecture:
-  # Optional path to an architecture rules file agents must follow.
-  rules_file: "docs/arch-rules.md"
   # Files/dirs agents must never modify.
   protected_files:
     - ".github/"
@@ -57,20 +55,6 @@ helpers:
   create_jira_ticket: ""
 
 jira_repo_label: "example-repo"
-
-pr_description_template: |
-  ## {ticket_id}
-
-  Automated PR created by Cleave pipeline.
-
-  **Jira:** ${JIRA_URL}/browse/{ticket_id}
-
-  ### Checklist
-  - [x] Implementation plan followed
-  - [x] Scope guard passed
-  - [x] QA gates passed (tests, lint, build)
-  - [ ] Code review
-  - [ ] Human merge
 
 parallelism:
   max_concurrent_tickets: 2
@@ -115,15 +99,13 @@ reviewer:
     dry_run_flag: "--dry-run"
     confirm_flag: "--yes"
 
-# Optional: the skill flow, which works a ticket in one `claude` session running a skill, Cleave's own or the
-# repo's (docs/skill-flow.md). Validated only when ticket_flow is both or skill. both: beside the staged flow,
-# compared, GitHub repos only. skill: the skill flow alone, GitHub or GitLab (an https URL; see the doc's GitLab
-# section). A skill name without `cleave:` is the repo's own skill (fix-this, say); environment_file is needed only
-# when a name is Cleave's.
+# The skill flow, which works a ticket in one `claude` session running a skill, Cleave's own or the repo's
+# (docs/skill-flow.md). A repo with this section is served, GitHub or GitLab (an https URL; see the doc's GitLab
+# section); one without it is loaded (its reviewer works) and its tickets are not worked. A skill name without
+# `cleave:` is the repo's own skill (fix-this, say); environment_file is needed only when a name is Cleave's.
 # environment_file names a file this example does not have: create it beside this YAML as a copy of
 # plugins/cleave/skills/fix-this/environment.example.md, filled in for the repo. It is given to the session
 # whole: no secret in it.
-# ticket_flow: both            # staged (default) | both | skill
 # skill_flow:
 #   bug_skill: cleave:fix-this          # Cleave's skill for bug tickets (the default: may be left out)
 #   task_skill: cleave:implement-this   # Cleave's skill for every other ticket (the default: may be left out)

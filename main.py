@@ -561,13 +561,17 @@ def _setup_service(
     )
 
 
-def _live_work(*, skill_store, reviewer_store, setup, staged: Callable[[], list[str]]) -> list[str]:
+def _live_work(*, skill_store, reviewer_store, setup, staged: Callable[[], list[str]], review_jobs=None) -> list[str]:
     """One line per thing in progress that a restart would cut: a skill run's turn or its gates (the plan reader
-    runs inside such a run), a review job, a post going out, a setup's clone, draft or write, a staged stage. A run
-    that waits for the operator, or is queued, survives a restart and is not named."""
+    runs inside such a run), a review job (running, or taken by `review_jobs`, the job runner, and not yet marked
+    running), a post going out, a setup's clone, draft or write, a staged stage. A run that waits for the operator,
+    or is queued, survives a restart and is not named."""
+    jobs = {job.id: job for job in reviewer_store.jobs_in_state("running")}
+    for job in review_jobs.in_flight() if review_jobs is not None else []:
+        jobs.setdefault(job.id, job)
     return [
         *(f"skill run {run.scope} {run.ticket_id} ({run.state})" for run in skill_store.in_states(("running", "gates"))),
-        *(f"review job {job.scope} #{job.number}" for job in reviewer_store.jobs_in_state("running")),
+        *(f"review job {job.scope} #{job.number}" for job in jobs.values()),
         *(f"a post to {post.scope} #{post.number}" for post in reviewer_store.posts_in_state("posting")),
         *setup.busy(),
         *staged(),
@@ -1469,7 +1473,7 @@ def main(argv: list[str] | None = None) -> int:
             staged = lambda: [f"staged stage {key}" for key in orchestrator._runtime._advancing]  # STAGED: goes with the staged flow's deletion
             restart_routes = build_restart_routes(
                 live=lambda: _live_work(skill_store=skill_store, reviewer_store=reviewer_store, setup=setup_service,
-                                        staged=staged),
+                                        staged=staged, review_jobs=review_jobs),
                 check=lambda: check_config(Path(args.config).absolute(), Path(__file__).parent / ".env",
                                            repo_root=Path(__file__).parent),
                 supervised=lambda: supervised(os.environ),

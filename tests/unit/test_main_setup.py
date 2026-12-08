@@ -4,6 +4,8 @@ from __future__ import annotations
 import inspect
 from pathlib import Path
 
+import pytest
+
 import main
 from config.schemas import GlobalConfig, TelegramConfig
 from dashboard.web import create_app
@@ -37,3 +39,15 @@ def test_the_prompt_has_no_orchestrator_mode():
     text = (ROOT / "agents" / "project-setup-agent.md").read_text()
     assert "orchestrator mode)" not in text.split("## Operation: List")[0].split("### The skill flow")[1]
     assert "meta/input.md" not in text
+
+
+@pytest.mark.parametrize("dry_run, recovered", [(False, 1), (True, 0)])
+def test_a_dry_run_settles_no_setup(tmp_path, monkeypatch, dry_run, recovered):
+    """recover() writes the record a restart cut: a dry run writes nothing."""
+    from orchestrator.setup.service import SetupService
+    from tests.unit.test_main_skillflow import _run_main
+
+    calls: list[str] = []
+    monkeypatch.setattr(SetupService, "recover", lambda self: calls.append("recover"))
+    _run_main(tmp_path, monkeypatch, dry_run=dry_run)
+    assert len(calls) == recovered

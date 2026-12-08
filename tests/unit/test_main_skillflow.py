@@ -9,6 +9,7 @@ import logging
 import re
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -366,9 +367,9 @@ def _repo_yaml(name: str, flow: str, token: str) -> str:
 
 def _run_main(tmp_path, monkeypatch, *, flow: str = "both", telegram: bool = True, dry_run: bool = False,
               tokenless_web: bool = False, language: str = "", web_flow: str = "both", real_intake: bool = False,
-              poll_interval: int = 300):
+              poll_interval: int = 300, dashboard: bool = False):
     """main() from start to shutdown, over a config with one project, acme, whose repo app has `flow` as its
-    ticket_flow and whose chat is 7 (in `language`, "": global.yaml's), and with the dashboard off. Each repo's tracker
+    ticket_flow and whose chat is 7 (in `language`, "": global.yaml's), and with the dashboard off unless `dashboard`. Each repo's tracker
     label is its id; the daemon polls every `poll_interval` s. With `tokenless_web`, a second repo, web, on `web_flow`
     but with no GitHub token. With `telegram`, a bot token and 42 as the global chat (no request is made). Returns what
     main built (the orchestrator, the daemon's loop as "loop" and its registry as "serving", the runner, the keeper,
@@ -388,7 +389,7 @@ def _run_main(tmp_path, monkeypatch, *, flow: str = "both", telegram: bool = Tru
     global_yaml = _MINIMAL_GLOBAL_YAML.format(
         ws=tmp_path / "ws", log=tmp_path / "log", db=tmp_path / "events.db", rv=tmp_path / "rv" / "reviewer.db",
     ).replace("poll_interval_seconds: 300", f"poll_interval_seconds: {poll_interval}", 1)
-    global_yaml += f"dashboard:\n  enabled: false\n  db_path: {tmp_path / 'events.db'}\n"
+    global_yaml += f"dashboard:\n  enabled: {str(dashboard).lower()}\n  db_path: {tmp_path / 'events.db'}\n"
     if telegram:
         global_yaml = global_yaml.replace("bot_token: ''", "bot_token: '123:not-a-real-bot-token'", 1)
         global_yaml = global_yaml.replace("default_chat_id: ''", "default_chat_id: '42'", 1)
@@ -1003,3 +1004,139 @@ def test_the_board_has_no_todo_without_a_served_repo_on_skill(tmp_path, monkeypa
         assert isinstance(board.kwargs["assigned"], AssignedStore)
     else:
         assert board.kwargs["assigned"] is None
+
+
+# --- what the dashboard reads of the start: which repos the skill flow serves, and why one is off ---
+
+
+def test_a_served_repo_is_reported_with_its_skills(tmp_path):
+    projects = projects_with(skill=["app"])
+    _skill_repos(projects, adapters_for(projects), tmp_path, dry_run=False, telegram=True)
+    assert main._skill_report == {"acme/app": {"served": True, "bugs": "cleave:fix-this (Cleave's)",
+                                               "tasks": "cleave:implement-this (Cleave's)"}}
+
+
+def _off_for(why: str):
+    """Projects and adapters whose repo acme/app is off for `why`."""
+    if why == "no forge token":
+        return projects_with(skill=["app"]), {}
+    if why == "a repo id two projects share":
+        beta = LoadedProject(repos={"app": _repo("app", "both", owner="beta-org", token="tok-beta")})
+        projects = {**projects_with(skill=["app"]), "beta": beta}
+        return projects, adapters_for(projects)
+    projects = {"acme": LoadedProject(repos={"app": _repo("app", "skill", chat="")})}
+    return projects, adapters_for(projects)
+
+
+@pytest.mark.parametrize("why", ["no forge token", "a repo id two projects share", "no Telegram chat"])
+def test_a_repo_that_is_off_is_reported_with_its_reason(tmp_path, capsys, why):
+    projects, adapters = _off_for(why)
+    _skill_repos(projects, adapters, tmp_path, dry_run=False, telegram=True)
+    assert main._skill_report["acme/app"] == {"served": False, "reason": why}
+    # The printed line is as before.
+    assert f"  Skill flow: off for acme/app ({why}); its tickets are not worked\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("kwargs, why", [({"dry_run": True, "telegram": True}, "dry-run"),
+                                         ({"dry_run": False, "telegram": False}, "no Telegram")])
+def test_with_no_telegram_every_asking_repo_is_reported_off(tmp_path, kwargs, why):
+    projects = projects_with(both=["app"], skill=["api"], staged=["web"])
+    _skill_repos(projects, adapters_for(projects), tmp_path, **kwargs)
+    assert main._skill_report == {"acme/app": {"served": False, "reason": why},
+                                  "acme/api": {"served": False, "reason": why}}
+
+
+def test_the_report_is_of_the_last_start_only(tmp_path):
+    projects = projects_with(skill=["app"])
+    _skill_repos(projects, adapters_for(projects), tmp_path, dry_run=False, telegram=True)
+    _skill_repos(projects_with(staged=["web"]), {}, tmp_path, dry_run=False, telegram=True)
+    assert main._skill_report == {}
+
+
+class _Stores:
+    """The stores _live_work asks, holding the given rows; any state not given has none."""
+
+    def __init__(self, runs=(), jobs=(), posts=()) -> None:
+        self.runs, self.jobs, self.posts = list(runs), list(jobs), list(posts)
+
+    def in_states(self, states):
+        return [r for r in self.runs if r.state in states]
+
+    def jobs_in_state(self, state):
+        return [j for j in self.jobs if j.state == state]
+
+    def posts_in_state(self, state):
+        return [p for p in self.posts if p.state == state]
+
+
+def _live(stores: _Stores, *, busy=(), staged=()) -> list[str]:
+    return main._live_work(skill_store=stores, reviewer_store=stores,
+                           setup=SimpleNamespace(busy=lambda: list(busy)), staged=lambda: list(staged))
+
+
+def test_live_work_names_each_thing_in_progress():
+    stores = _Stores(
+        runs=[SimpleNamespace(scope="acme/app", ticket_id="ACME-1", state="gates"),
+              SimpleNamespace(scope="acme/app", ticket_id="ACME-2", state="running")],
+        jobs=[SimpleNamespace(scope="acme/app", number=7, state="running"),
+              SimpleNamespace(scope="acme/app", number=8, state="queued")],
+        posts=[SimpleNamespace(scope="acme/app", number=9, state="posting"),
+               SimpleNamespace(scope="acme/app", number=10, state="posted")],
+    )
+    assert _live(stores, busy=["the setup of acme/app (cloning)"], staged=["staged stage acme/app/ACME-3"]) == [
+        "skill run acme/app ACME-1 (gates)", "skill run acme/app ACME-2 (running)",
+        "review job acme/app #7", "a post to acme/app #9",
+        "the setup of acme/app (cloning)", "staged stage acme/app/ACME-3",
+    ]
+
+
+@pytest.mark.parametrize("state", ["queued", "deferred", "waiting", "interrupted", "stopped", "pr_open"])
+def test_waiting_and_queued_runs_are_not_live(state):
+    assert _live(_Stores(runs=[SimpleNamespace(scope="acme/app", ticket_id="ACME-1", state=state)])) == []
+
+
+def test_the_restarts_shutdown_stops_each_loop_that_takes_work_then_the_daemon(tmp_path, monkeypatch):
+    """The dashboard's restart is handed the daemon's live work, start time and report, and a shutdown that sets the
+    stop event of every loop that starts work by itself before it shuts the daemon's loop down."""
+    import uvicorn
+
+    import dashboard.daemon_restart as restart_module
+    import dashboard.web as web_module
+
+    handed: dict = {}
+    tasks: dict = {}
+    seen: dict = {}
+    start_skill = main._start_skill
+
+    def keep_tasks(*args, **kwargs):
+        tasks.update(start_skill(*args, **kwargs))
+        return tasks
+
+    def create_app(*args, **kwargs):
+        shutdown = kwargs["restart_routes"]["shutdown"]
+        seen["before"] = {name: stop.is_set() for name, (_, stop) in tasks.items()}
+        shutdown()
+        seen["after"] = {name: stop.is_set() for name, (_, stop) in tasks.items()}
+        return object()
+
+    class NoServer:
+        def __init__(self, config):
+            self.should_exit = False
+
+        async def serve(self):
+            return None
+
+    monkeypatch.setattr(main, "_start_skill", keep_tasks)
+    monkeypatch.setattr(restart_module, "build_restart_routes", lambda **kwargs: handed.update(kwargs) or handed)
+    monkeypatch.setattr(web_module, "create_app", create_app)
+    monkeypatch.setattr(uvicorn, "Server", NoServer)
+    _, built, _ = _run_main(tmp_path, monkeypatch, flow="skill", dashboard=True)
+
+    assert set(seen["before"]) == {"Skill runs", "Ticket scan", "Assigned poll", "Comparisons"}
+    assert not any(seen["before"].values()) and all(seen["after"].values())
+    assert built["loop"].shutdown_event.is_set()
+    assert handed["live"]() == []
+    assert handed["served"]() == {"acme/app": {"served": True, "bugs": "fix-this (the repo's own)",
+                                               "tasks": "implement-this (the repo's own)"}}
+    assert handed["started_at"] < datetime.now(timezone.utc).isoformat()
+    assert handed["supervised"]() in (True, False)

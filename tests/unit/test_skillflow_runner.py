@@ -1077,3 +1077,22 @@ async def test_the_worktree_line_of_the_sweep_is_not_shown(tmp_path):
     await rig.runner.sweep_dropped(); await rig.runner.flush_outbox()
     assert "worktree left at" in rig.notifier.sent[-1].text
     assert rig.store.run(run.id).shown == {"text": stop.text, "at": NOW}
+
+async def test_the_runner_takes_no_run_once_its_stop_is_set_during_the_outbox(tmp_path):
+    """The restart sets the stop event while the outbox goes out: the queued run is not taken, to be cut."""
+    rig = Rig(tmp_path, texts=[RESULT])
+    run_id = rig.store.in_states(("queued",))[0].id
+    stop = asyncio.Event()
+    asked: list[str] = []
+
+    async def flush():
+        stop.set()
+
+    def next_run():
+        asked.append("next_run")
+        return None
+
+    rig.runner.flush_outbox = flush
+    rig.runner.next_run = next_run
+    await asyncio.wait_for(rig.runner.loop(stop), 5)
+    assert asked == [] and rig.store.run(run_id).state == "queued"

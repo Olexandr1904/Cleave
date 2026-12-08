@@ -285,6 +285,8 @@ class JobRunner:
             while not stop.is_set():
                 try:
                     await self.resend_unsent()
+                    if stop.is_set():  # a restart's stop, set while the messages went out: no job is started
+                        break
                     if not self._start_jobs() and not self._in_flight:
                         await self._sweep()
                 except Exception as e:

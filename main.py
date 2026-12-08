@@ -13,6 +13,7 @@ import logging
 import os
 import sys
 from collections.abc import Awaitable, Coroutine, Mapping
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
@@ -191,10 +192,16 @@ def _skill_chat_id(repo_cfg: RepoConfig, global_chat_id: str) -> str:
     return repo_cfg.telegram.default_chat_id or global_chat_id
 
 
+# What the last start served, for the dashboard: "<project>/<repo>" -> {"served": True, "bugs": ..., "tasks": ...}
+# or {"served": False, "reason": ...}, for each repo that asked for the skill flow. Filled by _skill_repos.
+_skill_report: dict[str, dict] = {}
+
+
 def _skill_off(project_id: str, repo_id: str, repo_cfg: RepoConfig, why: str) -> None:
     """The startup line of a repo the skill flow cannot serve. A repo on skill always gets one: the
     staged poll leaves its tickets alone too, so no flow works them. A repo on both only for want of
-    a chat, as before: its tickets are still the staged flow's."""
+    a chat, as before: its tickets are still the staged flow's. The reason goes into _skill_report."""
+    _skill_report[scope_of(project_id, repo_id)] = {"served": False, "reason": why}
     if repo_cfg.ticket_flow == "skill":
         print(f"  Skill flow: off for {project_id}/{repo_id} ({why}); its tickets are not worked")
     elif why == "no Telegram chat":
@@ -221,7 +228,9 @@ def _skill_repos(
     own is skipped with a warning, and a line (_skill_off). A dry run gets none, and nor does a
     daemon without Telegram: a run nobody could be told about is never made; a line says the skill
     flow is off when a repo asked for it, and that no flow works the tickets of a repo on skill.
+    Each repo that asked is in _skill_report, served or off with its reason.
     """
+    _skill_report.clear()
     wanted = [(project_id, repo_id, repo_cfg) for project_id, project in projects.items()
               for repo_id, repo_cfg in project.repos.items()
               if repo_cfg.ticket_flow in ("both", "skill")]
@@ -232,9 +241,11 @@ def _skill_repos(
                 if any(repo_cfg.ticket_flow == "skill" for _, _, repo_cfg in wanted) else "")
     if dry_run:
         print(f"  Skill flow: off (dry-run){unworked}")
+        _skill_report.update({scope_of(p, r): {"served": False, "reason": "dry-run"} for p, r, _ in wanted})
         return []
     if not telegram:
         print(f"  Skill flow: off (no Telegram){unworked}")
+        _skill_report.update({scope_of(p, r): {"served": False, "reason": "no Telegram"} for p, r, _ in wanted})
         return []
 
     from config.skill_forge import clone_target
@@ -279,6 +290,8 @@ def _skill_repos(
         flow = repo_cfg.skill_flow
         print(f"  Skill flow {project_id}/{repo_id}: bugs {_whose(flow.bug_skill)}, "
               f"tasks {_whose(flow.task_skill)}")
+        _skill_report[scope_of(project_id, repo_id)] = {
+            "served": True, "bugs": _whose(flow.bug_skill), "tasks": _whose(flow.task_skill)}
     return repos
 
 
@@ -548,6 +561,19 @@ def _setup_service(
     )
 
 
+def _live_work(*, skill_store, reviewer_store, setup, staged: Callable[[], list[str]]) -> list[str]:
+    """One line per thing in progress that a restart would cut: a skill run's turn or its gates (the plan reader
+    runs inside such a run), a review job, a post going out, a setup's clone, draft or write, a staged stage. A run
+    that waits for the operator, or is queued, survives a restart and is not named."""
+    return [
+        *(f"skill run {run.scope} {run.ticket_id} ({run.state})" for run in skill_store.in_states(("running", "gates"))),
+        *(f"review job {job.scope} #{job.number}" for job in reviewer_store.jobs_in_state("running")),
+        *(f"a post to {post.scope} #{post.number}" for post in reviewer_store.posts_in_state("posting")),
+        *setup.busy(),
+        *staged(),
+    ]
+
+
 async def _stop_background(
     background: dict[str, tuple[asyncio.Task | None, asyncio.Event]], timeout: float,
 ) -> None:
@@ -640,6 +666,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     """Main entry point."""
+    started_at = datetime.now(timezone.utc).isoformat()
     args = parse_args(argv)
 
     version = get_version()
@@ -1136,7 +1163,8 @@ def main(argv: list[str] | None = None) -> int:
     # The dashboard wizard's setups: one a restart cut is settled before the dashboard serves.
     setup_service = _setup_service(global_config, config_dir=args.config, skill_dir=skill_dir, llm=llm,
                                    read_model=_read_model, secret_paths=secret_paths)
-    setup_service.recover()
+    if not args.dry_run:   # a dry run writes nothing
+        setup_service.recover()
     skill_runner = None
     skill_intake = None
     skill_replies = None
@@ -1300,8 +1328,6 @@ def main(argv: list[str] | None = None) -> int:
     command_handler = None
     reviewer_replies = None
     if notifier is not None:
-        from datetime import datetime, timezone
-
         from integrations.telegram.command_handler import CommandHandler
         from integrations.telegram.intent_parser import IntentParser
         from integrations.telegram.telegram_adapter import TelegramAdapter
@@ -1430,6 +1456,28 @@ def main(argv: list[str] | None = None) -> int:
                 from orchestrator.ticket_announce import TicketAnnouncer
                 ticket_announcer = TicketAnnouncer(notifier, orchestrator._get_chat_id, _language_of)
 
+            from dashboard.daemon_restart import build_restart_routes, supervised
+            from orchestrator.setup.write import check_config
+
+            def _restart_shutdown() -> None:
+                """The restart's shutdown: every loop that starts work by itself is stopped first, so none takes
+                work in the moments before _run_all's finally stops it; then the daemon's loop, as by a SIGTERM."""
+                for _, stop in (*reviewer_tasks.values(), *skill_tasks.values()):
+                    stop.set()
+                loop.shutdown()
+
+            staged = lambda: [f"staged stage {key}" for key in orchestrator._runtime._advancing]  # STAGED: goes with the staged flow's deletion
+            restart_routes = build_restart_routes(
+                live=lambda: _live_work(skill_store=skill_store, reviewer_store=reviewer_store, setup=setup_service,
+                                        staged=staged),
+                check=lambda: check_config(Path(args.config).absolute(), Path(__file__).parent / ".env",
+                                           repo_root=Path(__file__).parent),
+                supervised=lambda: supervised(os.environ),
+                shutdown=_restart_shutdown,
+                started_at=started_at,
+                served=lambda: dict(_skill_report),
+            )
+
             app = create_app(
                 event_bus, event_store,
                 workspace_base_dir=global_config.workspaces.base_dir,
@@ -1450,6 +1498,7 @@ def main(argv: list[str] | None = None) -> int:
                 allowed_hosts=global_config.dashboard.allowed_hosts,
                 wake=lambda: loop.wake(),
                 setup=setup_service,
+                restart_routes=restart_routes,
                 ticket_announcer=ticket_announcer,
                 # The layer the replies run their commands through: one Posting for both channels.
                 reviewer_actions=reviewer_actions,

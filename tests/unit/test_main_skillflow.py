@@ -47,7 +47,6 @@ from orchestrator.switches import Switches
 from orchestrator.tg_live import LiveMessages
 from tests.unit.test_main_startup import _MINIMAL_GLOBAL_YAML
 from tests.unit.test_skillflow_intake import FakeTracker
-from workspace.workspace import Stage
 
 NOW = "2026-11-17T10:00:00+00:00"
 
@@ -75,8 +74,9 @@ def test_build_slot_is_the_runtimes_semaphore(orch):
 
 
 def _repo(name: str, flow: str, *, owner: str = "acme-org", token: str | None = None, chat: str = "7") -> RepoConfig:
-    """A GitHub repo whose project's Telegram chat is `chat` (the loader copies the project's chat into each repo)."""
-    cfg = RepoConfig(ticket_flow=flow, telegram=TelegramConfig(default_chat_id=chat))
+    """A GitHub repo whose project's Telegram chat is `chat` (the loader copies the project's chat into each repo); on
+    "staged" it has no skill_flow section, on "both" or "skill" it has one."""
+    cfg = RepoConfig(ticket_flow=flow, telegram=TelegramConfig(default_chat_id=chat), skill_flow_set=flow != "staged")
     github = GitHubConfig(token=f"tok-{name}" if token is None else token, owner=owner, repo=f"acme-{name}")
     cfg.vcs = VCSConfig(provider="github", default_branch="develop", github=github)
     return cfg
@@ -112,13 +112,11 @@ def test_skill_flow_off(tmp_path, capsys, kwargs, line):
 
 @pytest.mark.parametrize("kwargs, why", [({"dry_run": True, "telegram": True}, "dry-run"),
                                          ({"dry_run": False, "telegram": False}, "no Telegram")])
-@pytest.mark.parametrize("skill, end", [((), ""), (("api",), "; tickets of repos on skill are not worked")])
-def test_the_off_line_says_when_a_skill_repos_tickets_are_worked_by_no_flow(tmp_path, capsys, kwargs, why, skill,
-                                                                            end):
-    """The staged poll leaves a repo on skill alone: with the skill flow off, no flow works its tickets."""
-    projects = projects_with(both=["app"], skill=skill)
+def test_the_off_line_says_the_repos_tickets_are_worked_by_no_flow(tmp_path, capsys, kwargs, why):
+    """With the skill flow off, no flow works the tickets of a repo with a section."""
+    projects = projects_with(both=["app"])
     assert _skill_repos(projects, adapters_for(projects), tmp_path, **kwargs) == []
-    assert capsys.readouterr().out == f"  Skill flow: off ({why}){end}\n"
+    assert capsys.readouterr().out == f"  Skill flow: off ({why}); tickets of repos on skill are not worked\n"
 
 
 def test_nothing_is_printed_without_a_both_repo(tmp_path, capsys):
@@ -139,7 +137,8 @@ def test_a_repo_without_a_telegram_chat_is_skipped(tmp_path, capsys, caplog):
     with caplog.at_level(logging.WARNING, logger="main"):
         repos = _skill_repos(projects, adapters_for(projects), tmp_path, dry_run=False, telegram=True)
     assert [r.scope for r in repos] == ["acme/web"]
-    assert "  Skill flow: off for acme/app (no Telegram chat)\n" in capsys.readouterr().out
+    assert ("  Skill flow: off for acme/app (no Telegram chat); its tickets are not worked\n"
+            in capsys.readouterr().out)
     assert "acme/app" in caplog.text and "Telegram chat" in caplog.text
 
     # The global chat is a chat too.
@@ -223,24 +222,13 @@ def _unservable(flow: str, missing: str) -> dict[str, LoadedProject]:
 @pytest.mark.parametrize("missing, why", [("token", "no forge token"), ("chat", "no Telegram chat"),
                                           ("unique id", "a repo id two projects share")])
 def test_a_skill_repo_that_cannot_be_served_says_its_tickets_are_not_worked(tmp_path, capsys, caplog, missing, why):
-    """The staged poll leaves a skill repo's tickets alone: when the skill flow does too, no flow works them."""
+    """When the skill flow cannot serve a repo with a section, no flow works its tickets."""
     projects = _unservable("skill", missing)
     with caplog.at_level(logging.WARNING, logger="main"):
         repos = _skill_repos(projects, adapters_for(projects), tmp_path, dry_run=False, telegram=True)
     assert "acme/app" not in [r.scope for r in repos]
     assert f"  Skill flow: off for acme/app ({why}); its tickets are not worked\n" in capsys.readouterr().out
     assert "acme/app" in caplog.text and "not run" in caplog.text
-
-
-@pytest.mark.parametrize("missing, out", [
-    ("token", ""), ("chat", "  Skill flow: off for acme/app (no Telegram chat)\n"),
-    # beta/app is served: its line names its skills.
-    ("unique id", "  Skill flow beta/app: bugs cleave:fix-this (Cleave's), tasks cleave:implement-this (Cleave's)\n")])
-def test_a_both_repo_that_cannot_be_served_keeps_its_lines(tmp_path, capsys, missing, out):
-    """Its tickets are still the staged flow's."""
-    projects = _unservable("both", missing)
-    _skill_repos(projects, adapters_for(projects), tmp_path, dry_run=False, telegram=True)
-    assert capsys.readouterr().out == out
 
 
 @pytest.mark.parametrize("bug, task, line", [
@@ -356,7 +344,8 @@ def _repo_yaml(name: str, flow: str, token: str) -> str:
         "repo": {"id": name, "name": f"acme-{name}"},
         "vcs": {"provider": "github", "default_branch": "develop",
                 "github": {"token": token, "owner": "acme-org", "repo": f"acme-{name}"}},
-        "ticket_flow": flow, "skill_flow": _SKILL_FLOW, "tracker_label": name,
+        "ticket_flow": flow, "tracker_label": name,
+        **({} if flow == "staged" else {"skill_flow": _SKILL_FLOW}),
     })
 
 
@@ -477,7 +466,7 @@ def test_main_wires_the_skill_flow(tmp_path, monkeypatch, capsys):
     assert orch._skill_intake is intake
     _, runs_dir, chat_id_for = intake.args
     assert runs_dir == kwargs["runs_dir"]
-    assert set(intake.kwargs) == {"wake", "serves", "default_model", "staged_dir", "staged_active",
+    assert set(intake.kwargs) == {"wake", "serves", "default_model",
                                   "project_repos"}
     assert list(intake.kwargs["project_repos"]("acme")) == ["app"]
     assert intake.kwargs["wake"] == runner.wake
@@ -497,8 +486,9 @@ def test_main_wires_the_skill_flow(tmp_path, monkeypatch, capsys):
     assert actions._store is store and actions._chat is chat and actions._wake == runner.wake
     assert actions._language_of("acme/app") == "uk"
     SkillReplies(*replies.args, **replies.kwargs)
-    # The runner recovered at once, looped once the first credential round was done and stopped by its event.
-    assert stopped == ["Credential health", "Skill runs"]
+    # The runner recovered at once, looped once the first credential round was done and stopped by its event; the
+    # label scan and the To do column's poll run beside it for the served repo.
+    assert stopped == ["Credential health", "Skill runs", "Ticket scan", "Assigned poll"]
     assert runner.started == 1 and [s.is_set() for s in runner.stops] == [True]
 
 
@@ -530,8 +520,9 @@ def test_main_builds_nothing_without_a_both_repo(tmp_path, monkeypatch, capsys):
     assert stopped == ["Credential health"]
 
 
-@pytest.mark.parametrize("telegram, dry_run, line", [(False, False, "  Skill flow: off (no Telegram)\n"),
-                                                     (True, True, "  Skill flow: off (dry-run)\n")])
+@pytest.mark.parametrize("telegram, dry_run, line", [
+    (False, False, "  Skill flow: off (no Telegram); tickets of repos on skill are not worked\n"),
+    (True, True, "  Skill flow: off (dry-run); tickets of repos on skill are not worked\n")])
 def test_main_skill_flow_off(tmp_path, monkeypatch, capsys, telegram, dry_run, line):
     """A run nobody could be told about, or one a dry run would make, is never created: no intake is attached."""
     _, built, stopped = _run_main(tmp_path, monkeypatch, telegram=telegram, dry_run=dry_run)
@@ -645,7 +636,7 @@ def _tickets_set(tmp_path, **states: str) -> None:
         switches.set("tickets", state, scope=scope)
 
 
-def test_main_starts_the_ticket_scan_only_with_a_skill_repo(tmp_path, monkeypatch, capsys):
+def test_main_starts_the_ticket_scan_with_a_served_repo(tmp_path, monkeypatch, capsys):
     _, built, stopped = _run_main(tmp_path, monkeypatch, flow="skill", poll_interval=77)
     orch, scan, runner, handler = built["orchestrator"], built["scan"], built["runner"], built["handler"]
     projects, tracker_for, intake, store, served = scan.args
@@ -661,10 +652,10 @@ def test_main_starts_the_ticket_scan_only_with_a_skill_repo(tmp_path, monkeypatc
     assert scan.started == 0 and [s.is_set() for s in scan.stops] == [True]
     assert "  Skill flow: 1 repo(s)\n" in capsys.readouterr().out
 
-    # Only repos on both; and a repo on skill the skill flow cannot serve has no scan either.
+    # A repo that says ticket_flow both is served and scanned like any; one the flow cannot serve is not scanned.
     _, built, stopped = _run_main(tmp_path, monkeypatch, flow="both", tokenless_web=True, web_flow="skill")
     assert [r.scope for r in built["runner"].args[0]] == ["acme/app"]
-    assert "scan" not in built and "Ticket scan" not in stopped
+    assert built["scan"].args[4] == frozenset({"acme/app"}) and "Ticket scan" in stopped
     assert "  Skill flow: off for acme/web (no forge token); its tickets are not worked\n" in capsys.readouterr().out
 
 
@@ -709,11 +700,11 @@ def test_analyze_is_the_staged_paths_without_the_skill_flow(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("kwargs, manual", [
-    ({"flow": "both"}, False),                                               # the skill flow on, no repo on skill
-    ({"flow": "both", "tokenless_web": True, "web_flow": "skill"}, False),   # a repo on skill it cannot serve
+    ({"flow": "both"}, True),
+    ({"flow": "both", "tokenless_web": True, "web_flow": "skill"}, True),   # web cannot be served, app is
     ({"flow": "skill"}, True),
 ])
-def test_analyze_goes_through_the_skill_flow_only_with_a_served_repo_on_skill(tmp_path, monkeypatch, kwargs, manual):
+def test_analyze_goes_through_the_skill_flow_with_a_served_repo(tmp_path, monkeypatch, kwargs, manual):
     """Elsewhere every key is the staged path's, which looks it up itself: a second lookup would only double the tracker
     calls."""
     _, built, _ = _run_main(tmp_path, monkeypatch, **kwargs)
@@ -738,14 +729,13 @@ def test_analyze_asks_the_tracker_of_a_project_added_by_hot_reload(tmp_path, mon
     assert asyncio.run(built["handler"]._analyze_callback(["ACME-7"])) == {"valid": ["ACME-7"], "invalid": []}
 
 
-def test_the_scan_leaves_a_ticket_the_staged_flow_worked(tmp_path, monkeypatch):
-    """The day app moves from both to skill, the tickets the staged flow worked still carry their label: the scan
-    skips each one whose workspace directory is on disk, for good, and takes a new one with the daemon's model."""
+def test_a_staged_directory_on_disk_no_longer_keeps_a_ticket_out(tmp_path, monkeypatch):
+    """The label scan takes a labelled ticket whatever the staged flow left on disk; a skip row from before holds."""
     _, built, _ = _run_main(tmp_path, monkeypatch, flow="skill", real_intake=True)
     intake, repo_cfg = built["intake"], built["orchestrator"]._projects["acme"].repos["app"]
     (tmp_path / "ws" / "acme" / "app" / "tickets" / "ACME-1").mkdir(parents=True)   # global.yaml's workspaces.base_dir
-    with closing(sqlite3.connect(tmp_path / "events.db")) as conn, conn:
-        conn.execute("UPDATE settings SET value = 'claude-haiku-5-5' WHERE key = 'model'")   # the dashboard's pick
+    store = built["runner"].args[1]   # the one skill store
+    store.add_skip("acme/app", "ACME-2", "worked by the staged flow", NOW)
     tracker = FakeTracker()
     tracker.tickets = {key: _ticket(key, "app") for key in ("ACME-1", "ACME-2")}
 
@@ -753,41 +743,8 @@ def test_the_scan_leaves_a_ticket_the_staged_flow_worked(tmp_path, monkeypatch):
         return [await intake.take(tracker.tickets[key], "acme", "app", repo_cfg, tracker, explicit=False)
                 for key in ("ACME-1", "ACME-2")]
 
-    old, new = asyncio.run(scan())
-    store = built["runner"].args[1]   # the one skill store
-    assert (old.run, old.reason) == (None, "skipped: worked by the staged flow")
-    assert store.has_skip("acme/app", "ACME-1") and store.runs_for_ticket("acme/app", "ACME-1") == []
-    assert ("get_ticket", "ACME-1") not in tracker.calls
-    assert (new.run.ticket_id, new.run.standalone, new.run.model) == ("ACME-2", True, "claude-haiku-5-5")
-
-
-def test_the_scan_leaves_a_ticket_the_staged_flow_worked_under_another_repo(tmp_path, monkeypatch):
-    """ACME-1 carries the labels of web and app; the staged flow worked it under web, the scan routes it to app."""
-    _, built, _ = _run_main(tmp_path, monkeypatch, flow="skill", real_intake=True, tokenless_web=True,
-                            web_flow="staged")
-    intake, repo_cfg = built["intake"], built["orchestrator"]._projects["acme"].repos["app"]
-    (tmp_path / "ws" / "acme" / "web" / "tickets" / "ACME-1").mkdir(parents=True)
-    tracker = FakeTracker()
-    tracker.tickets["ACME-1"] = _ticket("ACME-1", "app", "web")
-
-    taken = asyncio.run(intake.take(tracker.tickets["ACME-1"], "acme", "app", repo_cfg, tracker, explicit=False))
-    assert (taken.run, taken.reason) == (None, "skipped: worked by the staged flow")
-    assert built["runner"].args[1].has_skip("acme/app", "ACME-1") and tracker.calls == []
-
-
-@pytest.mark.parametrize("state, reason", [(Stage.DEV, "already active"), (Stage.DONE, ""), (Stage.ARCHIVED, "")])
-def test_an_explicit_take_waits_for_a_staged_workspace_still_working(tmp_path, monkeypatch, state, reason):
-    _, built, _ = _run_main(tmp_path, monkeypatch, flow="skill", real_intake=True)
-    orch, intake = built["orchestrator"], built["intake"]
-    orch._active_workspaces.append(SimpleNamespace(state=SimpleNamespace(
-        ticket_id="ACME-1", company_id="acme", repo_id="app", current_state=state)))
-    (tmp_path / "ws" / "acme" / "app" / "tickets" / "ACME-1").mkdir(parents=True)   # an explicit take ignores it
-    tracker = FakeTracker()
-    tracker.tickets["ACME-1"] = _ticket("ACME-1", "app")
-
-    taken = asyncio.run(intake.take(tracker.tickets["ACME-1"], "acme", "app", orch._projects["acme"].repos["app"],
-                                    tracker, explicit=True))
-    assert taken.reason == reason and (taken.run is None) == bool(reason)
+    taken, skipped = asyncio.run(scan())
+    assert taken.run.ticket_id == "ACME-1" and (skipped.run, skipped.reason) == (None, "skipped: worked by the staged flow")
 
 
 @pytest.mark.parametrize("telegram", [True, False])
@@ -825,13 +782,16 @@ def test_the_staged_poll_is_told_which_tickets_the_skill_flow_worked(tmp_path, m
 
 
 class _RecordingIntake:
-    """Takes every ticket it is given; records (key, scope)."""
+    """Takes every ticket it is given but one of a repo without a skill_flow section, as the intake's serves check
+    refuses it; records (key, scope)."""
 
     def __init__(self):
         self.taken: list[tuple[str, str]] = []
 
     async def take(self, ticket, project_id, repo_id, repo_cfg, tracker, *, explicit):
         self.taken.append((ticket.id, f"{project_id}/{repo_id}"))
+        if not repo_cfg.skill_flow_set:
+            return SimpleNamespace(run=None, reason=f"no skill runner serves {project_id}/{repo_id}")
         return SimpleNamespace(run=object(), reason="")
 
 
@@ -842,7 +802,7 @@ def _board_take_rig(skill=("app",), both=(), staged=("web",)):
     tracker = FakeTracker()
     tracker.tickets = {"ACME-1": _ticket("ACME-1", "app"), "ACME-2": _ticket("ACME-2", "web")}
     skill_repos = [SimpleNamespace(cfg=cfg, scope=f"acme/{repo_id}")
-                   for repo_id, cfg in projects["acme"].repos.items() if cfg.ticket_flow in ("both", "skill")]
+                   for repo_id, cfg in projects["acme"].repos.items() if cfg.skill_flow_set]
     switches = SimpleNamespace(is_running=lambda name, project_id, repo_id: True, get=lambda name: "running")
     intake = _RecordingIntake()
     take = main._board_take(intake, switches, projects=projects, trackers={"acme": tracker}, skill_repos=skill_repos)
@@ -850,22 +810,24 @@ def _board_take_rig(skill=("app",), both=(), staged=("web",)):
 
 
 def test_the_boards_take_refuses_what_the_skill_flow_does_not_serve():
-    """A key routed to a repo not on skill, and a key no tracker knows, are refused with the one line: the board never
-    reaches the staged flow (it is given no staged callback)."""
+    """A key routed to a repo no runner serves is refused by the intake; a key no tracker knows with the board's one
+    line: the board never reaches the staged flow (it is given no staged callback)."""
     take, intake = _board_take_rig()
     assert isinstance(take, ManualTake)
     answer = asyncio.run(take(["ACME-1", "ACME-2", "ACME-404"]))
-    assert answer == {"valid": ["ACME-1"], "invalid": ["ACME-2: not found, or its repo is not on the skill flow",
+    assert answer == {"valid": ["ACME-1"], "invalid": ["ACME-2: no skill runner serves acme/web",
                                                        "ACME-404: not found, or its repo is not on the skill flow"]}
-    assert intake.taken == [("ACME-1", "acme/app")]
+    assert intake.taken == [("ACME-1", "acme/app"), ("ACME-2", "acme/web")]
 
 
-def test_the_board_takes_nothing_without_a_served_repo_on_skill():
-    take, _ = _board_take_rig(skill=(), both=("app",))
+def test_the_board_takes_nothing_without_a_served_repo():
+    take, _ = _board_take_rig(skill=(), staged=("app",))
     assert take is None
+    take, _ = _board_take_rig(skill=(), both=("app",))      # a repo that says both is served like any
+    assert take is not None
 
 
-@pytest.mark.parametrize("flow, take_scopes", [("skill", {"acme/app"}), ("both", set())])
+@pytest.mark.parametrize("flow, take_scopes", [("skill", {"acme/app"}), ("both", {"acme/app"})])
 def test_main_builds_the_runs_board(tmp_path, monkeypatch, flow, take_scopes):
     """The board gets the layer, and a take field only where the take's route exists; a run's notes directory is in
     its repo's skill checkout."""
@@ -943,7 +905,7 @@ def test_the_switches_and_telegram_wake_the_loop(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("flow", ["skill", "both"])
-def test_the_board_has_no_todo_without_a_served_repo_on_skill(tmp_path, monkeypatch, flow):
+def test_the_board_has_a_todo_with_a_served_repo(tmp_path, monkeypatch, flow):
     """The To do column's store, its poll and its take route exist only where the board's take does."""
     import orchestrator.skillflow.runs_board as runs_board_module
     from orchestrator.skillflow.assigned_store import AssignedStore
@@ -952,10 +914,7 @@ def test_the_board_has_no_todo_without_a_served_repo_on_skill(tmp_path, monkeypa
     monkeypatch.setattr(runs_board_module, "RunsBoard", lambda *a, **kw: boards.append(_Built(*a, **kw)))
     _run_main(tmp_path, monkeypatch, flow=flow)
     [board] = boards
-    if flow == "skill":
-        assert isinstance(board.kwargs["assigned"], AssignedStore)
-    else:
-        assert board.kwargs["assigned"] is None
+    assert isinstance(board.kwargs["assigned"], AssignedStore)
 
 
 # --- what the dashboard reads of the start: which repos the skill flow serves, and why one is off ---
@@ -1104,3 +1063,12 @@ def test_the_restarts_shutdown_stops_each_loop_that_takes_work_then_the_daemon(t
                                                "tasks": "implement-this (the repo's own)"}}
     assert handed["started_at"] < datetime.now(timezone.utc).isoformat()
     assert handed["supervised"]() in (True, False)
+
+
+def test_main_names_the_obsolete_config_keys_once_at_its_start(tmp_path, monkeypatch, capsys):
+    cfg, _, _ = _run_main(tmp_path, monkeypatch, flow="both")
+    out = capsys.readouterr().out
+    assert out.count("Config keys no longer read") == 1
+    assert "projects/acme/repos/app.yaml: ticket_flow" in out
+    _run_main(tmp_path, monkeypatch, flow="skill")          # ticket_flow: skill is what every repo is on
+    assert "app.yaml: ticket_flow" not in capsys.readouterr().out

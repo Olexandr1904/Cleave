@@ -903,9 +903,11 @@ def _repo_relative(path: str) -> bool:
 
 def _parse_skill_flow(
     data: dict, vcs: VCSConfig, git: GitConfig, config_vars: set[str], file_path: str, repo_enabled: bool,
-) -> tuple[str, SkillFlowConfig]:
-    """Parse the repo's `ticket_flow` and `skill_flow:`; the section is validated only when the flow is `both` or
-    `skill` and the repo is enabled, and a repo on `skill` must have a clone target from `vcs` and `git`.
+) -> tuple[str, SkillFlowConfig, bool]:
+    """Parse the repo's `ticket_flow` and `skill_flow:`, and whether the section is set. Every repo with the section
+    is served on the skill flow, whatever its ticket_flow says (still one of staged, both and skill, and named
+    obsolete at the start unless skill: config/obsolete.py); the section of an enabled repo is validated, and the
+    repo must have a clone target from `vcs` and `git`. A repo without the section is loaded and not served.
     `config_vars`: the variables the global, project and repo configs read."""
 
     def fail(message: str, field_name: str) -> ConfigError:
@@ -919,18 +921,15 @@ def _parse_skill_flow(
         skill_flow = SkillFlowConfig(**raw)
     except TypeError as e:
         raise fail(f"Invalid fields in 'skill_flow': {e}", "skill_flow") from e
-    if ticket_flow == "staged" or not repo_enabled:
-        return ticket_flow, skill_flow
-
-    if ticket_flow == "both" and vcs.provider != "github":
-        raise fail("ticket_flow 'both' supports only GitHub repos in this version", "ticket_flow")
-    if ticket_flow == "skill":
-        try:
-            clone_target(vcs, git)
-        except ValueError as e:
-            raise fail(str(e), "git.clone_url") from e
     if not raw:
-        raise fail(f"ticket_flow {ticket_flow!r} needs a skill_flow section", "skill_flow")
+        return ticket_flow, skill_flow, False
+    if not repo_enabled:
+        return ticket_flow, skill_flow, True
+
+    try:
+        clone_target(vcs, git)
+    except ValueError as e:
+        raise fail(str(e), "git.clone_url") from e
     for name in ("bug_skill", "task_skill"):
         value = getattr(skill_flow, name)
         if not isinstance(value, str) or not _SKILL_NAME.fullmatch(value):
@@ -1015,7 +1014,7 @@ def _parse_skill_flow(
                        f"(got {skill_flow.notes_dir!r})", "skill_flow.notes_dir")
     if environment:
         skill_flow.environment_path = str(environment_path)
-    return ticket_flow, skill_flow
+    return ticket_flow, skill_flow, True
 
 
 def _load_repo_config(repo_path: Path, project_config: ProjectConfig, global_defaults_raw: dict, *,
@@ -1049,7 +1048,7 @@ def _load_repo_config(repo_path: Path, project_config: ProjectConfig, global_def
     # Every name each level's strings read, not env_refs' first one per string: a clone URL can read a user and a
     # token.
     config_vars = {*(global_env_vars or set()), *project_config.env_vars, *env_vars}
-    repo_cfg.ticket_flow, repo_cfg.skill_flow = _parse_skill_flow(
+    repo_cfg.ticket_flow, repo_cfg.skill_flow, repo_cfg.skill_flow_set = _parse_skill_flow(
         data, repo_cfg.vcs, repo_cfg.git, config_vars, file_str, repo_cfg.repo.enabled)
 
     # Backward-compat: accept the old `jira_repo_label` key.

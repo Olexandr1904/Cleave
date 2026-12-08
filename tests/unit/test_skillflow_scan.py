@@ -57,8 +57,9 @@ class FakeIntake:
         return [(key, scope_of(project_id, repo_id)) for key, project_id, repo_id, *_ in self.calls]
 
 
-def repo(repo_id: str, flow: str = "skill") -> RepoConfig:
-    return RepoConfig(repo=RepoInfo(id=repo_id), tracker_label=f"repo-{repo_id}", ticket_flow=flow)
+def repo(repo_id: str, served: bool = True) -> RepoConfig:
+    """A repo of the project; one not `served` has no skill_flow section, so no skill runner serves it."""
+    return RepoConfig(repo=RepoInfo(id=repo_id), tracker_label=f"repo-{repo_id}", skill_flow_set=served)
 
 
 def ticket(key: str, repo_id: str = "app", labels=("ai-pipeline",), **fields) -> TicketData:
@@ -73,12 +74,12 @@ def rig(tmp_path):
                         polled=0)
 
     def add(project_id, *repos, provider="jira", max_tickets=7, tracker=True):
-        """The project, every repo of it served; its tracker, None without one."""
+        """The project, each repo of it with a section served; its tracker, None without one."""
         config = ProjectConfig(project=ProjectInfo(id=project_id),
                                parallelism=ParallelismConfig(max_concurrent_tickets=max_tickets))
         config.tracker.provider = provider
         r.projects[project_id] = LoadedProject(config=config, repos={cfg.repo.id: cfg for cfg in repos})
-        r.served |= {scope_of(project_id, cfg.repo.id) for cfg in repos}
+        r.served |= {scope_of(project_id, cfg.repo.id) for cfg in repos if cfg.skill_flow_set}
         if tracker:
             r.trackers[project_id] = FakeTracker()
         return r.trackers.get(project_id)
@@ -112,7 +113,7 @@ def scan_records(caplog):
 
 
 async def test_the_scan_takes_the_tickets_of_skill_repos_only(rig, caplog):
-    tracker = rig.add("acme", repo("app"), repo("web", "staged"), repo("api", "both"))
+    tracker = rig.add("acme", repo("app"), repo("web", served=False), repo("api", served=False))
     tracker.tickets = [ticket("ACME-1", "app"), ticket("ACME-2", "web"), ticket("ACME-3", "api")]
     with caplog.at_level(logging.INFO):
         await rig.cycle()
@@ -143,7 +144,7 @@ async def test_the_labels_are_read_from_the_projects_provider(rig, provider):
     assert [key for key, _ in rig.intake.offered] == ["ACME-1", "ACME-4"]
 
 async def test_a_project_with_every_skill_repo_paused_is_not_polled(rig):
-    tracker = rig.add("acme", repo("app"), repo("api"), repo("web", "staged"))
+    tracker = rig.add("acme", repo("app"), repo("api"), repo("web", served=False))
     tracker.tickets = [ticket("ACME-1", "app"), ticket("ACME-2", "web")]
     rig.paused |= {"acme/app", "acme/api"}                      # the staged repo still runs
     await rig.cycle()
@@ -180,7 +181,7 @@ async def test_tickets_are_taken_in_priority_order(rig):
     assert [key for key, _ in rig.intake.offered] == ["ACME-4", "ACME-3", "ACME-2", "ACME-1"]
 
 async def test_the_scan_stops_at_the_projects_capacity(rig):
-    tracker = rig.add("acme", repo("app"), repo("web", "both"), max_tickets=2)
+    tracker = rig.add("acme", repo("app"), repo("web", served=False), max_tickets=2)
     tracker.tickets = [ticket("ACME-1"), ticket("ACME-2")]
     rig.run("acme/app", "ACME-8", "queued")
     other = rig.run("acme/web", "ACME-9", "running")            # every repo of the project counts
@@ -236,7 +237,7 @@ async def test_the_poll_listener_hears_each_answer(rig):
     rig.add("acme", repo("app"))                                # answers with no ticket
     rig.add("beta", repo("web")).tickets = [ticket("BETA-1", "web")]
     rig.add("gamma", repo("web")).error = ConnectionError()     # no answer
-    staged = rig.add("delta", repo("web", "staged"))            # not polled
+    staged = rig.add("delta", repo("web", served=False))            # not polled
     rig.add("omega", repo("web"), tracker=False)
     await rig.cycle()
     assert rig.polled == 2 and staged.polls == 0

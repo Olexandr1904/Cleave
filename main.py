@@ -27,7 +27,6 @@ from orchestrator.reviewer.service import RepoContext, _where
 from orchestrator.skillflow.runner import SkillRepo
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.switches import scope_of
-from workspace.workspace import Stage
 
 
 def _build_tracker_for_project(cfg, project_id, on_auth_failure=None):
@@ -198,14 +197,10 @@ _skill_report: dict[str, dict] = {}
 
 
 def _skill_off(project_id: str, repo_id: str, repo_cfg: RepoConfig, why: str) -> None:
-    """The startup line of a repo the skill flow cannot serve. A repo on skill always gets one: the
-    staged poll leaves its tickets alone too, so no flow works them. A repo on both only for want of
-    a chat, as before: its tickets are still the staged flow's. The reason goes into _skill_report."""
+    """The startup line of a repo with a skill_flow section the skill flow cannot serve: no flow works its
+    tickets. The reason goes into _skill_report."""
     _skill_report[scope_of(project_id, repo_id)] = {"served": False, "reason": why}
-    if repo_cfg.ticket_flow == "skill":
-        print(f"  Skill flow: off for {project_id}/{repo_id} ({why}); its tickets are not worked")
-    elif why == "no Telegram chat":
-        print(f"  Skill flow: off for {project_id}/{repo_id} ({why})")
+    print(f"  Skill flow: off for {project_id}/{repo_id} ({why}); its tickets are not worked")
 
 
 def _skill_repos(
@@ -218,9 +213,9 @@ def _skill_repos(
     global_chat_id: str = "",
     reviewed: frozenset[str] = frozenset(),
 ) -> list[SkillRepo]:
-    """One skill repo per loaded repo with ticket_flow both (GitHub only, checked at load) or skill
-    (a clone target checked at load), a forge adapter and a Telegram chat; reviewed when its scope
-    is in `reviewed`, the scopes reviewer mode owns.
+    """One skill repo per loaded repo with a skill_flow section (a clone target checked at load), a
+    forge adapter and a Telegram chat; reviewed when its scope is in `reviewed`, the scopes reviewer
+    mode owns.
 
     Its checkout is at skill_dir/repos/<project>/<repo>, cloned from its forge's URL as its auth
     user (clone_target), with the token its forge adapter was built from: the checkout's redact
@@ -233,12 +228,11 @@ def _skill_repos(
     _skill_report.clear()
     wanted = [(project_id, repo_id, repo_cfg) for project_id, project in projects.items()
               for repo_id, repo_cfg in project.repos.items()
-              if repo_cfg.ticket_flow in ("both", "skill")]
+              if repo_cfg.skill_flow_set]
     if not wanted:
         return []
-    # The staged poll leaves a repo on skill alone: with the skill flow off, no flow works its tickets.
-    unworked = ("; tickets of repos on skill are not worked"
-                if any(repo_cfg.ticket_flow == "skill" for _, _, repo_cfg in wanted) else "")
+    # With the skill flow off, no flow works their tickets.
+    unworked = "; tickets of repos on skill are not worked"
     if dry_run:
         print(f"  Skill flow: off (dry-run){unworked}")
         _skill_report.update({scope_of(p, r): {"served": False, "reason": "dry-run"} for p, r, _ in wanted})
@@ -313,26 +307,6 @@ def _skill_worked(
     )
 
 
-def _staged_dir(base_dir: str) -> Callable[[str, str, str], Path]:
-    """(project, repo, ticket) -> the directory of the ticket's staged workspace, the one the staged
-    poll looks for (orchestrator/ingest.py): the label scan skips a ticket whose directory is
-    there."""
-    return lambda project_id, repo_id, ticket_id: (
-        Path(base_dir) / project_id / repo_id / "tickets" / ticket_id
-    )
-
-
-def _staged_active(active_workspaces: Callable[[], list]) -> Callable[[str], bool]:
-    """(ticket) -> whether the staged flow still works the ticket: an active workspace of it that is
-    neither DONE nor ARCHIVED. An explicit take waits for it; the scan's does too, unless the workspace's directory
-    has already got the ticket a skip."""
-    return lambda ticket_id: any(
-        ws.state.ticket_id == ticket_id
-        and ws.state.current_state not in (Stage.DONE, Stage.ARCHIVED)
-        for ws in active_workspaces()
-    )
-
-
 def _tickets_running(switches) -> Callable[[str, str], bool]:
     """(project, repo) -> whether its tickets run: neither the global tickets switch nor the repo's
     is paused, the orchestrator's own check."""
@@ -344,10 +318,9 @@ def _ticket_scan(
     projects: dict[str, LoadedProject], tracker_for: Callable, interval_seconds: float,
     on_polled: Callable[[], None] | None = None,
 ):
-    """The label scan for the served repos on skill, every `interval_seconds`, on the projects'
-    live config; `on_polled` is told each time a tracker answers. None when no served repo is on
-    skill: the staged poll takes every other repo's tickets."""
-    if not any(repo.cfg.ticket_flow == "skill" for repo in skill_repos):
+    """The label scan for the served repos, every `interval_seconds`, on the projects' live config;
+    `on_polled` is told each time a tracker answers. None when no repo is served."""
+    if not skill_repos:
         return None
     from orchestrator.skillflow.scan import TicketScan
 
@@ -362,11 +335,10 @@ def _analyze_callback(
     staged: Callable, intake, switches, *, projects: dict[str, LoadedProject], trackers: Mapping,
     skill_repos: list[SkillRepo],
 ) -> Callable:
-    """The command handler's "analyze KEY": with a served repo on skill (the label scan's gate), a
-    ticket routed to a repo on skill goes to the intake's entrance and every other one to `staged`,
-    the staged path's; without one, `staged` alone, which looks each ticket up itself. The pauses
-    refuse a take as they refuse a staged one."""
-    if not any(repo.cfg.ticket_flow == "skill" for repo in skill_repos):
+    """The command handler's "analyze KEY": with a served repo, a ticket routed to a repo goes to the
+    intake's entrance and every other one to `staged`; without one, `staged` alone. The pauses refuse
+    a take as they refuse a staged one."""
+    if not skill_repos:
         return staged
     from orchestrator.skillflow.manual import ManualTake
 
@@ -379,15 +351,15 @@ def _analyze_callback(
 def _board_take(
     intake, switches, *, projects: dict[str, LoadedProject], trackers: Mapping, skill_repos: list[SkillRepo],
 ) -> Callable[[list[str]], Awaitable[dict[str, list[str]]]] | None:
-    """The dashboard board's take of tickets by key: a ticket routed to a repo on skill goes to the
-    intake's entrance, as "analyze KEY" takes it, under the same pauses; every other key is refused,
-    for the board never reaches the staged flow. None when no served repo is on skill."""
-    if not any(repo.cfg.ticket_flow == "skill" for repo in skill_repos):
+    """The dashboard board's take of tickets by key: a ticket routed to a repo goes to the intake's
+    entrance, as "analyze KEY" takes it, under the same pauses; every other key is refused. None when
+    no repo is served."""
+    if not skill_repos:
         return None
     from orchestrator.skillflow.manual import ManualTake
 
     async def refused(keys: list[str]) -> dict[str, list[str]]:
-        # ManualTake's keys for the staged path: no tracker knows them, or their repo is not on skill.
+        # ManualTake's keys for the staged path: no tracker knows them, or no repo's label routes them.
         return {"valid": [], "invalid": [f"{key}: not found, or its repo is not on the skill flow" for key in keys]}
 
     return ManualTake(
@@ -701,6 +673,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"    [{pid}] {proj.config.project.name} — {len(proj.repos)} repo(s)")
         for rid, repo in proj.repos.items():
             print(f"      [{rid}] {repo.repo.name}")
+    from config.obsolete import obsolete_keys
+
+    if obsolete := obsolete_keys(args.config):
+        print(f"  Config keys no longer read (remove them when convenient): {'; '.join(obsolete)}")
 
     # Discover BMAD-style resources
     from pathlib import Path
@@ -1144,8 +1120,7 @@ def main(argv: list[str] | None = None) -> int:
         from_telegram = ", posting from Telegram" if replies_read else ""
         print(f"  Reviewer: {len(reviewer_contexts)} repo(s), jobs on{from_telegram}")
 
-    # Skill flow: with ticket_flow both, each new workspace's ticket also gets a skill run; with
-    # ticket_flow skill, the label scan and "analyze KEY" make the runs, with no workspace. They
+    # Skill flow: the label scan, the To do column's take and "analyze KEY" make the runs. They
     # are worked one at a time in the pipeline's build slot; the replies to their messages are
     # wired with the command handler. Repos added by hot reload wait for a restart.
     skill_dir = reviewer_data / "skill"
@@ -1209,14 +1184,10 @@ def main(argv: list[str] | None = None) -> int:
         # Runs only for the repos the runner serves: a repo skipped above, or one added by hot
         # reload, would get runs no runner takes.
         served = frozenset(repo.scope for repo in skill_repos)
-        # A ticket the staged flow worked, or still works, is not taken: its directory is where the
-        # staged poll looks, and a take waits for its workspace. Under any repo of its project: a
-        # ticket with two repo labels may have been worked under the other one.
         skill_intake = SkillIntake(
             skill_store, skill_runs, lambda repo_cfg: _skill_chat_id(repo_cfg, global_chat_id),
             wake=skill_runner.wake, serves=served.__contains__,
-            default_model=_read_model, staged_dir=_staged_dir(global_config.workspaces.base_dir),
-            staged_active=_staged_active(orchestrator.get_active_workspaces),
+            default_model=_read_model,
             project_repos=lambda project_id: projects[project_id].repos,
         )
         orchestrator.set_skill_intake(skill_intake)
@@ -1271,8 +1242,7 @@ def main(argv: list[str] | None = None) -> int:
             skill_store, skill_actions, ticket_url=_run_ticket_url,
             in_reviews=reviewed.__contains__,
             # The take's field never shows without its route.
-            take_scopes=(frozenset(repo.scope for repo in skill_repos if repo.cfg.ticket_flow == "skill")
-                         if board_take is not None else frozenset()),
+            take_scopes=(frozenset(repo.scope for repo in skill_repos) if board_take is not None else frozenset()),
             notes_dir=_run_notes_dir,
             assigned=assigned_store,
         )

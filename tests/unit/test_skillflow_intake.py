@@ -78,24 +78,14 @@ def standalone_rig(tmp_path):
                           skill_flow=SkillFlowConfig(bug_skill="fix-this", task_skill="implement-this"))
     conn = connect(tmp_path / "reviewer.db")
     r = SimpleNamespace(repo_cfg=repo_cfg, conn=conn, store=SkillStore(conn),
-                        runs_dir=tmp_path / "runs", tracker=FakeTracker(), woken=0, served=True, active=False,
-                        asked=[], repos={"acme": ["app"]})
+                        runs_dir=tmp_path / "runs", tracker=FakeTracker(), woken=0, served=True, repos={"acme": ["app"]})
 
     def wake():
         r.woken += 1
 
-    def staged_dir(project_id, repo_id, ticket_id):
-        return tmp_path / "workspaces" / project_id / repo_id / "tickets" / ticket_id
-
-    def staged_active(ticket_id):
-        r.asked.append(ticket_id)
-        return r.active
-
-    r.staged_dir = staged_dir
     r.intake = SkillIntake(r.store, r.runs_dir, lambda cfg: cfg.telegram.default_chat_id, wake, now=lambda: T0,
                            serves=lambda scope: r.served,
-                           default_model=lambda: "claude-haiku-5-5", staged_dir=staged_dir,
-                           staged_active=staged_active, project_repos=lambda project_id: r.repos.get(project_id, []))
+                           default_model=lambda: "claude-haiku-5-5", project_repos=lambda project_id: r.repos.get(project_id, []))
 
     async def take(*, explicit, repo_id="app", **ticket_fields):
         """A take of ACME-1, routed to `repo_id` of project acme."""
@@ -212,59 +202,18 @@ async def test_the_reason_names_the_newest_run_the_rule_looks_at(standalone_rig)
     assert (await rig.take(explicit=False)).reason == "already has a run (dropped)"      # every run
     assert (await rig.take(explicit=True)).reason == "already has a run (waiting)"       # the runs not ended
 
-async def test_a_ticket_the_staged_flow_worked_gets_a_skip_and_no_run(standalone_rig):
+async def test_a_skip_row_from_the_staged_flow_holds_and_an_explicit_take_ignores_it(standalone_rig):
     rig = standalone_rig
-    rig.staged_dir("acme", "app", "ACME-1").mkdir(parents=True)
+    rig.store.add_skip("acme/app", "ACME-1", "worked by the staged flow", NOW)
     assert (await rig.take(explicit=False)) == Taken(None, "skipped: worked by the staged flow")
-    assert rig.conn.execute("SELECT scope, ticket_id, reason, created_at FROM skill_skips").fetchall() == [
-        ("acme/app", "ACME-1", "worked by the staged flow", NOW)]
     assert rig.tracker.calls == []
-    shutil.rmtree(rig.staged_dir("acme", "app", "ACME-1"))
-    assert (await rig.take(explicit=False)) == Taken(None, "skipped: worked by the staged flow")  # the skip holds
-    assert (await rig.take(explicit=True)).run is not None              # an explicit take ignores it
+    assert (await rig.take(explicit=True)).run is not None
 
-async def test_a_skip_is_logged_when_it_is_recorded_only(standalone_rig, caplog):
+async def test_a_staged_directory_on_disk_no_longer_keeps_a_ticket_out(standalone_rig, tmp_path):
     rig = standalone_rig
-    rig.staged_dir("acme", "app", "ACME-1").mkdir(parents=True)
-    with caplog.at_level(logging.INFO, logger="orchestrator.skillflow.intake"):
-        await rig.take(explicit=False)
-        await rig.take(explicit=False)                                  # the skip exists: nothing more
-    assert [r.getMessage() for r in caplog.records if r.name == "orchestrator.skillflow.intake"] == [
-        "Skill scan: ACME-1 skipped (acme/app): worked by the staged flow"]
-
-async def test_a_host_without_the_staged_flow_looks_for_no_directory(standalone_rig):
-    rig = standalone_rig
-    rig.staged_dir("acme", "app", "ACME-1").mkdir(parents=True)
-    rig.intake = SkillIntake(rig.store, rig.runs_dir, lambda cfg: "-100", lambda: None, now=lambda: T0)
+    (tmp_path / "workspaces" / "acme" / "app" / "tickets" / "ACME-1").mkdir(parents=True)
     assert (await rig.take(explicit=False)).run is not None
-
-async def test_an_explicit_take_is_refused_while_the_staged_workspace_works(standalone_rig):
-    rig = standalone_rig
-    rig.active = True
-    assert await rig.take(explicit=True) == Taken(None, "already active")
-    assert rig.asked == ["ACME-1"] and rig.tracker.calls == [] and runs_of(rig) == []
-
-async def test_a_scan_take_is_refused_while_a_staged_workspace_with_no_directory_here_works(standalone_rig):
-    """A working workspace of the ticket whose directory is under no repo of the project. No skip: the scan offers
-    the ticket again."""
-    rig = standalone_rig
-    rig.active = True
-    assert await rig.take(explicit=False) == Taken(None, "already active")
-    assert rig.asked == ["ACME-1"] and rig.tracker.calls == [] and runs_of(rig) == []
-    assert rig.conn.execute("SELECT COUNT(*) FROM skill_skips").fetchone() == (0,)
-
-async def test_a_staged_workspace_still_working_gets_its_skip_at_the_first_scan(standalone_rig):
-    """Its directory may be deleted before the workspace ends (a FAILED one, from the dashboard): the skip holds."""
-    rig = standalone_rig
-    rig.staged_dir("acme", "app", "ACME-1").mkdir(parents=True)
-    rig.active = True
-    assert await rig.take(explicit=False) == Taken(None, "skipped: worked by the staged flow")
-    assert skips(rig) == [("acme/app", "ACME-1", "worked by the staged flow")]
-    assert rig.tracker.calls == [] and runs_of(rig) == []
-    shutil.rmtree(rig.staged_dir("acme", "app", "ACME-1"))
-    rig.active = False
-    assert await rig.take(explicit=False) == Taken(None, "skipped: worked by the staged flow")
-    assert runs_of(rig) == []
+    assert skips(rig) == []
 
 async def test_two_takes_at_once_make_one_run(standalone_rig):
     rig = standalone_rig
@@ -301,15 +250,6 @@ async def test_a_take_that_fails_half_way_leaves_no_queued_run_and_no_move(stand
 def skips(rig):
     return rig.conn.execute("SELECT scope, ticket_id, reason FROM skill_skips").fetchall()
 
-async def test_a_staged_workspace_under_another_repo_gets_a_skip_and_no_run(standalone_rig):
-    """Scenario A: the staged flow worked ACME-1 under android; the scan routes it to backend, now on skill."""
-    rig = standalone_rig
-    rig.repos["acme"] = ["android", "backend"]
-    rig.staged_dir("acme", "android", "ACME-1").mkdir(parents=True)
-    assert await rig.take(explicit=False, repo_id="backend") == Taken(None, "skipped: worked by the staged flow")
-    assert skips(rig) == [("acme/backend", "ACME-1", "worked by the staged flow")]
-    assert rig.tracker.calls == [] and rig.woken == 0
-
 async def test_a_skip_under_another_repo_holds(standalone_rig):
     rig = standalone_rig
     rig.repos["acme"] = ["android", "backend"]
@@ -340,12 +280,11 @@ async def test_the_reason_names_the_newest_run_of_any_repo(standalone_rig):
     rig.add_run("dropped", scope="acme/android", now="2026-11-16T09:30:00+00:00")
     assert (await rig.take(explicit=False, repo_id="backend")).reason == "already has a run (dropped)"
 
-async def test_another_projects_run_skip_or_workspace_of_the_same_key_does_not_refuse(standalone_rig):
+async def test_another_projects_run_or_skip_of_the_same_key_does_not_refuse(standalone_rig):
     rig = standalone_rig
     rig.repos.update({"acme": ["android", "backend"], "beta": ["android"]})
     rig.add_run("queued", scope="beta/android")
     rig.store.add_skip("beta/android", "ACME-1", "worked by the staged flow", NOW)
-    rig.staged_dir("beta", "android", "ACME-1").mkdir(parents=True)
     taken = await rig.take(explicit=False, repo_id="backend")
     assert (taken.reason, taken.run.scope) == ("", "acme/backend")
 

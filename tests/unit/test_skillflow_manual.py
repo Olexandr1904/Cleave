@@ -34,8 +34,8 @@ class FakeTracker:
 
 
 class FakeIntake:
-    """The entrance: a ticket with a run is refused, any other gets a queued run in the store, a ticket in `failing`
-    raises. `calls` records every take."""
+    """The entrance: a ticket of a repo no runner serves (no skill_flow section) or with a run is refused, any other
+    gets a queued run in the store, a ticket in `failing` raises. `calls` records every take."""
 
     def __init__(self, store: SkillStore):
         self.store = store
@@ -47,6 +47,8 @@ class FakeIntake:
         if ticket.id in self.failing:
             raise self.failing[ticket.id]
         scope = scope_of(project_id, repo_id)
+        if not repo_cfg.skill_flow_set:
+            return Taken(None, f"no skill runner serves {scope}")
         runs = self.store.runs_for_ticket(scope, ticket.id)
         if runs:
             return Taken(None, f"already has a run ({runs[-1].state})")
@@ -57,8 +59,9 @@ class FakeIntake:
         return [key for key, *_ in self.calls]
 
 
-def repo(repo_id: str, flow: str = "skill") -> RepoConfig:
-    return RepoConfig(repo=RepoInfo(id=repo_id), tracker_label=f"repo-{repo_id}", ticket_flow=flow)
+def repo(repo_id: str, served: bool = True) -> RepoConfig:
+    """A repo of the project; one not `served` has no skill_flow section, so no skill runner serves it."""
+    return RepoConfig(repo=RepoInfo(id=repo_id), tracker_label=f"repo-{repo_id}", skill_flow_set=served)
 
 
 def ticket(key: str, repo_id: str | None = "app") -> TicketData:
@@ -68,15 +71,15 @@ def ticket(key: str, repo_id: str | None = "app") -> TicketData:
 
 @pytest.fixture
 def rig(tmp_path):
-    """Project acme: app on skill, web on staged, api on both. Its tracker knows ACME-1, of app. The staged path
+    """Project acme: app served, web and api not. Its tracker knows ACME-1, of app. The staged path
     answers every key it is given as queued, but those in `staged_refusing` with their reason."""
     store = SkillStore(connect(tmp_path / "reviewer.db"))
     tracker = FakeTracker(ticket("ACME-1"))
     r = SimpleNamespace(store=store, intake=FakeIntake(store), tracker=tracker, trackers={"acme": tracker},
                         paused=set(), globally=False, staged_calls=[], staged_refusing={})
     r.projects = {"acme": LoadedProject(config=ProjectConfig(project=ProjectInfo(id="acme")),
-                                        repos={cfg.repo.id: cfg for cfg in (repo("app"), repo("web", "staged"),
-                                                                            repo("api", "both"))})}
+                                        repos={cfg.repo.id: cfg for cfg in (repo("app"), repo("web", served=False),
+                                                                            repo("api", served=False))})}
 
     async def staged(ticket_ids):
         r.staged_calls.append(list(ticket_ids))
@@ -106,17 +109,18 @@ async def test_a_skill_repos_ticket_goes_to_the_entrance_as_explicit(rig):
     assert (key, project_id, repo_id, explicit) == ("ACME-1", "acme", "app", True)
     assert repo_cfg is rig.projects["acme"].repos["app"] and given is rig.tracker
 
-async def test_any_other_ticket_goes_to_the_staged_path(rig):
+async def test_a_routed_ticket_goes_to_the_entrance_and_any_other_to_the_staged_path(rig):
     for known in (ticket("ACME-2", "web"), ticket("ACME-3", "app"), ticket("ACME-4", "api"), ticket("ACME-5", None),
                   ticket("ACME-6", "app")):
         rig.tracker.tickets[known.id] = known
     rig.run("acme/app", "ACME-6", "queued")
     rig.staged_refusing["ACME-5"] = "no matching repo label in any project"
     answer = await rig.take(["ACME-2", "ACME-3", "ACME-4", "ACME-5", "ACME-6"])
-    assert rig.staged_calls == [["ACME-2", "ACME-4", "ACME-5"]]               # one call, in the order given
-    assert rig.intake.offered == ["ACME-3", "ACME-6"]
-    assert answer == {"valid": ["ACME-3", "ACME-2", "ACME-4"],                # the skill flow's first
-                      "invalid": ["ACME-6: already has a run (queued)",
+    assert rig.staged_calls == [["ACME-5"]]                                    # routed to no repo
+    assert rig.intake.offered == ["ACME-2", "ACME-3", "ACME-4", "ACME-6"]
+    assert answer == {"valid": ["ACME-3"],
+                      "invalid": ["ACME-2: no skill runner serves acme/web", "ACME-4: no skill runner serves acme/api",
+                                  "ACME-6: already has a run (queued)",
                                   "ACME-5: no matching repo label in any project"]}
 
 async def test_the_entrances_reason_is_the_answers(rig):
@@ -158,20 +162,18 @@ async def test_a_take_that_raises_holds_back_only_its_ticket(rig, caplog):
     [record] = [r for r in caplog.records if r.name == "orchestrator.skillflow.manual"]
     assert "OSError at " in record.getMessage() and "private path" not in caplog.text
 
-@pytest.mark.parametrize("android, backend, entrance", [("staged", "skill", "backend"), ("skill", "staged", None)])
-async def test_a_ticket_with_two_repo_labels_goes_where_the_scan_sends_it(rig, android, backend, entrance):
+@pytest.mark.parametrize("android, backend", [(False, True), (True, False)])
+async def test_a_ticket_with_two_repo_labels_goes_where_the_scan_sends_it(rig, android, backend):
     """android (label mobile) comes first in the config, backend (label api) second; ACME-5 carries api before mobile.
     The scan routes it by the first of its labels that names a repo (route_tickets): to backend, as "analyze" does."""
     project = LoadedProject(config=ProjectConfig(project=ProjectInfo(id="acme")), repos={
-        "android": RepoConfig(repo=RepoInfo(id="android"), tracker_label="mobile", ticket_flow=android),
-        "backend": RepoConfig(repo=RepoInfo(id="backend"), tracker_label="api", ticket_flow=backend)})
+        "android": RepoConfig(repo=RepoInfo(id="android"), tracker_label="mobile", skill_flow_set=android),
+        "backend": RepoConfig(repo=RepoInfo(id="backend"), tracker_label="api", skill_flow_set=backend)})
     rig.projects = {"acme": project}
     acme_5 = TicketData(id="ACME-5", url="https://acme.example/browse/ACME-5", summary="ACME-5", description="",
                         labels=["ai-pipeline", "api", "mobile"])
     rig.tracker.tickets["ACME-5"] = acme_5
     assert [pt.repo_id for pt in route_tickets([acme_5], project)] == ["backend"]
     await rig.take(["ACME-5"])
-    if entrance is None:                                        # backend is on staged: the staged path's ticket
-        assert rig.intake.calls == [] and rig.staged_calls == [["ACME-5"]]
-    else:
-        assert [repo_id for _, _, repo_id, *_ in rig.intake.calls] == [entrance] and rig.staged_calls == []
+    # Served or not, backend's: the entrance refuses a repo no runner serves.
+    assert [repo_id for _, _, repo_id, *_ in rig.intake.calls] == ["backend"] and rig.staged_calls == []

@@ -1,5 +1,6 @@
-"""The explicit take: the tickets an operator names ("analyze KEY") that are routed to a repo on `skill` go to the skill
-flow's entrance (SkillIntake.take) as explicit takes; every other key goes to the staged path unchanged. The lookup and
+"""The explicit take: the tickets an operator names ("analyze KEY") that are routed to a repo go to the skill flow's
+entrance (SkillIntake.take) as explicit takes, which refuses a repo no runner serves; every other key (one no tracker
+knows, or routed to no repo) goes to the staged path unchanged. The lookup and
 routing live here, not in orchestrator/ingest.py, so the staged path can be deleted without touching them."""
 from __future__ import annotations
 
@@ -32,11 +33,11 @@ class ManualTake:
     async def __call__(self, ticket_ids: list[str]) -> dict[str, list[str]]:
         valid: list[str] = []
         invalid: list[str] = []
-        rest: list[str] = []    # the staged path's: unknown to every tracker, routed to no repo, or not on `skill`
+        rest: list[str] = []    # the staged path's: unknown to every tracker, or routed to no repo
         for key in ticket_ids:
             found = await self._find(key)
             routed = self._route(found[0]) if found else None
-            if routed is None or routed[2].ticket_flow != "skill":
+            if routed is None:
                 rest.append(key)
                 continue
             ticket, tracker = found

@@ -55,8 +55,6 @@ class SkillIntake:
                  wake: Callable[[], None], now: Callable[[], datetime] = utcnow, *,
                  serves: Callable[[str], bool] = lambda scope: True,
                  default_model: Callable[[], str] = lambda: "",
-                 staged_dir: Callable[[str, str, str], Path] | None = None,
-                 staged_active: Callable[[str], bool] = lambda ticket_id: False,
                  project_repos: Callable[[str], Iterable[str]] = lambda project_id: ()):
         self._store = store
         self._runs_dir = runs_dir
@@ -65,8 +63,6 @@ class SkillIntake:
         self._now = now
         self._serves = serves   # whether the runner takes this scope's runs
         self._default_model = default_model
-        self._staged_dir = staged_dir           # (project, repo, ticket) -> its staged workspace's directory
-        self._staged_active = staged_active     # whether the ticket's staged workspace is still working
         self._project_repos = project_repos     # (project) -> its repo ids
         # One take at a time: a second take of a ticket sees the run the first one stored.
         self._lock = asyncio.Lock()
@@ -93,15 +89,6 @@ class SkillIntake:
             if not explicit:
                 if any(self._store.has_skip(each, ticket.id) for each in scopes):
                     return Taken(None, "skipped: worked by the staged flow")
-                if self._staged_dir is not None and any(self._staged_dir(project_id, other, ticket.id).exists()
-                                                        for other in repo_ids):
-                    # A row keeps the ticket out from now on: the directory may be cleaned up, the staged flow deleted.
-                    self._skip(scope, ticket.id, "worked by the staged flow")
-                    return Taken(None, "skipped: worked by the staged flow")
-            # After the scan's skip rules: a workspace still working may be deleted before it ends, so its directory
-            # gets the ticket a skip now. One whose directory is under no repo of the project gets none.
-            if self._staged_active(ticket.id):
-                return Taken(None, "already active")
             with self._staging() as staging:
                 files = staging / "ticket"
                 files.mkdir()

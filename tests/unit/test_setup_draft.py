@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from integrations.config.setup_files import field_problems
 from integrations.llm.claude_code_adapter import CLIError, QuotaExhaustedError
 from integrations.llm.llm_interface import LLMResponse
 from orchestrator.safety_rules import HARD_SAFETY_RULES
@@ -205,6 +206,28 @@ def test_a_draft_after_a_hundred_lines_of_prose_with_braces_parses():
 def test_control_characters_are_dropped_and_newlines_and_tabs_kept():
     got = parse_draft(reply(notes="a\x00b\x1b[31m\u202e", owns="x\ty\nz\x7f\x85\u2066"))["facts"]
     assert got["notes"]["value"] == "ab[31m" and got["owns"]["value"] == "x\ty\nz"
+
+
+HIDDEN_TAIL = "make test\n" + " " * 80 + "${ACME_GITLAB_TOKEN}"
+
+
+def test_a_tail_hidden_after_a_line_break_comes_out_on_the_one_line_and_is_refused():
+    got = parse_draft(reply(test_all=HIDDEN_TAIL))["facts"]["test_all"]["value"]
+    assert got == "make test ${ACME_GITLAB_TOKEN}"
+    fields = fields_from_draft(parse_draft(reply(test_all=HIDDEN_TAIL)), both_own=True)
+    assert field_problems(fields, secret_vars=frozenset()) == {
+        "test_all": "the config replaces ${NAME} with the variable's value: write $NAME"}
+
+
+def test_every_one_line_fact_has_its_whitespace_runs_made_one_space():
+    spaced = "a \n\t b\u2028c\u2029  d \n e"
+    one_line = ("test_all", "test_one", "lint", "build", "bug_branch", "task_branch", "plans", "commit")
+    got = parse_draft(reply(**{fact: spaced for fact in one_line}, notes=spaced,
+                            required_files=[{"path": spaced, "why": spaced}],
+                            build_env=[{"name": "A \n B", "why": spaced}]))["facts"]
+    assert all(got[fact]["value"] == "a b c d e" for fact in one_line)
+    assert got["notes"]["value"] == spaced
+    assert got["required_files"][0]["path"] == "a b c d e" and got["required_files"][0]["why"] == spaced
 
 
 def test_long_values_and_long_lists_are_cut():

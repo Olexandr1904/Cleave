@@ -297,6 +297,47 @@ def test_field_problems(fields, name, text):
     assert field_problems(fields, secret_vars=SECRETS) == {name: text}
 
 
+VAR_REF = "the config replaces ${NAME} with the variable's value: write $NAME"
+
+
+@pytest.mark.parametrize("fields, name", [
+    (_with(test_all="make test ${ACME_GITLAB_TOKEN}"), "test_all"),
+    (_with(lint="make lint ${X}"), "lint"),
+    (_with(build="make ${X}"), "build"),
+    (_with(required_files=[{"path": "conf/${X}.json", "why": ""}]), "required_files.0.path"),
+    (_with(bug_types=["Bug", "${X}"]), "bug_types"),
+])
+def test_a_variable_reference_the_config_would_resolve_is_refused(fields, name):
+    assert field_problems(fields, secret_vars=SECRETS) == {name: VAR_REF}
+
+
+def test_a_dollar_name_without_braces_is_not_refused():
+    assert field_problems(_with(test_all="make test HOME=$HOME", build="echo $X"), secret_vars=SECRETS) == {}
+
+
+@pytest.mark.parametrize("fields, name", [
+    *[(_with(**{key: "make x\nmake y"}), key)
+      for key in ("test_all", "test_one", "lint", "build", "bug_branch", "task_branch", "plans", "commit")],
+    (_with(test_all="make test\r"), "test_all"),
+    (_with(lint="make lint\u2028rm -rf ."), "lint"),
+    (_with(commit="feat: x\u2029"), "commit"),
+    (_with(required_files=[{"path": "a.json\nb.json", "why": ""}]), "required_files.0.path"),
+    (_with(build_env=["JAVA_HOME\n"]), "build_env.JAVA_HOME\n"),
+    (_with(bug_types=["Bug\nTask"]), "bug_types"),
+])
+def test_a_line_break_in_a_one_line_field_is_refused(fields, name):
+    assert field_problems(fields, secret_vars=SECRETS) == {name: "must be one line"}
+
+
+def test_a_line_break_in_a_text_field_is_kept():
+    assert field_problems(_with(notes="a\nb", owns="x\ny", run_app="1\n2"), secret_vars=SECRETS) == {}
+
+
+def test_a_required_file_that_names_a_directory_is_refused():
+    fields = _with(required_files=[{"path": "config-local/", "why": ""}])
+    assert field_problems(fields, secret_vars=SECRETS) == {"required_files.0.path": "must be a file, not a directory"}
+
+
 def test_good_fields_have_no_problem():
     assert field_problems(GOOD, secret_vars=SECRETS) == {}
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import socket
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 from starlette.testclient import TestClient
@@ -24,14 +24,9 @@ async def store(tmp_path):
 
 @pytest.fixture
 def action_client(store):
-    orch = MagicMock()
-    orch.get_active_workspaces = MagicMock(return_value=[])
-    orch._agent_runtime = MagicMock()
-    orch._agent_runtime.get_running = MagicMock(return_value=None)
-    orch._agent_runtime.cancel = AsyncMock(return_value=False)
     mh = MagicMock()
     mh.get_mode = MagicMock(return_value="manual")
-    return TestClient(create_app(EventBus(), store, orchestrator=orch, mode_handler=mh))
+    return TestClient(create_app(EventBus(), store, mode_handler=mh))
 
 
 @pytest.mark.parametrize("peer,code", [("192.168.31.20", 403), ("100.101.1.2", 200), ("fd7a:115c:a1e0::1", 200),
@@ -47,15 +42,15 @@ def test_no_allow_list_admits_any_peer(store):
 
 
 @pytest.mark.parametrize("headers", [{"Origin": "https://evil.example"}, {"Sec-Fetch-Site": "cross-site"}])
-@pytest.mark.parametrize("method,path", [("post", "/api/workspaces/ACME-1/approve"), ("post", "/api/daemon/mode"),
-                                         ("put", "/api/settings/model"), ("post", "/api/workspaces/ACME-1/delete")])
+@pytest.mark.parametrize("method,path", [("post", "/api/runs/act"), ("post", "/api/daemon/mode"),
+                                         ("put", "/api/settings/model"), ("post", "/api/projects/create")])
 def test_a_cross_site_write_is_refused_everywhere(action_client, method, path, headers):
     assert getattr(action_client, method)(path, json={}, headers=headers).status_code == 403
 
 
 def test_a_same_origin_write_passes_the_guard(action_client):
-    r = action_client.post("/api/workspaces/ACME-1/approve", json={}, headers={"Origin": "http://testserver"})
-    assert r.status_code != 403
+    r = action_client.post("/api/daemon/mode", json={"mode": "auto"}, headers={"Origin": "http://testserver"})
+    assert r.status_code == 200
 
 
 def test_default_allow_list():
@@ -99,11 +94,9 @@ REBIND = "rebind.attacker.example:1024"
 
 
 def _guarded(store, allowed_hosts=()):
-    orch = MagicMock()
-    orch.get_active_workspaces = MagicMock(return_value=[])
     mh = MagicMock()
     mh.get_mode = MagicMock(return_value="manual")
-    app = create_app(EventBus(), store, orchestrator=orch, mode_handler=mh, allowed_networks=ALLOWED,
+    app = create_app(EventBus(), store, mode_handler=mh, allowed_networks=ALLOWED,
                      allowed_hosts=list(allowed_hosts))
     return TestClient(app, client=("127.0.0.1", 5000))
 

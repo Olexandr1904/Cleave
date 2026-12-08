@@ -12,7 +12,6 @@
   <div id="sidebar-logo">Cleave</div>
   <div class="sidebar-section">
     <a class="nav-link" id="nav-tickets">Tickets</a>
-    <a class="nav-link" id="nav-board">Board</a>
     <a class="nav-link" id="nav-reviews">Reviews</a>
     <a class="nav-link" id="nav-eventlog">Event Log</a>
     <a class="nav-link" id="nav-settings">Settings</a>
@@ -33,32 +32,22 @@
 
 <div id="main">
   <div id="toolbar">
-    <h1 id="view-title">Board</h1>
-    <span id="toolbar-stats" class="toolbar-stats"></span>
+    <h1 id="view-title">Tickets</h1>
     <span id="mode-indicator"></span>
     <span id="toolbar-eventlog-controls" style="display:none; align-items:center; gap:10px;">
       <select id="filter-type">
         <option value="">All event types</option>
-        <option value="agent_dispatched">agent_dispatched</option>
-        <option value="agent_completed">agent_completed</option>
-        <option value="agent_failed">agent_failed</option>
-        <option value="stage_transition">stage_transition</option>
-        <option value="workspace_created">workspace_created</option>
-        <option value="pr_created">pr_created</option>
-        <option value="dashboard_approve">dashboard_approve</option>
-        <option value="dashboard_reject">dashboard_reject</option>
-        <option value="dashboard_retry">dashboard_retry</option>
-        <option value="manual_control_started">manual_control_started</option>
-        <option value="manual_control_released">manual_control_released</option>
+        <option value="skill_run_state">skill_run_state</option>
+        <option value="reviewer_job">reviewer_job</option>
+        <option value="switch_changed">switch_changed</option>
+        <option value="project_loaded">project_loaded</option>
+        <option value="mode_changed">mode_changed</option>
+        <option value="intent_parsed">intent_parsed</option>
         <option value="tg_message_received">tg_message_received</option>
         <option value="tg_message_sent">tg_message_sent</option>
-        <option value="poll_cycle">poll_cycle</option>
         <option value="daemon_started">daemon_started</option>
       </select>
     </span>
-    <label class="toggle-done">
-      <input type="checkbox" id="toggle-done"> Hide done
-    </label>
     <button id="new-project-btn" class="btn-primary">+ New Project</button>
     <button id="toolbar-refresh-btn">Refresh</button>
     <label class="auto-refresh">

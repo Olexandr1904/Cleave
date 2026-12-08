@@ -1388,11 +1388,6 @@ def main(argv: list[str] | None = None) -> int:
             from dashboard.web import create_app
             import uvicorn
 
-            ticket_announcer = None
-            if notifier is not None:
-                from orchestrator.ticket_announce import TicketAnnouncer
-                ticket_announcer = TicketAnnouncer(notifier, orchestrator._get_chat_id, _language_of)
-
             from dashboard.daemon_restart import build_restart_routes, supervised
             from orchestrator.setup.write import check_config
 
@@ -1418,7 +1413,6 @@ def main(argv: list[str] | None = None) -> int:
             app = create_app(
                 event_bus, event_store,
                 workspace_base_dir=global_config.workspaces.base_dir,
-                orchestrator=orchestrator,
                 mode_handler=mode_handler,
                 global_config=global_config,
                 projects=projects,
@@ -1430,12 +1424,11 @@ def main(argv: list[str] | None = None) -> int:
                 run_actions=skill_actions,
                 run_take=board_take,
                 run_take_assigned=assigned_take,
+                open_runs=open_runs,
                 allowed_networks=global_config.dashboard.allowed_networks,
                 allowed_hosts=global_config.dashboard.allowed_hosts,
-                wake=lambda: loop.wake(),
                 setup=setup_service,
                 restart_routes=restart_routes,
-                ticket_announcer=ticket_announcer,
                 # The layer the replies run their commands through: one Posting for both channels.
                 reviewer_actions=reviewer_actions,
                 reviewer_replies=reviewer_replies,

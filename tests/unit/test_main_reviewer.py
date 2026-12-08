@@ -510,18 +510,16 @@ def test_main_gives_the_dashboard_the_replies_action_layer(tmp_path, monkeypatch
     assert kwargs["reviewer_replies"] is built["replies"]
 
 
-def test_the_dashboard_gets_the_loops_wake_and_the_setup_service(tmp_path, monkeypatch):
+def test_the_dashboard_gets_the_runs_and_the_setup_service(tmp_path, monkeypatch):
     apps: list[dict] = []
     monkeypatch.setattr(dashboard.web, "create_app", lambda *args, **kwargs: apps.append(kwargs) or "app")
     monkeypatch.setattr(uvicorn, "Config", lambda app, **kwargs: app)
     monkeypatch.setattr(uvicorn, "Server", _NoServer)
-    _, built, _ = _run_main(tmp_path, monkeypatch, [], with_dashboard=True)
+    _run_main(tmp_path, monkeypatch, [], with_dashboard=True)
     [kwargs] = apps
-    loop = built["loop"]
 
-    assert not loop.wake_event.is_set()
-    kwargs["wake"]()
-    assert loop.wake_event.is_set()
+    # No staged action route is left to wake the loop; the sidebar's status counts the skill runs.
+    assert "wake" not in kwargs and "orchestrator" not in kwargs and "open_runs" in kwargs
 
     assert isinstance(kwargs["setup"], SetupService)
     assert kwargs["setup"].store.dir_of("acme", "app") == tmp_path / "rv" / "setup" / "acme" / "app"

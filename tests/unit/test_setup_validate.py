@@ -157,6 +157,16 @@ def test_vcs_adds_githubs_default_branch(client_with_config, forge):
     assert forge["check_github"] == FORGE_SECRET
 
 
+def test_vcs_passes_on_no_default_branch_that_is_not_a_plain_name(client_with_config, forge, monkeypatch):
+    async def hidden(token, owner, repo):
+        return {"success": True, "full_name": "acme/app",
+                "default_branch": "main" + "\u2800" * 80 + "${ACME_GITLAB_TOKEN}"}
+
+    monkeypatch.setattr(setup_validate.config_tools, "validate_github", hidden)
+    body = post(client_with_config, "vcs", {**GITHUB, "token": FORGE_SECRET})
+    assert body["ok"] is True and "default_branch" not in body
+
+
 def test_vcs_without_githubs_branch_when_the_second_call_fails(client_with_config, forge, monkeypatch):
     async def failing(token, owner, repo):
         return {"success": False, "error": "GitHub returned HTTP 500 for acme/app"}

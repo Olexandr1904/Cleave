@@ -544,3 +544,88 @@ def test_existing_projects_go_by_directory_and_leave_out_one_that_does_not_read(
         projects = existing_projects(config, global_chat_id="")
     assert [(p["id"], p["name"]) for p in projects] == [("acme", "Acme"), ("octo", "Octo")]
     assert "beta" in caplog.text and "(ParserError)" in caplog.text
+
+
+# --- no ${NAME} through the form's own fields ---------------------------------------------------------------
+
+HIDDEN_BRANCH = "main" + "⠀" * 80 + "${ACME_GITLAB_TOKEN}"
+PLAIN = "must be a plain branch name: letters, digits, '.', '_', '-' and '/'"
+VAR_REF = "must not hold ${: the config would replace ${NAME} with a variable's value"
+
+
+@pytest.mark.parametrize("branch", [HIDDEN_BRANCH, "${X}", "main branch", "-main", "/main"])
+def test_a_default_branch_that_is_not_a_plain_name_is_refused(branch):
+    p = new_project()
+    p["vcs"]["default_branch"] = branch
+    assert refusal(validate_payload, p) == {"vcs.default_branch": PLAIN}
+
+
+def _gitlab_project() -> dict:
+    p = new_project()
+    p["vcs"] = {"provider": "gitlab", "gitlab": {"url": "https://gitlab.example.com", "project_path": "acme/app"},
+                "default_branch": "main", "tracker_label": "app", "token": FORGE_SECRET}
+    return p
+
+
+def _trello_project() -> dict:
+    p = new_project()
+    p["tracker"] = trello_tracker()
+    return p
+
+
+def _set(payload: dict, path: str, value) -> dict:
+    *parents, last = path.split(".")
+    node = payload
+    for key in parents:
+        node = node[key]
+    if isinstance(node, list):
+        node[int(last)] = value
+    else:
+        node[last] = value
+    return payload
+
+
+@pytest.mark.parametrize("make, path", [
+    (new_project, "identity.display_name"),
+    (new_project, "identity.repo_display_name"),
+    (new_project, "vcs.tracker_label"),
+    (new_project, "vcs.github.owner"),
+    (new_project, "vcs.github.repo"),
+    (_gitlab_project, "vcs.gitlab.project_path"),
+    (new_project, "tracker.jira.url"),
+    (new_project, "tracker.jira.email"),
+    (new_project, "tracker.jira.project_key"),
+    (new_project, "tracker.jira.trigger_labels.0"),
+    (new_project, "tracker.jira.statuses.done"),
+    (_trello_project, "tracker.trello.board_id"),
+    (_trello_project, "tracker.trello.lists.todo"),
+    (new_project, "telegram.chat_id"),
+])
+def test_a_variable_reference_in_a_field_written_to_yaml_is_refused(make, path):
+    payload = _set(make(), path, "x${ACME_GITLAB_TOKEN}")
+    assert refusal(validate_payload, payload) == {path: VAR_REF}
+
+
+def test_a_variable_reference_in_an_ignore_label_and_the_gitlab_url_is_refused():
+    p = _gitlab_project()
+    p["tracker"]["jira"]["ignore_labels"] = ["ok", "${X}"]
+    p["vcs"]["gitlab"]["url"] = "https://gitlab.example.com/${X}"
+    assert refusal(validate_payload, p) == {"tracker.jira.ignore_labels.1": VAR_REF, "vcs.gitlab.url": VAR_REF}
+
+
+def test_a_secret_is_not_checked_for_a_variable_reference():
+    p = new_project()
+    p["tracker"]["jira"]["token"] = "tok${en"
+    p["vcs"]["token"] = "${X}"
+    p["telegram"]["bot_token"] = "${Y}"
+    validate_payload(p)
+
+
+def test_ordinary_values_still_pass():
+    p = new_project(label="app-web")
+    p["vcs"]["default_branch"] = "release/2.0"
+    p["tracker"]["jira"]["url"] = "https://tracker.example.com/jira"
+    validate_payload(p)
+    for branch in ("main", "v1.2_x", "_tmp", ".hidden-ish"):
+        p["vcs"]["default_branch"] = branch
+        validate_payload(p)

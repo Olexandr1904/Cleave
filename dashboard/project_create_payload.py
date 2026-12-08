@@ -24,6 +24,14 @@ SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 VCS_PROVIDERS = {"github", "gitlab"}
 SKILL_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:-]*")
 TOKEN_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# The rule the reviewer's clone keeps for a branch it fetches: a name the config loader cannot read as a variable.
+PLAIN_BRANCH_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*")
+PLAIN_BRANCH = "must be a plain branch name: letters, digits, '.', '_', '-' and '/'"
+VAR_REF = "must not hold ${: the config would replace ${NAME} with a variable's value"
+# The payload's strings written to a YAML file, where the loader replaces ${NAME}; the tracker's are walked apart.
+_YAML_STRINGS = ("identity.display_name", "identity.repo_display_name", "vcs.tracker_label", "vcs.github.owner",
+                 "vcs.github.repo", "vcs.gitlab.url", "vcs.gitlab.project_path", "telegram.chat_id")
+_SECRET_KEYS = ("token", "api_key")
 
 
 @dataclass
@@ -99,7 +107,9 @@ def _check_vcs(errors: dict[str, str], vcs: dict, mode: Any) -> None:
         path = _require(errors, gl, "project_path", "vcs.gitlab.project_path")
         if path is not None and str(path).isdigit():
             errors["vcs.gitlab.project_path"] = "the project's path, not its numeric id"
-    _require(errors, vcs, "default_branch", "vcs.default_branch")
+    branch = _require(errors, vcs, "default_branch", "vcs.default_branch")
+    if branch is not None and not (isinstance(branch, str) and PLAIN_BRANCH_RE.fullmatch(branch)):
+        errors["vcs.default_branch"] = PLAIN_BRANCH
     _require(errors, vcs, "tracker_label", "vcs.tracker_label")
 
     has_token, has_from_repo = bool(vcs.get("token")), bool(vcs.get("token_from_repo"))
@@ -120,6 +130,34 @@ def _check_skills(errors: dict[str, str], skills: dict) -> None:
             errors[f"skills.{key}"] = "a letter or a digit, then letters, digits, '_', ':' or '-'"
         elif is_cleave_skill(name) and name not in CLEAVE_SKILLS:
             errors[f"skills.{key}"] = f"a name that starts with 'cleave:' is one of {', '.join(CLEAVE_SKILLS)}"
+
+
+def _var_ref_paths(value: Any, path: str) -> list[str]:
+    """The paths of the strings under `value` that hold `${`; a secret's key is skipped (it reaches no YAML)."""
+    if isinstance(value, str):
+        return [path] if "${" in value else []
+    if isinstance(value, dict):
+        items = [(str(k), v) for k, v in value.items() if k not in _SECRET_KEYS]
+    elif isinstance(value, list):
+        items = [(str(i), v) for i, v in enumerate(value)]
+    else:
+        return []
+    return [found for key, item in items for found in _var_ref_paths(item, f"{path}.{key}")]
+
+
+def _check_var_refs(errors: dict[str, str], payload: dict[str, Any]) -> None:
+    """`${` in a string written to a YAML file: the config loader would replace it with a variable's value."""
+    paths = []
+    for path in _YAML_STRINGS:
+        node: Any = payload
+        for key in path.split("."):
+            node = node.get(key) if isinstance(node, dict) else None
+        paths += _var_ref_paths(node, path)
+    tracker = payload.get("tracker") or {}
+    if isinstance(tracker, dict) and tracker.get("provider") in ("jira", "trello"):
+        paths += _var_ref_paths(tracker.get(tracker["provider"]), f"tracker.{tracker['provider']}")
+    for path in paths:
+        errors.setdefault(path, VAR_REF)
 
 
 def validate_payload(payload: dict[str, Any]) -> None:
@@ -148,6 +186,7 @@ def validate_payload(payload: dict[str, Any]) -> None:
 
     _check_vcs(errors, payload.get("vcs") or {}, mode)
     _check_skills(errors, payload.get("skills") or {})
+    _check_var_refs(errors, payload)
 
     language = (payload.get("telegram") or {}).get("language")
     if language not in (None, "") and language not in TELEGRAM_LANGUAGES:

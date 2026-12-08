@@ -682,6 +682,7 @@ class TestPauseFallsBackToDiskScan:
         from types import SimpleNamespace
         global_config = SimpleNamespace(
             workspaces=SimpleNamespace(base_dir=str(tmp_path)),
+            telegram=SimpleNamespace(default_chat_id="", bot_token=""),
         )
         orchestrator._active_workspaces = []
         app = create_app(

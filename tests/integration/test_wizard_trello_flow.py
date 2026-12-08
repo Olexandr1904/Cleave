@@ -2,20 +2,19 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from starlette.applications import Starlette
-from starlette.routing import Route
 from starlette.testclient import TestClient
 
 
 def _make_client():
     """Build a Starlette app with just the validate-step route attached."""
-    from dashboard.web import validate_step
-    app = Starlette(routes=[
-        Route("/api/projects/validate-step", validate_step, methods=["POST"]),
-    ])
+    from dashboard.setup_validate import build_validate_routes
+    app = Starlette(routes=build_validate_routes(config_dir=Path("config-live"), global_chat_id="",
+                                                 global_bot_token=""))
     return TestClient(app)
 
 

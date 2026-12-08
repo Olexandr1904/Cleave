@@ -334,6 +334,19 @@ async def test_an_added_repo_whose_project_directory_is_a_symlink_is_refused(tmp
     assert snapshot(elsewhere) == before and not (config / STAGING).exists()
 
 
+@pytest.mark.parametrize("broken", [b"project: [unclosed\n", b"\xff\xfe not utf-8\n"])
+async def test_a_project_file_that_does_not_read_refuses_the_write_by_name(config, env, broken):
+    other = config / "projects" / "other"
+    other.mkdir(parents=True)
+    (other / "project.yaml").write_bytes(broken)
+    config_before, env_before = snapshot(config), env.read_bytes()
+    record = _new_project_record()
+    with pytest.raises(WriteFailed) as exc:
+        await _write(record, config, env, build_values={"JAVA_HOME": "/opt/jdk"}, check=_never_called)
+    assert str(exc.value).startswith("projects/other/project.yaml does not read: fix it before writing (")
+    assert snapshot(config) == config_before and env.read_bytes() == env_before
+
+
 async def _never_called(staging: Path) -> dict:
     raise AssertionError("the check ran")
 

@@ -415,6 +415,18 @@ async def test_a_field_problem_comes_back_by_field(svc):
     assert e.value.code == "write" and e.value.detail["fields"] == {"owns": "required"}
 
 
+async def test_a_drafted_command_with_a_hidden_variable_reference_is_never_written(svc, rig):
+    hidden = "make test\n" + " " * 80 + "${ACME_GITLAB_TOKEN}"
+    rig.fakes.outcomes = [TurnOutcome("ok", text=draft_reply(test_all=hidden), cost_usd=0.5, turns=3)]
+    view = await in_review(svc)
+    assert view["fields"]["test_all"] == "make test ${ACME_GITLAB_TOKEN}"
+    with pytest.raises(SetupRefused) as e:
+        await svc.write({})
+    assert e.value.code == "write" and e.value.detail["fields"] == {
+        "test_all": "the config replaces ${NAME} with the variable's value: write $NAME"}
+    assert sorted(p.name for p in rig.config.iterdir()) == ["global.yaml"] and rig.fakes.checks == 0
+
+
 async def test_two_writes_at_once_the_second_is_refused(svc, rig):
     await in_review(svc)
     rig.fakes.check_gate = asyncio.Event()

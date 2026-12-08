@@ -24,6 +24,10 @@ YAML_FACTS = ("test_all", "lint", "build", "required_files", "build_env")     # 
 
 # Each list fact: its items' keys, the first one required.
 _LIST_FACTS = {"required_files": ("path", "why"), "build_env": ("name", "why"), "traps": ("value",)}
+# The facts the page draws as one-line inputs, which drop a line break: every run of whitespace in them becomes one
+# space, so that no tail hides off an input's right edge.
+_ONE_LINE_FACTS = ("test_all", "test_one", "lint", "build", "bug_branch", "task_branch", "plans", "commit")
+_ONE_LINE_KEYS = {"required_files": ("path",), "build_env": ("name",), "traps": ()}
 _TEXT_LIMIT = 4000
 _LIST_LIMIT = 50
 # A real reply is a few KB and the normalised draft cannot use more; past these the reply is no draft, and a hostile
@@ -179,8 +183,9 @@ def _source(value, clone_dir: Path | None) -> str | None:
         return ""
 
 
-def _item(value, keys: tuple[str, ...], clone_dir: Path | None) -> dict | None:
-    """One fact or list item: its keys and its source, every string stripped and cut; None for a wrong shape."""
+def _item(value, keys: tuple[str, ...], clone_dir: Path | None, one_line: tuple[str, ...] = ()) -> dict | None:
+    """One fact or list item: its keys and its source, every string stripped and cut, the `one_line` keys on one
+    line; None for a wrong shape."""
     if not isinstance(value, dict) or not isinstance(value.get(keys[0]), str):
         return None
     item = {}
@@ -188,6 +193,8 @@ def _item(value, keys: tuple[str, ...], clone_dir: Path | None) -> dict | None:
         if not isinstance(value.get(key, ""), str):
             return None
         item[key] = _text(value.get(key, ""))
+        if key in one_line:
+            item[key] = " ".join(item[key].split())
     source = _source(value.get("source"), clone_dir)
     if source is None:
         return None
@@ -205,7 +212,8 @@ def parse_draft(text: str, *, clone_dir: Path | None = None) -> dict:
     facts: dict = {}
     for fact, value in raw["facts"].items():
         if fact in SCALAR_FACTS:
-            item = _item({"value": value} if isinstance(value, str) else value, ("value",), clone_dir)
+            item = _item({"value": value} if isinstance(value, str) else value, ("value",), clone_dir,
+                         ("value",) if fact in _ONE_LINE_FACTS else ())
             if item is None:
                 notes.append(_unreadable(fact))
             else:
@@ -214,7 +222,7 @@ def parse_draft(text: str, *, clone_dir: Path | None = None) -> dict:
             if not isinstance(value, list):
                 notes.append(_unreadable(fact))
                 continue
-            items = [_item(v, _LIST_FACTS[fact], clone_dir) for v in value]
+            items = [_item(v, _LIST_FACTS[fact], clone_dir, _ONE_LINE_KEYS[fact]) for v in value]
             if None in items:
                 notes.append(_unreadable(fact))
             facts[fact] = [i for i in items if i is not None][:_LIST_LIMIT]

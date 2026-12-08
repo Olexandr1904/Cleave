@@ -243,6 +243,17 @@ def environment_text(template: str, f: EnvironmentFacts) -> str:
 _ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 _TEXT_FIELDS = ("test_all", "test_one", "lint", "build", "notes", "bug_branch", "task_branch", "run_app", "plans",
                 "commit", "owns", "base_layer")
+# The page draws these as one-line inputs, which drop a line break: a tail after one is not seen.
+_ONE_LINE_FIELDS = ("test_all", "test_one", "lint", "build", "bug_branch", "task_branch", "plans", "commit")
+# Written to the repo's YAML, where the config loader replaces ${NAME} with the variable's value.
+_YAML_COMMANDS = ("test_all", "lint", "build")
+_ONE_LINE = "must be one line"
+_VAR_REF = "the config replaces ${NAME} with the variable's value: write $NAME"
+
+
+def _multiline(value: str) -> bool:
+    """A line break of any kind, U+2028 and U+2029 included."""
+    return bool(value) and value.splitlines() != [value]
 
 
 def _path_problem(path: str) -> str | None:
@@ -251,6 +262,12 @@ def _path_problem(path: str) -> str | None:
         return "must be a path inside the repo, without '..'"
     if any(part.lower() == ".git" for part in parts):
         return "not inside .git"
+    if _multiline(path):
+        return _ONE_LINE
+    if "${" in path:
+        return _VAR_REF
+    if path.endswith("/"):
+        return "must be a file, not a directory"
     return None
 
 
@@ -261,6 +278,10 @@ def field_problems(fields: dict, *, secret_vars: frozenset[str]) -> dict[str, st
     if "bug_types" in fields:
         if not any(name.strip() for name in fields["bug_types"]):
             problems["bug_types"] = "must hold at least one name"
+        elif any(_multiline(name) for name in fields["bug_types"]):
+            problems["bug_types"] = _ONE_LINE
+        elif any("${" in name for name in fields["bug_types"]):
+            problems["bug_types"] = _VAR_REF
         elif any(FILL_MARK in name for name in fields["bug_types"]):
             problems["bug_types"] = "holds a template mark"
     for key in _TEXT_FIELDS:
@@ -268,6 +289,10 @@ def field_problems(fields: dict, *, secret_vars: frozenset[str]) -> dict[str, st
             continue
         if key in ("owns", "base_layer") and not fields[key].strip():
             problems[key] = "required"
+        elif key in _ONE_LINE_FIELDS and _multiline(fields[key]):
+            problems[key] = _ONE_LINE
+        elif key in _YAML_COMMANDS and "${" in fields[key]:
+            problems[key] = _VAR_REF
         elif FILL_MARK in fields[key]:
             problems[key] = "holds a template mark"
     for index, item in enumerate(fields.get("required_files", [])):
@@ -275,7 +300,9 @@ def field_problems(fields: dict, *, secret_vars: frozenset[str]) -> dict[str, st
         if problem:
             problems[f"required_files.{index}.path"] = problem
     for name in fields.get("build_env", []):
-        if not _ENV_NAME.fullmatch(name):
+        if _multiline(name):
+            problems[f"build_env.{name}"] = _ONE_LINE
+        elif not _ENV_NAME.fullmatch(name):
             problems[f"build_env.{name}"] = "is not an environment variable name"
         elif name in secret_vars:
             problems[f"build_env.{name}"] = "Cleave's config reads a secret from it"

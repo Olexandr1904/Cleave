@@ -142,3 +142,22 @@ def test_a_record_that_does_not_parse_is_skipped(tmp_path, caplog):
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 2
     assert all(str(broken / "record.json") in w and "JSONDecodeError" in w for w in warnings)
+
+
+def test_save_syncs_the_file_before_the_rename_then_the_directory(tmp_path, monkeypatch):
+    from orchestrator.setup import record as record_module
+    calls = []
+    real_fsync, real_replace = record_module.os.fsync, record_module.os.replace
+
+    def fsync(fd):
+        calls.append(("fsync", "dir" if stat.S_ISDIR(record_module.os.fstat(fd).st_mode) else "file"))
+        real_fsync(fd)
+
+    def replace(src, dst):
+        calls.append(("replace", "file"))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(record_module.os, "fsync", fsync)
+    monkeypatch.setattr(record_module.os, "replace", replace)
+    _store(tmp_path).create(_record())
+    assert calls == [("fsync", "file"), ("replace", "file"), ("fsync", "dir")]

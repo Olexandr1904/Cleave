@@ -79,10 +79,17 @@ class SetupStore:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(asdict(record), f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())     # a power cut after the rename never leaves an empty or a short record
             os.replace(tmp, directory / _FILE)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
+        dir_fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)             # and the rename itself is on disk
+        finally:
+            os.close(dir_fd)
 
     def active(self) -> SetupRecord | None:
         return next((r for r in self._records() if r.state != "done"), None)

@@ -3,6 +3,7 @@ and drafts the repo's facts; its prompt, the parser of its reply, and the operat
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
@@ -25,6 +26,13 @@ YAML_FACTS = ("test_all", "lint", "build", "required_files", "build_env")     # 
 _LIST_FACTS = {"required_files": ("path", "why"), "build_env": ("name", "why"), "traps": ("value",)}
 _TEXT_LIMIT = 4000
 _LIST_LIMIT = 50
+# A real reply is a few KB and the normalised draft cannot use more; past these the reply is no draft, and a hostile
+# one of nested open objects cannot keep the parser busy.
+_REPLY_LIMIT = 200_000
+_STARTS_LIMIT = 200
+# C0 controls but tab and newline, DEL, the C1 range and the bidi controls: the repo's text reaches the operator's
+# fields, the environment file and the YAML.
+_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 _INSTRUCTIONS = Path(__file__).with_name("draft_instructions.md")
 
 
@@ -127,6 +135,7 @@ def _is_draft(value) -> bool:
 
 
 def _find_draft(text: str) -> dict:
+    text = text[:_REPLY_LIMIT]
     try:
         whole = json.loads(text)
     except (ValueError, RecursionError):
@@ -134,8 +143,9 @@ def _find_draft(text: str) -> dict:
     if _is_draft(whole):
         return whole
     decoder = json.JSONDecoder()
-    start = text.find("{")
-    while start != -1:
+    start, tries = text.find("{"), 0
+    while start != -1 and tries < _STARTS_LIMIT:
+        tries += 1
         try:
             value, _ = decoder.raw_decode(text, start)
         except (ValueError, RecursionError):
@@ -147,7 +157,7 @@ def _find_draft(text: str) -> dict:
 
 
 def _text(value: str) -> str:
-    return value.strip()[:_TEXT_LIMIT]
+    return _CONTROL.sub("", value).strip()[:_TEXT_LIMIT]
 
 
 def _source(value, clone_dir: Path | None) -> str | None:
@@ -162,8 +172,11 @@ def _source(value, clone_dir: Path | None) -> str | None:
     root = clone_dir.resolve()
     if Path(source).is_absolute():
         return ""
-    path = (root / source).resolve()
-    return source if path.is_relative_to(root) and path.is_file() else ""
+    try:
+        path = (root / source).resolve()
+        return source if path.is_relative_to(root) and path.is_file() else ""
+    except (OSError, ValueError, RuntimeError):     # a null byte, a name too long, a symlink loop
+        return ""
 
 
 def _item(value, keys: tuple[str, ...], clone_dir: Path | None) -> dict | None:

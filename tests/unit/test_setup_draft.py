@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import stat
+import time
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -180,11 +181,30 @@ def test_a_source_that_is_not_a_file_of_the_clone_is_cleared(tmp_path):
     (clone / "docs" / "build.md").write_text("x")
     (tmp_path / "outside.txt").write_text("x")
     (clone / "link.txt").symlink_to(tmp_path / "outside.txt")
+    (clone / "loop").symlink_to(clone / "loop2")
+    (clone / "loop2").symlink_to(clone / "loop")
     sources = ["docs/build.md", "../../etc/passwd", "nope.md", str(clone / "docs" / "build.md"), "docs",
-               "link.txt", "../outside.txt"]
+               "link.txt", "../outside.txt", "docs/build.md\x00x", "a" * 4000, "loop"]
     facts = {key: {"value": "v", "source": source} for key, source in zip(SCALAR_FACTS, sources)}
     got = parse_draft(json.dumps({"facts": facts, "open": []}), clone_dir=clone)["facts"]
-    assert [got[key]["source"] for key in SCALAR_FACTS[:len(sources)]] == ["docs/build.md", "", "", "", "", "", ""]
+    assert [got[key]["source"] for key in SCALAR_FACTS[:len(sources)]] == ["docs/build.md"] + [""] * 9
+
+
+def test_a_huge_reply_of_open_objects_is_not_a_draft_and_ends_soon():
+    started = time.monotonic()
+    with pytest.raises(NotADraft):
+        parse_draft('{"a":' * (5 * 1024 * 1024 // 5))
+    assert time.monotonic() - started < 2
+
+
+def test_a_draft_after_a_hundred_lines_of_prose_with_braces_parses():
+    prose = "".join(f"Line {i}: the config has {{key: {i}}} in it.\n" for i in range(100))
+    assert parse_draft(prose + json.dumps(GOOD)) == GOOD
+
+
+def test_control_characters_are_dropped_and_newlines_and_tabs_kept():
+    got = parse_draft(reply(notes="a\x00b\x1b[31m\u202e", owns="x\ty\nz\x7f\x85\u2066"))["facts"]
+    assert got["notes"]["value"] == "ab[31m" and got["owns"]["value"] == "x\ty\nz"
 
 
 def test_long_values_and_long_lists_are_cut():

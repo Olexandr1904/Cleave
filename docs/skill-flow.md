@@ -39,7 +39,7 @@ A repo with a `skill_flow` section that the daemon cannot serve is skipped at st
 - no Telegram chat (neither its project's `telegram.default_chat_id` nor the global one): `Skill flow: off for acme/app (no Telegram chat); its tickets are not worked`;
 - a repo id another project uses too: `Skill flow: off for acme/app (a repo id two projects share); its tickets are not worked`.
 
-A repo without a `skill_flow` section is loaded (its reviewer works) but not served. Changes to `skill_flow` take effect at the next restart, and a repo added while the daemon runs (by the dashboard's wizard, say) is served after a restart; until then its tickets get no runs. The wizard's Done screen has **Restart daemon** ([docs/dashboard.md](dashboard.md#restart-daemon)).
+A repo without a `skill_flow` section is loaded (its reviewer works) but not served, and gets a line of its own: `acme/web: no skill_flow section; its tickets are not worked`. Changes to `skill_flow` take effect at the next restart, and a repo added while the daemon runs (by the dashboard's wizard, say) is served after a restart; until then its tickets get no runs. The wizard's Done screen has **Restart daemon** ([docs/dashboard.md](dashboard.md#restart-daemon)).
 
 ## Configuration
 

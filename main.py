@@ -229,6 +229,11 @@ def _skill_repos(
     wanted = [(project_id, repo_id, repo_cfg) for project_id, project in projects.items()
               for repo_id, repo_cfg in project.repos.items()
               if repo_cfg.skill_flow_set]
+    # Loaded (its reviewer works) and not served: said once, so a section left out is never silent.
+    for project_id, project in projects.items():
+        for repo_id, repo_cfg in project.repos.items():
+            if not repo_cfg.skill_flow_set:
+                print(f"  {project_id}/{repo_id}: no skill_flow section; its tickets are not worked")
     if not wanted:
         return []
     # With the skill flow off, no flow works their tickets.

@@ -96,7 +96,7 @@ def test_the_off_line_says_the_repos_tickets_are_worked_by_no_flow(tmp_path, cap
     assert capsys.readouterr().out == f"  Skill flow: off ({why}); tickets of repos on skill are not worked\n"
 
 
-def test_nothing_is_printed_without_a_both_repo(tmp_path, capsys):
+def test_no_skill_flow_line_without_a_served_repo(tmp_path, capsys):
     projects = projects_with(staged=["web"])
     assert _skill_repos(projects, adapters_for(projects), tmp_path, dry_run=True, telegram=False) == []
     assert "Skill flow" not in capsys.readouterr().out
@@ -1016,3 +1016,13 @@ def test_the_daemon_starts_with_no_staged_object(tmp_path, monkeypatch, capsys, 
     _, built, stopped = _run_main(tmp_path, monkeypatch, flow="skill")
     assert "  Skill flow: 1 repo(s)\n" in capsys.readouterr().out
     assert "Skill runs" in stopped and "orchestrator" not in built
+
+
+@pytest.mark.parametrize("kwargs", [{"dry_run": False, "telegram": True}, {"dry_run": True, "telegram": False}])
+def test_a_repo_without_a_skill_flow_section_says_its_tickets_are_not_worked(tmp_path, capsys, kwargs):
+    """A repo with no skill_flow section is loaded (its reviewer works) and not served: the start says so, whatever
+    else is served."""
+    projects = projects_with(skill=["app"], staged=["web"])
+    repos = _skill_repos(projects, adapters_for(projects), tmp_path, **kwargs)
+    assert "acme/web" not in [r.scope for r in repos]
+    assert "  acme/web: no skill_flow section; its tickets are not worked\n" in capsys.readouterr().out

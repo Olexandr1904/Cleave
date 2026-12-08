@@ -1668,6 +1668,17 @@ async def test_resend_skips_a_job_still_delivering(tmp_path, monkeypatch):
     await rig.runner.resend_unsent()
     assert rig.chat.tries == 1   # nothing sent beside the job's own delivery
 
+async def test_in_flight_names_a_job_taken_before_its_task_marks_it_running(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, monkeypatch)
+    job = rig.add_job()
+    assert rig.runner.in_flight() == []
+    rig.runner._start_jobs()                 # its task has not run a step yet
+    assert rig.state(job)[0] == "queued" and [j.id for j in rig.runner.in_flight()] == [job.id]
+    for _, task in list(rig.runner._in_flight.values()):
+        task.cancel()
+    await asyncio.sleep(0)
+
+
 async def test_jobs_hitting_the_limit_together_send_one_line(tmp_path, monkeypatch):
     rig = Rig(tmp_path, monkeypatch)
     jobs = three_prs(rig)

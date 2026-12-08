@@ -1069,17 +1069,19 @@ class _Stores:
         return [p for p in self.posts if p.state == state]
 
 
-def _live(stores: _Stores, *, busy=(), staged=()) -> list[str]:
+def _live(stores: _Stores, *, busy=(), staged=(), taken=None) -> list[str]:
+    review_jobs = None if taken is None else SimpleNamespace(in_flight=lambda: list(taken))
     return main._live_work(skill_store=stores, reviewer_store=stores,
-                           setup=SimpleNamespace(busy=lambda: list(busy)), staged=lambda: list(staged))
+                           setup=SimpleNamespace(busy=lambda: list(busy)), staged=lambda: list(staged),
+                           review_jobs=review_jobs)
 
 
 def test_live_work_names_each_thing_in_progress():
     stores = _Stores(
         runs=[SimpleNamespace(scope="acme/app", ticket_id="ACME-1", state="gates"),
               SimpleNamespace(scope="acme/app", ticket_id="ACME-2", state="running")],
-        jobs=[SimpleNamespace(scope="acme/app", number=7, state="running"),
-              SimpleNamespace(scope="acme/app", number=8, state="queued")],
+        jobs=[SimpleNamespace(id="j7", scope="acme/app", number=7, state="running"),
+              SimpleNamespace(id="j8", scope="acme/app", number=8, state="queued")],
         posts=[SimpleNamespace(scope="acme/app", number=9, state="posting"),
                SimpleNamespace(scope="acme/app", number=10, state="posted")],
     )
@@ -1088,6 +1090,16 @@ def test_live_work_names_each_thing_in_progress():
         "review job acme/app #7", "a post to acme/app #9",
         "the setup of acme/app (cloning)", "staged stage acme/app/ACME-3",
     ]
+
+
+def test_live_work_names_a_job_the_runner_took_that_the_store_still_shows_queued():
+    queued = SimpleNamespace(id="j8", scope="acme/app", number=8, state="queued")
+    assert _live(_Stores(jobs=[queued]), taken=[queued]) == ["review job acme/app #8"]
+
+
+def test_live_work_names_a_running_job_the_runner_holds_once():
+    running = SimpleNamespace(id="j7", scope="acme/app", number=7, state="running")
+    assert _live(_Stores(jobs=[running]), taken=[running]) == ["review job acme/app #7"]
 
 
 @pytest.mark.parametrize("state", ["queued", "deferred", "waiting", "interrupted", "stopped", "pr_open"])

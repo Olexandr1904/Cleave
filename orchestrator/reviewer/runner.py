@@ -304,6 +304,10 @@ class JobRunner:
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
 
+    def in_flight(self) -> list[Job]:
+        """The jobs taken and not finished: a job taken is marked running only in its task's first step."""
+        return [job for job, _ in self._in_flight.values()]
+
     def _start_jobs(self) -> int:
         """Start next_job() as a task while there is room; the number started."""
         started = 0

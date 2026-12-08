@@ -145,6 +145,19 @@ def environment_text(template: str, f: EnvironmentFacts) -> str
 def field_problems(fields: dict, *, secret_vars: frozenset[str]) -> dict[str, str]
 ```
 
+The operator's fields — what `field_problems` checks and `FIELD_DEFAULTS` gives defaults for (Task 6 fills them from a draft, the page edits them, Task 7 writes from them):
+
+```
+{"bug_types": ["Bug"],
+ "test_all": str, "test_one": str, "lint": str, "build": str, "notes": str,
+ "required_files": [{"path": str, "why": str}],
+ "build_env": [str],
+ "bug_branch": str, "task_branch": str, "run_app": str, "plans": str, "commit": str,
+ "owns": str, "base_layer": str, "traps": [str]}
+```
+
+A repo whose two skills are its own has only `bug_types`, `test_all`, `lint`, `build`, `required_files` and `build_env`. `FIELD_DEFAULTS` is `{"bug_types": ["Bug"], "bug_branch": …, "task_branch": …, "plans": …, "base_layer": "None."}` with the Global Constraints' texts.
+
 The rules the builders follow are `/add-project`'s, in `agents/project-setup-agent.md`: S9's table for the environment file, the "Fill the skeleton so" list under S10 for the repo's YAML, step 28 for `project.yaml`.
 
 - `repo_yaml`: the skeleton of the forge (`<!-- skeleton: skill-github -->` / `skill-gitlab` in the prompt), kept as a template in this module, never read from the prompt at run time. A quoted value is written with `json.dumps(value, ensure_ascii=False)` (a JSON string is a YAML double-quoted scalar, so `"` and `\` are escaped as S10 asks). A gate with no command loses its line; with no gate `gates:` goes too; both skills the repo's own: the `environment_file` line goes. `lint_command` is one string (several commands already joined with ` && `).

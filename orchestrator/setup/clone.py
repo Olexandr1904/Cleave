@@ -33,8 +33,8 @@ async def clone_checkout(path: Path, *, url: str, auth_user: str, token: str, br
     if path.is_symlink() or path.exists():
         await _use_existing(path, url=url, auth_user=auth_user, token=token, branch=branch, timeout=timeout)
         return False
-    part = path.with_name(path.name + _PART)
-    _clear_part(part)
+    part = part_dir(path)
+    clear_part(part)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as e:
@@ -79,9 +79,14 @@ async def _use_existing(path: Path, *, url: str, auth_user: str, token: str, bra
         raise SetupCloneError(redact(str(e), [token])) from None
 
 
-def _clear_part(part: Path) -> None:
-    """Remove a clone an earlier try left half made: a directory that is empty or holds .git. Anything else at
-    that name is not touched."""
+def part_dir(path: Path) -> Path:
+    """Where the clone for the checkout at `path` is made before its rename."""
+    return path.with_name(path.name + _PART)
+
+
+def clear_part(part: Path) -> None:
+    """Remove a clone an earlier try, or a clone cut by a discard, left half made: a directory that is empty or
+    holds .git. Anything else at that name is not touched (SetupCloneError)."""
     try:
         if not (part.is_symlink() or part.exists()):
             return

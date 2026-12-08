@@ -38,7 +38,7 @@ from dashboard.project_create_payload import (
 )
 from integrations.config.setup_files import needs_environment_file
 from orchestrator.reviewer.service import utcnow
-from orchestrator.setup.clone import SetupCloneError, checkout_dir, clone_checkout
+from orchestrator.setup.clone import SetupCloneError, checkout_dir, clear_part, clone_checkout, part_dir
 from orchestrator.setup.draft import (
     SCALAR_FACTS,
     NotADraft,
@@ -448,10 +448,13 @@ class SetupService:
             await self._cancel()
             record = self.store.get(record.project_id, record.repo_id) or record   # as the task left it
             self._take_back([*record.env_added, *record.build_env_added])
+            path = self._checkout(record)
             if record.made_clone:
-                path = self._checkout(record)
                 shutil.rmtree(path, ignore_errors=True)
-                shutil.rmtree(path.with_name(path.name + ".setup-clone"), ignore_errors=True)
+            try:
+                clear_part(part_dir(path))     # always the setup's own: a clone a discard cut is one
+            except SetupCloneError as e:
+                logger.warning("The setup's partial clone was left: %s", e)
             self.store.remove(record)
         finally:
             self._discarding = False

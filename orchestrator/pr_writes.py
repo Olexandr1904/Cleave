@@ -52,11 +52,10 @@ async def tracker_writes_for_pr(
     return failed
 
 
-def pr_title(ticket_id: str, summary: str, mark: str = "") -> str:
-    """`<ticket>: <summary><mark>`, the summary cut so the title fits both forges' limits; `mark` is a compared
-    flow's, " [staged]" or " [skill]", and none for a standalone run."""
-    title = f"{ticket_id}: {summary}{mark}"
+def pr_title(ticket_id: str, summary: str) -> str:
+    """`<ticket>: <summary>`, the summary cut so the title fits both forges' limits."""
+    title = f"{ticket_id}: {summary}"
     if len(title) > TITLE_LIMIT:
-        room = TITLE_LIMIT - len(f"{ticket_id}: …{mark}")
-        title = f"{ticket_id}: {summary[:room]}…{mark}"
+        room = TITLE_LIMIT - len(f"{ticket_id}: …")
+        title = f"{ticket_id}: {summary[:room]}…"
     return title

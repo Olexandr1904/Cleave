@@ -54,6 +54,8 @@ MIGRATIONS: list[str] = [
     "data TEXT NOT NULL, PRIMARY KEY (project, key)); "
     "CREATE TABLE assigned_reads (project TEXT PRIMARY KEY, read_at TEXT NOT NULL, error TEXT NOT NULL, "
     "updated_at TEXT NOT NULL)",
+    # The comparison of the staged and the skill flow is gone with the staged flow.
+    "DROP INDEX IF EXISTS comparisons_ticket; DROP INDEX IF EXISTS comparisons_run; DROP TABLE IF EXISTS comparisons",
 ]
 
 

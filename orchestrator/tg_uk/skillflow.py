@@ -136,7 +136,6 @@ TEXTS: dict[str, str] = {
         "Відповідь не оброблено: не вдалося прочитати сховище запусків skill; нічого не зроблено.",
 
     # Buttons
-    "Retry": "Повторити",
 
     # Tracker lines of a run's PR message
     "Make the failed tracker writes by hand: Cleave does not try them again.":

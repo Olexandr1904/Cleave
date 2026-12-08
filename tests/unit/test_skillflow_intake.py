@@ -330,10 +330,10 @@ async def test_an_explicit_take_of_a_ticket_with_cleaves_pr_comment_makes_a_run(
     assert taken.reason == "" and [run.id for run in runs_of(rig)] == [taken.run.id] and skips(rig) == []
 
 async def test_the_texts_matched_are_the_ones_cleave_posts_once_a_pr_stands():
-    from orchestrator.pipeline.actions.finalize import action_finalize
-
+    """The skill flow's own comment, and the one the deleted staged flow posted when it finished: an old staged
+    ticket still carries it."""
     tracker = FakeTracker()
     await tracker_writes_for_pr(tracker, RepoConfig(), "ACME-1", PR_7)
-    await action_finalize(SimpleNamespace(state=SimpleNamespace(ticket_id="ACME-1", pr_url=PR_7)), None, "", tracker)
-    posted = [text for _, text in tracker.calls_to("add_comment")]
-    assert [next(p for p in PR_COMMENTS if text.startswith(p)) for text in posted] == list(PR_COMMENTS)
+    [posted] = [text for _, text in tracker.calls_to("add_comment")]
+    assert posted.startswith(PR_COMMENTS[0])
+    assert PR_COMMENTS[1] == "Pipeline complete. PR ready for merge: "

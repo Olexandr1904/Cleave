@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _ASSIGN_RE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=")
+_PLAIN_VALUE = re.compile(r"[A-Za-z0-9_./:@%+=,-]*")
 
 
 @dataclass
@@ -22,6 +23,24 @@ class EnvCollisionError(Exception):
 
     def __str__(self) -> str:
         return f"env vars already defined: {', '.join(self.vars)}"
+
+
+class EnvValueError(ValueError):
+    """A value no line of the file can hold so that a shell sourcing it gives it back; .name is the variable."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"the value of {name} holds a quote, a line break or a NUL")
+        self.name = name
+
+
+def _assignment(name: str, value: str) -> str:
+    """`export NAME=value`: as it is when plain, else in single quotes; a shell and setup_cli.read_env_values both
+    read the value back."""
+    if any(c in value for c in "'\n\r\0"):
+        raise EnvValueError(name)
+    if _PLAIN_VALUE.fullmatch(value):
+        return f"export {name}={value}\n"
+    return f"export {name}='{value}'\n"
 
 
 def read_existing_vars(env_path: Path) -> set[str]:
@@ -62,10 +81,11 @@ def append_vars(env_path: Path, vars: dict[str, str]) -> None:
     if collisions:
         raise EnvCollisionError(vars=collisions)
 
+    addition = "".join(_assignment(name, value) for name, value in vars.items())
+
     prefix = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
     if prefix and not prefix.endswith("\n"):
         prefix += "\n"
-    addition = "".join(f"export {name}={value}\n" for name, value in vars.items())
     _atomic_write(env_path, prefix + addition)
 
 

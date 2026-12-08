@@ -6,12 +6,6 @@ export async function fetchJSON(url) {
   return resp.json();
 }
 
-export async function fetchText(url) {
-  const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-  return resp.text();
-}
-
 export async function postJSON(url, body = {}) {
   const resp = await fetch(url, {
     method: 'POST',
@@ -25,13 +19,6 @@ export async function postJSON(url, body = {}) {
   return data;
 }
 
-export async function loadWorkspaces(projectId) {
-  let url = '/api/workspaces';
-  if (projectId) url += `?project_id=${encodeURIComponent(projectId)}`;
-  const data = await fetchJSON(url);
-  return data.workspaces || [];
-}
-
 export async function loadEvents(opts = {}) {
   let url = '/api/events?limit=' + (opts.limit || 200);
   if (opts.projectId) url += `&project_id=${encodeURIComponent(opts.projectId)}`;
@@ -42,12 +29,6 @@ export async function loadEvents(opts = {}) {
 
 export async function loadDaemonStatus() {
   return fetchJSON('/api/daemon/status');
-}
-
-export async function loadReport(ticketId, filename, folder) {
-  return fetchText(
-    `/api/workspaces/${encodeURIComponent(ticketId)}/report/${encodeURIComponent(filename)}?folder=${encodeURIComponent(folder)}`
-  );
 }
 
 export async function loadHealth(force = false) {

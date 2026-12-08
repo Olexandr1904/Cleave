@@ -1,11 +1,14 @@
 // runs.js — Tickets tab: the skill runs in two columns (In progress · Done); a card opens its run in a side panel (the
 // newest message in full, the buttons, the reply box, the facts). Approve, Drop, Close, a reply and Take again are the
 // run's Telegram actions; every press is answered on its card. The field under the board takes tickets by key. The
-// board's model (columns, lines, buttons, the card and panel HTML) is runs-board.js.
+// board's model (columns, lines, buttons, the card and panel HTML) is runs-board.js. Above the board, the tickets
+// switch panel and the credentials that need attention, as the Board had them.
 
 import { loadRun, loadRuns, runAct, takeAssigned, takeTickets } from './api.js';
 import { showConfirmDialog } from './actions.js';
 import { esc } from './helpers.js';
+import { renderHealthStrip } from './health-strip.js';
+import { renderSwitchPanel } from './switches.js';
 import {
   COLUMNS, boardColumns, cardHtml, caretAfter, draftAfterAnswer, dropConfirm, nextDraft, panelHtml, replyVersion,
   resultLineHtml, takeAnswerHtml, takeKeys, todoCardHtml, todoReadLine, todoWithAnswered,
@@ -13,6 +16,7 @@ import {
 
 const VIEW_HTML = `<div class="reviews-view runs-view">
   <div class="reviews-main">
+    <div id="switch-panel-container"></div><div id="health-strip-container"></div>
     <div class="runs-top"><label class="runs-older"><input type="checkbox" data-run-older> show older</label></div>
     <div class="reviews-list"><div class="state-msg">Loading…</div></div>
     <div class="runs-take" hidden>
@@ -121,8 +125,12 @@ function paintList(view) {
   const list = view.querySelector('.reviews-list');
   view.querySelector('.runs-take').hidden = !available || !takeOn;
   if (!available) {
-    redraw(list, `<div class="state-msg">This daemon runs no skill flow: there are no skill runs to show.</div>${
-      boardHtml(Date.now())}`);
+    redraw(list, `<div class="empty-state">
+      <div class="empty-state-icon">📋</div>
+      <h2>No repo is served</h2>
+      <p>This daemon runs no skill flow: add a project, or a skill_flow section to a repo, and restart it.</p>
+      <button class="btn-primary" data-new-project>+ New Project</button>
+    </div>${boardHtml(Date.now())}`);
     return;
   }
   redraw(list, boardHtml(Date.now()));
@@ -417,7 +425,13 @@ function mount(content) {
   openId = null;
   draft = NO_DRAFT;
   view.querySelector('[data-run-older]').checked = older;
-  view.addEventListener('click', e => onClick(view, e));
+  view.addEventListener('click', e => {
+    if (e.target.closest('[data-new-project]')) {
+      import('./project-wizard.js').then(({ openWizard }) => openWizard());
+      return;
+    }
+    onClick(view, e);
+  });
   view.addEventListener('submit', e => onSubmit(view, e));
   view.addEventListener('change', e => onChange(view, e));
   view.addEventListener('input', e => {
@@ -439,6 +453,8 @@ export async function renderRuns() {
   // Auto-refresh and Refresh redraw the view in place: the open panel, the reply's draft and the take field stay.
   // Once another view has replaced it, it starts afresh.
   const view = content.querySelector('.runs-view') || mount(content);
+  renderSwitchPanel(view.querySelector('#switch-panel-container'), 'tickets');
+  renderHealthStrip(view.querySelector('#health-strip-container'));
   const seq = ++listLoads;
   let data, error;
   try {

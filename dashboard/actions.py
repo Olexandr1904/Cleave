@@ -18,13 +18,18 @@ from orchestrator.tg_i18n import ENGLISH, telegram_language, tr
 from workspace.workspace import Stage, archive_workspace
 
 from config.host_os import terminal_launch_command
-from dashboard.web import workspace_state_files
 
 logger = logging.getLogger(__name__)
 
 TERMINAL_STATES = {Stage.DONE, Stage.ARCHIVED}
 
 
+
+
+def workspace_state_files(base: Path) -> list[Path]:
+    """Every workspace's state.json, in the layout the daemon writes (workspace_manager, setup_workspace).
+    An rglob walked every checkout's files instead: 10 s for 21 GB, on the daemon's event loop."""
+    return [*base.glob("*/*/tickets/*/state.json"), *base.glob("*/*/setup/state.json")]
 
 def _ensure_msg_ids(c: dict) -> list[int]:
     """Lazy migration: old entries had 'msg_id', new ones have 'msg_ids'. Mutates c in place and returns the list."""

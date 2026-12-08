@@ -28,13 +28,10 @@ GOING_MODULES = {
 }
 
 STILL_REACHED = {
-    # Stage names for the staged cards; the staged action routes.
-    "dashboard.web": {"workspace.workspace", "dashboard.actions"},
-    # The staged Orchestrator and its runtime, workspaces, workflow, summarizer, announcer.
+    # The staged Orchestrator and its runtime, workspaces, workflow, summarizer.
     "main": {
         "workspace.workspace", "workspace.workspace_manager", "orchestrator.agent_runtime",
-        "orchestrator.orchestrator", "orchestrator.workflow_router", "orchestrator.agent_failure_summarizer",
-        "orchestrator.ticket_announce"},
+        "orchestrator.orchestrator", "orchestrator.workflow_router", "orchestrator.agent_failure_summarizer"},
     # The staged pipeline's Ukrainian texts, loaded with the rest of the catalogue.
     "orchestrator.tg_uk": {"orchestrator.tg_uk.pipeline"},
 }
@@ -42,7 +39,7 @@ STILL_REACHED = {
 STAGED_MEMBERS = {
     "set_mode_handler", "set_switches", "set_skill_intake", "set_skill_worked",
     "set_poll_listener", "set_reviewed_repos", "get_active_workspaces",
-    "analyze_ticket_ids", "_get_chat_id", "_runtime",
+    "analyze_ticket_ids", "_runtime",
 }
 
 

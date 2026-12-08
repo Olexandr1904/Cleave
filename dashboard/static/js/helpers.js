@@ -20,15 +20,6 @@ export function fmtTs(ts) {
   }).replace(',', '');
 }
 
-export function fmtBytes(n) {
-  if (n == null || isNaN(n) || n <= 0) return '';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let v = Number(n);
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-  return `${v < 10 && i > 0 ? v.toFixed(1) : Math.round(v)} ${units[i]}`;
-}
-
 export function timeAgo(isoStr) {
   if (!isoStr) return '';
   const d = new Date(isoStr);
@@ -55,10 +46,6 @@ export function fmtIso(isoStr) {
   }).replace(',', '');
 }
 
-export const PIPELINE_STAGES = ['NEW', 'ANALYSIS', 'PLAN_REVIEW', 'DEV', 'SCOPE_CHECK', 'CODE_REVIEW', 'QA', 'PUSHED', 'PR_REVIEW', 'DONE'];
-export const STAGE_ORDER = {};
-PIPELINE_STAGES.forEach((s, i) => { STAGE_ORDER[s] = i; });
-
 export const BADGE_CLASS = {
   agent_dispatched: 'badge-green', agent_completed: 'badge-green',
   workspace_created: 'badge-green', pr_created: 'badge-green',
@@ -74,25 +61,4 @@ export const BADGE_CLASS = {
 
 export function badgeClass(type) {
   return BADGE_CLASS[type] || 'badge-gray';
-}
-
-const STATE_LABELS = {
-  SCOPE_CHECK: 'CODE CHECK',
-  PLAN_REVIEW: 'PLAN REVIEW',
-  CODE_REVIEW: 'CODE REVIEW',
-  AWAITING_APPROVAL: 'APPROVAL',
-  MANUAL_CONTROL: 'MANUAL',
-  PR_REVIEW: 'PR REVIEW',
-  SETUP_DONE: 'SETUP DONE',
-};
-
-export function stateBadgeHtml(stateVal) {
-  const cls = 'state-' + (stateVal || 'NEW').replace(/[^A-Z_]/g, '');
-  let pulseClass = '';
-  if (stateVal === 'BLOCKED') pulseClass = ' badge-pulse-red';
-  if (stateVal === 'AWAITING_APPROVAL') pulseClass = ' badge-pulse-yellow';
-  if (stateVal === 'MANUAL_CONTROL') pulseClass = ' badge-pulse-purple';
-  if (stateVal === 'PAUSED') pulseClass = ' badge-pulse-blue';
-  const label = STATE_LABELS[stateVal] || stateVal || 'NEW';
-  return `<span class="state-badge ${cls}${pulseClass}">${esc(label)}</span>`;
 }

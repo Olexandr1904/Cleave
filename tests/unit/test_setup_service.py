@@ -498,6 +498,32 @@ async def test_discard_while_cloning_cancels_the_task(svc, rig, monkeypatch):
     assert svc.view() is None and read_existing_vars(rig.env) == {"OTHER"}
 
 
+async def test_discard_during_the_clone_removes_the_partial_clone(svc, rig, monkeypatch):
+    gate = asyncio.Event()
+    part = rig.checkout.with_name("app.setup-clone")
+
+    async def cloning(path, **kwargs):
+        (part / ".git").mkdir(parents=True)          # git clone has begun
+        (part / "big.bin").write_bytes(b"x")
+        await gate.wait()
+
+    monkeypatch.setattr(service_module, "clone_checkout", cloning)
+    await svc.start(new_project_payload())
+    await until(lambda: part.exists())
+    await svc.discard()
+    assert svc.view() is None and not part.exists()
+
+
+async def test_discard_leaves_a_directory_at_the_partial_clones_name_that_is_not_one(svc, rig):
+    rig.fakes.clone_result = False
+    await in_review(svc)
+    part = rig.checkout.with_name("app.setup-clone")
+    part.mkdir()
+    (part / "notes.txt").write_text("mine")
+    await svc.discard()
+    assert svc.view() is None and (part / "notes.txt").is_file()
+
+
 async def test_discard_after_written_is_refused(svc):
     await in_review(svc)
     await svc.write({})

@@ -12,7 +12,6 @@ from dashboard.web import create_app
 from orchestrator.reviewer.db import connect
 from orchestrator.skillflow.actions import SkillActions, version_of
 from orchestrator.skillflow.assigned import TakeAnswer
-from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.runs_board import RunsBoard
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.tg_i18n import ENGLISH, telegram_language
@@ -52,8 +51,7 @@ def language():
 
 @pytest.fixture
 def actions(store, conn, chat, language):
-    comparisons = ComparisonStore(conn)
-    return SkillActions(store, chat, lambda: None, now=lambda: T0, comparisons=comparisons,
+    return SkillActions(store, chat, lambda: None, now=lambda: T0,
                         language_of=lambda scope: language[0])
 
 
@@ -231,12 +229,10 @@ def test_close_and_drop_through_the_route(client, store, chat):
                                                 "🖥 Dashboard: Drop — Dropped. Nothing was pushed."]
 
 
-def test_close_of_a_compared_run_is_refused(client, store):
-    compared = waiting_run(store, state="no_change")
+def test_close_of_a_run_stored_as_compared_is_done(client, store):
+    compared = waiting_run(store, state="no_change", standalone=False)
     r = press(client, compared, "close")
-    assert r.json()["state"] == "refused"
-    assert r.json()["text"] == ("This run is compared with the staged flow: its comparison's verdict ends it; nothing"
-                                " was done.")
+    assert r.json()["state"] == "done" and r.json()["text"] == "Closed. Nothing was pushed."
 
 
 @pytest.mark.parametrize("body", [{}, {"id": 1}, {"id": "x", "what": "merge", "version": "v"},

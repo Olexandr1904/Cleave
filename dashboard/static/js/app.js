@@ -6,7 +6,6 @@ import { renderBoard } from './board.js';
 import { renderDetail } from './detail.js';
 import { renderEventsHtml } from './events.js';
 import { renderReviews, setReviewsRepo } from './reviews.js';
-import { renderComparison } from './comparison.js';
 import { renderRuns } from './runs.js';
 import { setMode, showConfirmDialog } from './actions.js';
 
@@ -71,18 +70,6 @@ function showTickets(fromHash) {
   if (!fromHash) setHash('#/tickets');
 }
 
-function showComparison(fromHash) {
-  state.view = 'comparison';
-  state.ticketId = null;
-  document.getElementById('view-title').textContent = 'Comparison';
-  document.getElementById('toolbar-eventlog-controls').style.display = 'none';
-  showBoardControls(false);
-  updateActiveNav('nav-comparison');
-  scheduleAutoRefresh();
-  loadView();
-  if (!fromHash) setHash('#/comparison');
-}
-
 function showEventLog(fromHash) {
   state.view = 'eventlog';
   state.ticketId = null;
@@ -126,7 +113,6 @@ async function loadView() {
   if (state.view === 'board') await doRenderBoard();
   else if (state.view === 'reviews') await renderReviews();
   else if (state.view === 'tickets') await renderRuns();
-  else if (state.view === 'comparison') await renderComparison();
   else if (state.view === 'eventlog') await doRenderEventLog();
   else if (state.view === 'detail') await renderDetail(state.ticketId, (pid) => showBoard(pid));
   else { updated.textContent = ''; return; }
@@ -141,7 +127,7 @@ function routeFromHash() {
   if (view === 'board') showBoard(arg || null, true);
   else if (view === 'reviews') showReviews(true, arg || null);
   else if (view === 'tickets') showTickets(true);
-  else if (view === 'comparison') showComparison(true);
+  else if (view === 'comparison') showTickets(true);   // the Comparison tab is gone
   else if (view === 'eventlog') showEventLog(true);
   else if (view === 'settings') showSettings(true);
   else if (view === 'ticket' && arg) showDetail(arg, true);
@@ -306,7 +292,6 @@ async function init() {
   document.getElementById('nav-board').addEventListener('click', () => showBoard(null));
   document.getElementById('nav-tickets').addEventListener('click', () => showTickets());
   document.getElementById('nav-reviews').addEventListener('click', () => showReviews());
-  document.getElementById('nav-comparison').addEventListener('click', () => showComparison());
   document.getElementById('nav-eventlog').addEventListener('click', () => showEventLog());
   document.getElementById('nav-settings').addEventListener('click', () => showSettings());
 

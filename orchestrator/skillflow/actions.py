@@ -7,8 +7,7 @@ Outcome, a code with the values its text needs and never a rendered text: each c
 the language it answers in. What touches the run's Telegram message (settle's buttons, the dashboard's line) is built
 in the run's language (language_of), also when the press came from the dashboard, whose requests run in English.
 
-Close ends a run that changed nothing (no_change) and is not compared: a compared run is ended by its comparison's
-verdict.
+Close ends a run that changed nothing (no_change).
 """
 from __future__ import annotations
 
@@ -19,7 +18,6 @@ from datetime import datetime
 
 from orchestrator.reviewer.service import utcnow
 from orchestrator.skillflow.chat import SkillChat
-from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.models import (
     DROPPABLE_STATES,
     FINAL_STATES,
@@ -62,14 +60,10 @@ def outcome_text(outcome: Outcome) -> str:
         return tr("This skill run cannot be read; nothing was done.")
     if code == "moved_on":
         return tr("The run has moved on since this card was drawn; nothing was done.")
-    if code == "decided":
-        return tr("This run's comparison has its verdict; nothing was done.")
     if code == "state":
         return _state_line(values["state"])
     if code == "unsent":
         return tr("This run's newest message has not gone out yet; nothing was done. Wait for it.")
-    if code == "compared":
-        return tr("This run is compared with the staged flow: its comparison's verdict ends it; nothing was done.")
     if code == "dropped":
         return tr("Dropped. Nothing was pushed.")
     if code == "dropped_pushed":
@@ -100,21 +94,16 @@ def outcome_text(outcome: Outcome) -> str:
 
 class SkillActions:
     def __init__(self, store: SkillStore, chat: SkillChat, wake: Callable[[], None],
-                 now: Callable[[], datetime] = utcnow, *, comparisons: ComparisonStore | None = None,
+                 now: Callable[[], datetime] = utcnow, *,
                  language_of: Callable[[str], str] = lambda scope: ENGLISH) -> None:
         self._store = store
         self._chat = chat
         self._wake = wake  # the runner's: a run queued here starts without waiting out the runner's idle wait
         self._now = now
-        self._comparisons = comparisons
         self._language_of = language_of  # (scope): the run's language, for what touches its Telegram message
 
     def check(self, run: SkillRun, what: str) -> Outcome | None:
         """Why the run as read does not take `what`, or None when it does. No await: see take."""
-        c = None if self._comparisons is None else self._comparisons.for_run(run.id)
-        if c is not None and c.state != "open":
-            # The verdict ends the run: an action now would start work the keeper is ending.
-            return Outcome(False, "decided")
         if run.state not in _TAKES[what]:
             return Outcome(False, "state", {"state": run.state})
         if what in ("approve", "drop") and any(entry.get("buttons") for entry in run.outbox):
@@ -123,8 +112,6 @@ class SkillActions:
         if what == "close" and any(entry.get("card", True) for entry in run.outbox):
             # Close is pressed on what the card shows: not while a newer message of the run is still to go out.
             return Outcome(False, "unsent")
-        if what == "close" and not run.standalone:
-            return Outcome(False, "compared")
         return None
 
     async def take(self, run: SkillRun, what: str, text: str = "") -> Outcome:

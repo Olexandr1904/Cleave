@@ -42,7 +42,7 @@ def test_stop_messages():
 
 def test_pr_message():
     text = pr_message(RUN, [GateResult("test", "t", 0, True, ""), GateResult("lint", "l", 0, True, "")])
-    assert "draft PR opened, nothing to do now: https://github.com/acme/app/pull/5" in text
+    assert "— PR opened, nothing to do now: https://github.com/acme/app/pull/5" in text
     assert "ACME-1 | fixed | needs user: no" in text and "Gates: test ok, lint ok" in text
     assert "Gates: none configured" in pr_message(RUN, [])
 
@@ -83,24 +83,25 @@ def test_the_stop_condition_is_the_outcome_without_its_stopped(outcome, first):
      "ACME-1 · skill run (fix-this) — stopped, waiting for you: push rejected: non-fast-forward",
      "Approve tries this step again; a reply goes to the session; Drop ends the run."),
     (result_note(replace(RUN, outcome="fixed"), "t", NOTES),
-     "ACME-1 · skill run (fix-this) — fixed: Cleave publishes it now (commit, gates, draft PR); nothing to do now",
-     "What the skill needs from a person is in its report (above, and REPORT.md in the notes). Next: the draft PR"
-     " message, then the comparison message with the verdict buttons."),
+     "ACME-1 · skill run (fix-this) — fixed: Cleave publishes it now (commit, gates, PR); nothing to do now",
+     "What the skill needs from a person is in its report (above, and REPORT.md in the notes). Next: the PR"
+     " message."),
     (no_change_message(replace(RUN, outcome="no app fix"), "t", NOTES),
      "ACME-1 · skill run (fix-this) — no app fix (no change): nothing to publish, nothing to do now",
-     "A reply resumes the session; otherwise the comparison message comes once the staged side is at rest."),
+     "A reply resumes the session with what you add."),
     (interrupted_message(RUN),
      "ACME-1 · skill run (fix-this) — interrupted by a restart at the push step; waiting for you",
      "Approve continues it; Drop ends it."),
     (pr_message(RUN, []),
-     "ACME-1 · skill run (fix-this) — draft PR opened, nothing to do now: https://github.com/acme/app/pull/5",
-     "Next: the comparison message, once the staged side is at rest; its buttons pick the PR that goes to review."),
+     "ACME-1 · skill run (fix-this) — PR opened, nothing to do now: https://github.com/acme/app/pull/5",
+     "Cleave answers no review comments on this PR."),
     (deferred_line(replace(RUN, retry_at="2026-11-16T15:30:00+00:00", reason="usage limit reached")),
      "ACME-1 · skill run (fix-this) — deferred until 15:30 UTC (usage limit reached); nothing to do now",
      "Cleave starts it again then, by itself."),
     (failed_line(replace(RUN, reason="internal error: KeyError")),
      "ACME-1 · skill run (fix-this) — failed: internal error: KeyError; nothing to do now",
-     "The run has ended. Next: the comparison message, once the staged side is at rest."),
+     "The run has ended; its PR stands: https://github.com/acme/app/pull/5. Send \"analyze ACME-1\" to run the"
+     " ticket again: that opens another PR."),
     (worktree_left_line(RUN, Path("/data/wt/ACME-1"), "it has uncommitted changes"),
      "ACME-1 · skill run (fix-this) — worktree left at /data/wt/ACME-1 (nothing urgent): it has uncommitted changes",
      "Cleave does not try again: remove it by hand once you no longer need its changes."),
@@ -245,27 +246,12 @@ PR = "https://github.com/acme/app/pull/5"
 CUT_WRITES = "the writes were cut by a restart; check the ticket"
 
 
-def test_a_compared_runs_messages_are_todays():
-    # A run stored before standalone runs existed is compared: its text is what it was, keyword arguments or not.
-    assert result_note(replace(RUN, outcome="fixed"), "The report.", NOTES) == (
-        f"{FIRST} fixed: Cleave publishes it now (commit, gates, draft PR); nothing to do now\n\nThe report.\n\n"
-        f"Notes: {NOTES}\nWhat the skill needs from a person is in its report (above, and REPORT.md in the notes)."
-        " Next: the draft PR message, then the comparison message with the verdict buttons.")
-    assert no_change_message(replace(RUN, outcome="no app fix"), "The report.", NOTES) == (
-        f"{FIRST} no app fix (no change): nothing to publish, nothing to do now\n\nThe report.\n\n"
-        f"Notes: {NOTES}\nA reply resumes the session; otherwise the comparison message comes once the staged side is"
-        " at rest.")
-    assert failed_line(replace(RUN, reason="internal error: KeyError")) == (
-        f"{FIRST} failed: internal error: KeyError; nothing to do now\n"
-        "The run has ended. Next: the comparison message, once the staged side is at rest.")
-    today = (f"{FIRST} draft PR opened, nothing to do now: {PR}\nACME-1 | fixed | needs user: no\n"
-             "Gates: test ok, lint exit 1\n"
-             "Next: the comparison message, once the staged side is at rest; its buttons pick the PR that goes to"
-             " review.")
-    assert pr_message(RUN, GATES) == today
-    assert pr_message(RUN, GATES, tracker=PROBLEMS, reviewed=True) == today
-    assert pr_message(RUN, GATES, tracker=None) == today
-    assert pr_message(RUN, GATES, tracker=[CUT_WRITES], cut=True) == today
+def test_a_run_stored_as_compared_gets_a_standalone_runs_messages():
+    for build in (lambda r: result_note(replace(r, outcome="fixed"), "The report.", NOTES),
+                  lambda r: no_change_message(replace(r, outcome="no app fix"), "The report.", NOTES),
+                  lambda r: failed_line(replace(r, reason="internal error: KeyError")),
+                  lambda r: pr_message(r, GATES, tracker=PROBLEMS, reviewed=True)):
+        assert build(RUN) == build(STANDALONE)
 
 
 def test_a_standalone_result_note_says_the_pr_message_comes_next():

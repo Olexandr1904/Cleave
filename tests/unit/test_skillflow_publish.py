@@ -48,15 +48,15 @@ async def _until(condition, tries=300):
 
 # --- the brief's tests ---
 
-async def test_result_with_a_change_ends_in_a_draft_pr(tmp_path):
+async def test_result_with_a_change_ends_in_a_ready_pr(tmp_path):
     rig = Rig(tmp_path, texts=[FIXED, "Committed."], gates={"test": "true", "lint": "true"})
     rig.checkout.changed, rig.checkout.states = True, [("ACME-1-fix", "")]; rig.write_description("## Summary\nFix.")
     run = await rig.go()
     assert (run.state, run.branch, run.pr_number, run.pr_url) == ("pr_open", "ACME-1-fix", 5, "https://github.com/acme/app/pull/5")
     assert "Commit it in the ticket's worktree" in rig.llm.calls[1]["prompt"] and rig.llm.calls[1]["resume"] is True
     assert rig.checkout.calls[-1] == ("push", "ACME-1-fix")
-    assert rig.vcs.opened == [("ACME-1: Login crashes [skill]", "## Summary\nFix.", "ACME-1-fix", "develop", True)]
-    assert "draft PR opened, nothing to do now: https://github.com/acme/app/pull/5" in rig.notifier.sent[-1].text
+    assert rig.vcs.opened == [("ACME-1: Login crashes", "## Summary\nFix.", "ACME-1-fix", "develop", False)]
+    assert "— PR opened" in rig.notifier.sent[-1].text and "https://github.com/acme/app/pull/5" in rig.notifier.sent[-1].text
     assert "Gates: test ok, lint ok" in rig.notifier.sent[-1].text
 
 async def test_needs_user_is_told_and_the_run_goes_on(tmp_path):
@@ -65,7 +65,7 @@ async def test_needs_user_is_told_and_the_run_goes_on(tmp_path):
     run = await rig.go()
     assert run.state == "pr_open" and run.needs_user is True
     note, pr = (m.text for m in rig.notifier.sent)
-    assert "fixed: Cleave publishes it now" in note and "draft PR opened, nothing to do now" in pr
+    assert "fixed: Cleave publishes it now" in note and "— PR opened" in pr
 
 @pytest.mark.parametrize("states, description, reason", [
     ([("ACME-1-fix", "not committed: ?? new.txt")], "d", "commit check failed: not committed: ?? new.txt"),
@@ -793,13 +793,13 @@ async def test_a_long_summary_is_cut_so_the_pr_title_fits_githubs_limit(tmp_path
     run = await rig.go()
     title = rig.vcs.opened[0][0]
     assert run.state == "pr_open" and len(title) == 255
-    assert title == "ACME-1: " + "x" * (255 - len("ACME-1: … [skill]")) + "… [skill]"
+    assert title == "ACME-1: " + "x" * (255 - len("ACME-1: …")) + "…"
 
 async def test_a_summary_that_fits_the_title_is_not_cut(tmp_path):
-    summary = "y" * (255 - len("ACME-1:  [skill]"))
+    summary = "y" * (255 - len("ACME-1: "))
     rig = ready(tmp_path); _with_summary(rig, summary)
     await rig.go()
-    assert rig.vcs.opened[0][0] == f"ACME-1: {summary} [skill]"
+    assert rig.vcs.opened[0][0] == f"ACME-1: {summary}"
 
 
 # --- plan 2, Task 10: the comparison's released winner ---
@@ -922,13 +922,13 @@ async def test_a_project_with_no_tracker_publishes_all_the_same(tmp_path):
     assert "PR opened, nothing to do now" in rig.notifier.sent[-1].text
     assert "Tracker: none configured." in rig.notifier.sent[-1].text
 
-async def test_a_compared_run_publishes_as_before(tmp_path):
-    rig = ready(tmp_path)
+async def test_a_run_stored_as_compared_publishes_as_any_run(tmp_path):
+    rig = ready(tmp_path, standalone=False)
     run = await rig.go()
     title, _, _, _, draft = rig.vcs.opened[0]
     assert (title, draft, run.state, run.released, run.tracker_tried) == (
-        "ACME-1: Login crashes [skill]", True, "pr_open", False, False)
-    assert tracker_writes(rig) == ([], []) and "draft PR opened, nothing to do now" in rig.notifier.sent[-1].text
+        "ACME-1: Login crashes", False, "pr_open", True, True)
+    assert tracker_writes(rig) == WRITES
 
 async def test_a_gitlab_forge_error_stops_the_run(tmp_path):
     rig = ready(tmp_path, standalone=True)

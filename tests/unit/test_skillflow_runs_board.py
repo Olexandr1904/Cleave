@@ -10,7 +10,6 @@ import pytest
 
 from orchestrator.reviewer.db import connect
 from orchestrator.skillflow.actions import SkillActions
-from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.runs_board import RunsBoard
 from orchestrator.skillflow.store import SkillStore
 
@@ -19,7 +18,7 @@ NOW = T0.isoformat()
 SCOPE = "acme/app"
 CARD_KEYS = {
     "id", "scope", "ticket_id", "summary", "ticket_url", "skill", "state", "phase", "column", "waits_for", "since",
-    "version", "reason", "outcome", "retry_at", "review_step", "sending", "compared", "comparison", "pr_number",
+    "version", "reason", "outcome", "retry_at", "review_step", "sending", "pr_number",
     "pr_url", "pr_in_reviews", "offers", "has_text",
 }
 DETAIL_KEYS = {"text", "shown_at", "model", "turns", "tokens_in", "tokens_out", "started_at", "notes_dir"}
@@ -44,14 +43,9 @@ def store(conn):
 
 
 @pytest.fixture
-def comparisons(conn):
-    return ComparisonStore(conn)
-
-
-@pytest.fixture
-def board(store, comparisons):
-    actions = SkillActions(store, Chat(), lambda: None, now=lambda: T0, comparisons=comparisons)
-    return RunsBoard(store, actions, comparisons=comparisons,
+def board(store):
+    actions = SkillActions(store, Chat(), lambda: None, now=lambda: T0)
+    return RunsBoard(store, actions,
                      ticket_url=lambda scope, key: f"https://tracker.example.com/browse/{key}",
                      in_reviews=lambda scope: scope == SCOPE, take_scopes=frozenset({SCOPE}),
                      notes_dir=lambda run: f"/notes/{run.ticket_id}", now=lambda: T0)
@@ -91,21 +85,13 @@ def test_columns_follow_the_state(board, store):
     assert all(set(card) == CARD_KEYS for card in cards.values())
 
 
-def test_a_card_offers_what_the_layer_takes(board, store, comparisons):
+def test_a_card_offers_what_the_layer_takes(board, store):
     waiting = run_in(store, "waiting", ticket="ACME-1")
     alone = run_in(store, "no_change", ticket="ACME-2", standalone=True)
     running = run_in(store, "running", ticket="ACME-3")
-    compared = run_in(store, "no_change", ticket="ACME-4")
-    decided = run_in(store, "waiting", ticket="ACME-5")
-    c = comparisons.add(SCOPE, "ACME-5", decided.id, NOW)
-    comparisons.claim(c.id, ("open",), NOW, "closed", verdict="staged")
     assert board.card(waiting.id)["offers"] == ["approve", "reply", "drop"]
     assert board.card(alone.id)["offers"] == ["reply", "close"]
     assert board.card(running.id)["offers"] == []
-    assert board.card(compared.id)["offers"] == ["reply"]
-    assert board.card(decided.id)["offers"] == [] and board.card(decided.id)["comparison"] == "closed"
-    assert board.card(compared.id)["compared"] is True and board.card(alone.id)["compared"] is False
-    assert board.card(compared.id)["comparison"] == ""
 
 
 def test_a_done_card_offers_take_again_only_where_the_board_takes(board, store):
@@ -180,7 +166,7 @@ def test_the_board_offers_take_only_with_scopes_to_take(store):
     data = board.overview()
     assert data["take"] is False and [c["id"] for c in data["runs"]] == [run.id]
     card = board.card(run.id)
-    assert (card["offers"], card["ticket_url"], card["comparison"], card["notes_dir"]) == ([], "", "", "")
+    assert (card["offers"], card["ticket_url"], card["notes_dir"]) == ([], "", "")
 
 
 def test_an_unknown_run_has_no_card(board):
@@ -217,7 +203,7 @@ def test_overview_has_no_todo_without_a_store(board):
     assert board.overview()["todo"] == []
 
 
-def test_overview_lists_each_projects_todo_in_order_with_its_read(store, comparisons, conn):
+def test_overview_lists_each_projects_todo_in_order_with_its_read(store, conn):
     assigned = AssignedStore(conn)
     assigned.replace("octo", [AssignedTicket("OCTO-1", "Fix", "Open", "High", "Bug", "https://o.example/OCTO-1",
                                              (), ("app",))], NOW)
@@ -225,7 +211,7 @@ def test_overview_lists_each_projects_todo_in_order_with_its_read(store, compari
                                              ("x",), ("app", "web")),
                               AssignedTicket("ACME-1", "One", "Reopened", "Low", "Bug", "", (), (), "web")], NOW)
     assigned.failed("acme", "ConnectTimeout", NOW)
-    actions = SkillActions(store, Chat(), lambda: None, now=lambda: T0, comparisons=comparisons)
+    actions = SkillActions(store, Chat(), lambda: None, now=lambda: T0)
     board = RunsBoard(store, actions, assigned=assigned, now=lambda: T0)
     assert board.overview()["todo"] == [
         {"project": "acme", "read_at": NOW, "error": "ConnectTimeout", "cards": [
@@ -239,12 +225,21 @@ def test_overview_lists_each_projects_todo_in_order_with_its_read(store, compari
     ]
 
 
-def test_todo_hides_a_ticket_that_got_a_run_since_the_poll(store, comparisons, conn):
+def test_todo_hides_a_ticket_that_got_a_run_since_the_poll(store, conn):
     assigned = AssignedStore(conn)
     assigned.replace("acme", [AssignedTicket("ACME-1", "One", "Open", "", "", "", (), ("app",)),
                               AssignedTicket("ACME-2", "Two", "Open", "", "", "", (), ("app",))], NOW)
     run_in(store, "waiting", ticket="ACME-1")
     run_in(store, "dropped", ticket="ACME-2")
-    actions = SkillActions(store, Chat(), lambda: None, now=lambda: T0, comparisons=comparisons)
+    actions = SkillActions(store, Chat(), lambda: None, now=lambda: T0)
     board = RunsBoard(store, actions, assigned=assigned, now=lambda: T0)
     assert [c["key"] for c in board.overview()["todo"][0]["cards"]] == ["ACME-2"]
+
+
+def test_a_run_stored_as_compared_draws_like_any_pr_open_run(board, store):
+    old = run_in(store, "pr_open", ticket="ACME-7", standalone=False, released=True,
+                 facts={"staged_branch": "feature/ACME-7"})
+    new = run_in(store, "pr_open", ticket="ACME-8", standalone=True, released=True)
+    strip = lambda card: {k: v for k, v in card.items() if k not in ("id", "ticket_id", "ticket_url", "summary", "notes_dir")}
+    assert strip(board.card(old.id)) == strip(board.card(new.id))
+    assert "compared" not in board.card(old.id) and "comparison" not in board.card(old.id)

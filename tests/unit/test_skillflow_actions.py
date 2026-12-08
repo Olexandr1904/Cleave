@@ -9,7 +9,6 @@ import pytest
 
 from orchestrator.reviewer.db import connect
 from orchestrator.skillflow.actions import ACTIONS, Outcome, SkillActions, outcome_text, version_of
-from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.models import RUN_STATES
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.tg_i18n import ENGLISH, current_language, telegram_language
@@ -58,11 +57,6 @@ def store(conn):
 
 
 @pytest.fixture
-def comparisons(conn):
-    return ComparisonStore(conn)
-
-
-@pytest.fixture
 def chat():
     return FakeChat()
 
@@ -79,8 +73,8 @@ def language():
 
 
 @pytest.fixture
-def actions(store, chat, wake, comparisons, language):
-    return SkillActions(store, chat, wake, now=lambda: T0, comparisons=comparisons,
+def actions(store, chat, wake, language):
+    return SkillActions(store, chat, wake, now=lambda: T0,
                         language_of=lambda scope: language[0])
 
 
@@ -134,7 +128,6 @@ async def test_each_action_is_taken_in_its_states_only(actions, store, what, sta
 TODAY = [
     (Outcome(False, "not_known"), "This skill run is not known; nothing was done."),
     (Outcome(False, "unreadable"), "This skill run cannot be read; nothing was done."),
-    (Outcome(False, "decided"), "This run's comparison has its verdict; nothing was done."),
     (Outcome(False, "state", {"state": "running"}),
      "The run is working (running); nothing was done. Reply again when it stops."),
     (Outcome(False, "state", {"state": "dropped"}), "The run is finished (dropped); nothing was done."),
@@ -154,8 +147,6 @@ TODAY = [
 ]
 NEW = [
     (Outcome(False, "moved_on"), "The run has moved on since this card was drawn; nothing was done."),
-    (Outcome(False, "compared"),
-     "This run is compared with the staged flow: its comparison's verdict ends it; nothing was done."),
     (Outcome(True, "closed"), "Closed. Nothing was pushed."),
     (Outcome(True, "closed_pushed", {"branch": "feature/ACME-1"}),
      "Closed. The branch feature/ACME-1 is on the forge; Cleave pushes nothing more."),
@@ -227,27 +218,10 @@ async def test_close_takes_no_heed_of_an_unsent_line(actions, store):
     assert (await actions.act(run.id, "close")).code == "closed"
 
 
-async def test_a_compared_run_is_not_closed(actions, store):
+async def test_a_run_stored_as_compared_is_closed(actions, store):
     run = waiting_run(store, state="no_change", standalone=False)
     out = await actions.act(run.id, "close")
-    assert (out.done, out.code) == (False, "compared") and store.run(run.id).state == "no_change"
-    assert outcome_text(out) == ("This run is compared with the staged flow: its comparison's verdict ends it;"
-                                 " nothing was done.")
-
-
-@pytest.mark.parametrize("what", ACTIONS)
-async def test_a_run_whose_comparison_has_its_verdict_takes_nothing(actions, store, comparisons, what):
-    run = waiting_run(store, state="no_change" if what == "close" else "waiting", standalone=True)
-    c = comparisons.add("acme/app", "ACME-1", run.id, NOW, chat_id=CHAT)
-    comparisons.claim(c.id, ("open",), NOW, "closed", verdict="staged")
-    out = await actions.act(run.id, what, text="go on")
-    assert (out.done, out.code) == (False, "decided") and store.run(run.id).state == run.state
-
-
-async def test_an_open_comparison_takes_the_action(actions, store, comparisons):
-    run = waiting_run(store)
-    comparisons.add("acme/app", "ACME-1", run.id, NOW, chat_id=CHAT)
-    assert (await actions.act(run.id, "approve")).code == "approved"
+    assert (out.done, out.code) == (True, "closed") and store.run(run.id).state == "dropped"
 
 
 async def test_an_asking_message_still_unsent_refuses_approve_drop_and_close_and_takes_a_reply(actions, store):
@@ -351,10 +325,10 @@ async def test_offers_are_what_check_would_take(actions, store, state):
     assert actions.offers(run) == tuple(what for what in ACTIONS if state in TAKES[what])
 
 
-async def test_offers_while_unsent_compared_or_unasked(actions, store):
+async def test_offers_while_unsent_or_unasked(actions, store):
     run = _queue(store, waiting_run(store, state="stopped"), buttons=True)
     assert actions.offers(run) == ("text",)
-    assert actions.offers(waiting_run(store, state="no_change", standalone=False)) == ("text",)
+    assert actions.offers(waiting_run(store, state="no_change", standalone=False)) == ("text", "close")
     assert actions.offers(waiting_run(store, ask=())) == ("text", "drop")
 
 

@@ -11,11 +11,8 @@ while it can be dropped, and no button after (SkillChat.settle). An answer about
 is answered here, never left to the intent parser. Answers are in the language of the run's project (language_of),
 an answer about no run in the chat's.
 
-A comparison's messages are anchored like a run's, to its id. A reply to one is kept as the verdict's note; a tap on
-Staged, Skill or Neither (or Retry on a stuck verdict) counts only on its newest message, and its claim expects that
-message to still stand, so a tap that raced a newer message changes nothing; the tap is what lets the keeper make the
-verdict's forge and tracker writes, so it counts only in the comparison's own chat. A run whose comparison has its
-verdict takes no reply and no tap.
+The comparisons of the staged and the skill flow are gone; their old messages are still anchored, to ids that begin
+"cmp:". A reply to one is answered that comparisons are gone, and a tap on one of their buttons is an unknown action.
 """
 from __future__ import annotations
 
@@ -26,9 +23,6 @@ from datetime import datetime, timedelta, timezone
 from orchestrator.reviewer.service import _where, utcnow
 from orchestrator.skillflow.actions import SkillActions, outcome_text
 from orchestrator.skillflow.chat import SkillChat
-from orchestrator.skillflow.compare_messages import _verdict_name
-from orchestrator.skillflow.compare_models import ID_PREFIX, Comparison
-from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.tg_i18n import ENGLISH, N_, current_language, telegram_language, tr
@@ -48,58 +42,45 @@ _DEAD_END = N_("Reply to a skill run's own message to act on it; nothing was don
 _UNKNOWN_ACTION = N_("Unknown action; nothing was done.")
 # The command handler's answer too, when the daemon has no skill flow at all.
 SKILL_OFF = N_("The skill flow is off on this daemon; nothing was done.")
+# The anchors of the removed comparison's messages.
+_OLD_COMPARISON = "cmp:"
+_COMPARISON_GONE = N_("Comparisons with the staged flow are gone; nothing was done.")
 
-_VERDICTS = {"sk_win_staged": "staged", "sk_win_skill": "skill", "sk_win_none": "neither"}
-_RETRY = "sk_retry"
-_NOTE_KEPT = N_("Kept as the comparison's note.")
-_CMP_NOT_KNOWN = N_("This comparison is not known; nothing was done.")
-_CMP_DECIDED = N_("The comparison has its verdict ({verdict}); nothing was done.")
-_CMP_DECIDING = N_("The verdict is being carried out; nothing was done.")
-_CMP_STUCK = N_("The verdict ({verdict}) is stuck; nothing was done. The Retry button on its newest message continues"
-                " it.")
-_CMP_UNSENT = N_("The comparison's newest message has not gone out yet; nothing was done. Wait for it.")
-_CMP_NOT_NEWEST = N_("That is not the comparison's newest message; nothing was done. Use the newest one.")
-_NO_PR = N_("That side has no PR; nothing was done.")
 
 
 class SkillReplies:
     def __init__(self, store: SkillStore, chat: SkillChat, wake: Callable[[], None],
-                 now: Callable[[], datetime] = utcnow, *, comparisons: ComparisonStore | None = None,
-                 wake_keeper: Callable[[], None] = lambda: None,
+                 now: Callable[[], datetime] = utcnow, *,
                  language_of: Callable[[str, str], str] = lambda scope, chat_id: ENGLISH,
                  actions: SkillActions | None = None) -> None:
         self._store = store
         self._chat = chat
         self._now = now
-        self._comparisons = comparisons
-        self._wake_keeper = wake_keeper  # the keeper's: a verdict claimed here is carried out without its idle wait
         self._language_of = language_of  # (scope, chat_id): scope "" when the answer is about nothing known
         # The rules of a run's actions. One built here settles in the language current at the take: _act's, the
         # run's.
-        self._actions = actions or SkillActions(store, chat, wake, now, comparisons=comparisons,
+        self._actions = actions or SkillActions(store, chat, wake, now,
                                                 language_of=lambda scope: current_language())
 
     def is_anchor(self, chat_id: str, message_id: int) -> bool:
-        """Whether the message is a skill run's or a comparison's; a store error propagates (the caller answers
-        it)."""
+        """Whether the message is a skill run's (or an old comparison's); a store error propagates (the caller
+        answers it)."""
         return self._store.anchor(chat_id, message_id) is not None
 
     async def handle_reply(self, chat_id: str, message_id: int, text: str, sent_at: datetime | None = None) -> None:
         """Act on a reply to a run's message, or answer why nothing is done. `sent_at` is the reply's Telegram date:
-        a reply to a run's message older than _REPLY_MAX_AGE changes nothing; a comparison's note is kept at any
-        age. Never raises (cancellation aside)."""
+        a reply to a run's message older than _REPLY_MAX_AGE changes nothing. Never raises (cancellation aside)."""
         try:
             # Called for anchors only (is_anchor): an anchor gone since, or one whose run cannot be read, is
             # answered here all the same, never left to the intent parser.
             run_id = self._store.anchor(chat_id, message_id)
-            if run_id and run_id.startswith(ID_PREFIX):
-                await self._note(run_id, chat_id, message_id, text)
-                return
-            run = None if not run_id else self._store.run(run_id)
+            run = None if not run_id or run_id.startswith(_OLD_COMPARISON) else self._store.run(run_id)
             now = self._now()
             with telegram_language(self._language_of("" if run is None else run.scope, chat_id)):
                 if run_id == "":  # a dead end: an answer about no run
                     await self._chat.answer(None, chat_id, message_id, tr(_DEAD_END))
+                elif run_id.startswith(_OLD_COMPARISON):
+                    await self._chat.answer(None, chat_id, message_id, tr(_COMPARISON_GONE))
                 elif run is None:
                     await self._chat.answer(None, chat_id, message_id, tr(_UNREADABLE))
                 elif sent_at is not None and now - sent_at > _REPLY_MAX_AGE:
@@ -112,13 +93,9 @@ class SkillReplies:
             await self._internal_error(chat_id, message_id, e)
 
     async def handle_callback(self, action: str, target: str, chat_id: str, message_id: int) -> None:
-        """A tap on Approve (sk_ok) or Drop (sk_drop) of a run's message `message_id`, or on Staged, Skill, Neither
-        (sk_win_*) or Retry (sk_retry) of a comparison's; `target` is the run's or the comparison's id. A tap
+        """A tap on Approve (sk_ok) or Drop (sk_drop) of a run's message `message_id`; `target` is the run's id. A tap
         carries no date of its own: no age rule. Never raises (cancellation aside)."""
         try:
-            if action in _VERDICTS or action == _RETRY:
-                await self._decide(action, target, chat_id, message_id)
-                return
             what = _TAPS.get(action)
             run = None if what is None else self._store.run(target)
             with telegram_language(self._language_of("" if run is None else run.scope, chat_id)):
@@ -152,55 +129,9 @@ class SkillReplies:
         outcome = await self._actions.take(run, what, text)
         await self._answer(outcome.run or run, chat_id, message_id, outcome_text(outcome))
 
-    async def _note(self, cid: str, chat_id: str, message_id: int, text: str) -> None:
-        """A reply to a comparison's message, kept as the verdict's note: in any state, on any of its messages and
-        at any age, an OK word too, since a note changes nothing else."""
-        c = None if self._comparisons is None else self._comparisons.add_note(cid, text, self._now().isoformat())
-        with telegram_language(self._language_of("" if c is None else c.scope, chat_id)):
-            if c is None:
-                await self._chat.answer(None, chat_id, message_id, tr(_CMP_NOT_KNOWN))
-            else:
-                await self._answer(c, chat_id, message_id, tr(_NOTE_KEPT))
-
-    async def _decide(self, action: str, cid: str, chat_id: str, message_id: int) -> None:
-        """A verdict tap, or Retry, on the comparison as read: one claim, or the answer why nothing is done."""
-        c = None if self._comparisons is None else self._comparisons.get(cid)
-        if c is not None and c.chat_id != chat_id:
-            # The tap authorises forge and tracker writes: from another chat, the comparison is not known there.
-            c = None
-        with telegram_language(self._language_of("" if c is None else c.scope, chat_id)):
-            if c is None:
-                await self._chat.answer(None, chat_id, message_id, tr(_CMP_NOT_KNOWN))
-                return
-            verdict = _VERDICTS.get(action, "")   # "" for Retry
-            refusal = _refusal(c, verdict, message_id)
-            if refusal:
-                await self._answer(c, chat_id, message_id, refusal)
-                return
-            now = self._now().isoformat()
-            # What was read must still hold: the keeper counts one more message for each new one, and clears the pair
-            # when a side moves on under the standing message; either way this tap was on a message that no longer
-            # stands.
-            if verdict:
-                taken = self._comparisons.claim(
-                    c.id, ("open",), now, "deciding", expect={"messages": c.messages, "fingerprint": c.fingerprint},
-                    verdict=verdict, decided_at=now, steps_done=[], reason="")
-            else:
-                taken = self._comparisons.claim(c.id, ("stuck",), now, "deciding", expect={"messages": c.messages})
-            if taken is None:
-                current = self._comparisons.get(c.id)
-                line = tr(_CMP_NOT_KNOWN) if current is None else (
-                    _refusal(current, verdict, message_id) or tr(_CMP_NOT_NEWEST))
-                await self._answer(c, chat_id, message_id, line)
-                return
-            self._wake_keeper()
-            done = _decided_line(taken) if verdict else tr("Retrying the verdict from the step that failed.")
-            await self._answer(taken, chat_id, message_id, done)
-
-    async def _answer(self, target: SkillRun | Comparison, chat_id: str, message_id: int, text: str) -> None:
-        """An answer about a run is a line of the run's live message when it can be; else, and about
-        a comparison, a reply to the message."""
-        if isinstance(target, SkillRun) and await self._chat.note(target, text):
+    async def _answer(self, target: SkillRun, chat_id: str, message_id: int, text: str) -> None:
+        """An answer about a run is a line of the run's live message when it can be; else a reply to the message."""
+        if await self._chat.note(target, text):
             return
         await self._chat.answer(target, chat_id, message_id, f"{target.ticket_id} · {text}")
 
@@ -213,7 +144,7 @@ class SkillReplies:
 
 
 class SkillOff:
-    """The skill flow on a daemon that serves no repo: a reply to an old skill-run or comparison message, or a tap on
+    """The skill flow on a daemon that serves no repo: a reply to an old skill-run message, or a tap on
     one of its buttons, is answered "The skill flow is off on this daemon; nothing was done." in the chat's language
     and never reaches the intent parser."""
 
@@ -224,8 +155,8 @@ class SkillOff:
         self._language_of = language_of  # (chat_id)
 
     def is_anchor(self, chat_id: str, message_id: int) -> bool:
-        """Whether the message is a skill run's or a comparison's; a store error propagates (the caller answers
-        it)."""
+        """Whether the message is a skill run's (or an old comparison's); a store error propagates (the caller
+        answers it)."""
         return self._store.anchor(chat_id, message_id) is not None
 
     async def handle_reply(self, chat_id: str, message_id: int, text: str, sent_at: datetime | None = None) -> None:
@@ -241,37 +172,6 @@ class SkillOff:
     async def _off(self, chat_id: str, message_id: int) -> None:
         with telegram_language(self._language_of(chat_id)):
             await self._chat.answer(None, chat_id, message_id, tr(SKILL_OFF))
-
-
-def _refusal(c: Comparison, verdict: str, message_id: int) -> str:
-    """Why a tap on `message_id` takes nothing from the comparison as read, "" when it may: `verdict` is the side
-    tapped, "" for Retry. In the current language."""
-    if c.state != ("open" if verdict else "stuck"):
-        if c.state == "closed":
-            return tr(_CMP_DECIDED, verdict=_verdict_name(c.verdict))
-        if c.state == "open":   # a Retry tapped on a message from before the comparison's newest
-            return tr(_CMP_NOT_NEWEST)
-        if c.state == "stuck":  # a verdict tap: only Retry goes on from a stuck verdict
-            return tr(_CMP_STUCK, verdict=_verdict_name(c.verdict))
-        return tr(_CMP_DECIDING)
-    if any(entry.get("buttons") for entry in c.outbox):
-        # The newest message is still to go out, and ask_message_ids name the one before it.
-        return tr(_CMP_UNSENT)
-    if message_id not in c.ask_message_ids:
-        return tr(_CMP_NOT_NEWEST)
-    if verdict in ("staged", "skill") and not c.sides.get(verdict, {}).get("pr_number"):
-        return tr(_NO_PR)
-    return ""
-
-
-def _decided_line(c: Comparison) -> str:
-    """The answer to a verdict tap that took the comparison, in the current language."""
-    if c.verdict == "neither":
-        return tr("Verdict: neither. Both PRs stay drafts; both sides end.")
-    other = c.sides.get("skill" if c.verdict == "staged" else "staged", {}).get("pr_number", 0)
-    return tr("Verdict: {verdict}. Cleave marks PR #{number} ready and makes the tracker writes for it{closing}.",
-              verdict=_verdict_name(c.verdict), number=c.sides[c.verdict]["pr_number"],
-              closing=tr(", and closes PR #{number}", number=other) if other else "")
 
 
 def _is_ok(text: str) -> bool:

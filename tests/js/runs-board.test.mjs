@@ -15,7 +15,7 @@ function card(fields = {}) {
     id: 'a1b2c3d4e5f6', scope: 'acme/app', ticket_id: 'ACME-1', summary: 'Login loops',
     ticket_url: 'https://tracker.example.com/browse/ACME-1', skill: 'fix-this', state: 'waiting', phase: 'work',
     column: 'progress', waits_for: 'you', since: ago(14), version: ago(14), reason: '', outcome: '', retry_at: '',
-    review_step: '', sending: false, compared: false, comparison: '', pr_number: null, pr_url: '',
+    review_step: '', sending: false, pr_number: null, pr_url: '',
     pr_in_reviews: false, offers: [], has_text: true, ...fields,
   };
 }
@@ -60,10 +60,6 @@ test('stateLine: one line per state', () => {
   assert.equal(line({ state: 'no_change', outcome: 'not an app bug' }), 'no change: not an app bug');
   // A Done card names its PR once: the number is on the link line.
   assert.equal(line({ state: 'pr_open', pr_number: 214 }), 'PR open');
-  assert.equal(line({ state: 'pr_open', pr_number: 214, compared: true, comparison: 'open' }), 'draft PR open');
-  assert.equal(line({ state: 'pr_open', pr_number: 214, compared: true, comparison: '' }), 'draft PR open');
-  // The comparison closed: the PR is an ordinary one.
-  assert.equal(line({ state: 'pr_open', pr_number: 214, compared: true, comparison: 'closed' }), 'PR open');
   // A reason that already says how the run ended is said alone.
   assert.equal(line({ state: 'dropped', reason: 'dropped by the operator' }), 'dropped by the operator');
   assert.equal(line({ state: 'dropped', reason: 'closed by the operator' }), 'closed by the operator');
@@ -73,12 +69,9 @@ test('stateLine: one line per state', () => {
   assert.equal(line({ state: 'failed', reason: 'push refused' }), 'failed: push refused');
 });
 
-test('compareLine: a compared run whose comparison is not closed', () => {
-  const text = 'compared — the verdict is a Telegram tap';
-  assert.equal(B.compareLine(card({ compared: true, comparison: 'open' })), text);
-  assert.equal(B.compareLine(card({ compared: true, comparison: 'closed' })), '');
-  assert.equal(B.compareLine(card({ compared: true, comparison: '' })), text);  // the comparison is not opened yet
-  assert.equal(B.compareLine(card({ compared: false, comparison: '' })), '');
+test('no compare line is drawn and no comparison export is left', () => {
+  assert.equal(B.compareLine, undefined);
+  assert.doesNotMatch(B.cardHtml(card({ state: 'pr_open', pr_number: 7 }), { now: NOW }), /runs-compare/);
 });
 
 test('moveText: whose move and since when', () => {
@@ -129,8 +122,6 @@ test('cardHtml: the key and title link to the tracker, the lines, the buttons wi
   assert.ok(pr.includes('<span>PR open</span>'));
   const bare = B.cardHtml(card({ column: 'done', state: 'pr_open', pr_number: 7, pr_url: '' }), { now: NOW });
   assert.match(bare, /<span class="reviews-num">PR #7<\/span>/);
-  const compared = B.cardHtml(card({ compared: true, comparison: 'open' }), { now: NOW });
-  assert.ok(compared.includes('compared — the verdict is a Telegram tap'));
 });
 
 test('cardHtml: a tracker link that is no web address is no link', () => {

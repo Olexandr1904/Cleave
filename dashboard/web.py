@@ -300,7 +300,6 @@ def create_app(
     switches: Any | None = None,
     credential_health: Any | None = None,
     reviewer: Any | None = None,
-    comparisons: Any | None = None,
     allowed_networks: list[str] | None = None,
     allowed_hosts: tuple[str, ...] | list[str] = (),
     wake: Any | None = None,
@@ -502,9 +501,6 @@ def create_app(
         from dashboard.reviews_api import build_review_routes
         routes.extend(build_review_routes(reviewer, lambda: projects or {}, reviewer_actions, reviewer_replies))
 
-    if comparisons is not None:
-        from dashboard.comparisons_api import build_comparison_routes
-        routes.extend(build_comparison_routes(comparisons))
 
     if runs is not None:
         from dashboard.runs_api import build_run_routes

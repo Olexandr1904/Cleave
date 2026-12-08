@@ -158,7 +158,6 @@ def _fix_instruction(failures: list[GateResult]) -> str:
 def _host_notes(run: SkillRun, cfg: SkillFlowConfig, facts: HostFacts) -> str:
     # The ticket's own values (names, status, branch and PR titles) stand alone after a label, never inside a
     # sentence of the instruction.
-    staged = _fact(run, "staged_branch", "")
     status = _fact(run, "status", "unknown")
     lines = [
         "You run inside Cleave, an orchestrator, on the operator's behalf. Host notes:",
@@ -169,9 +168,6 @@ def _host_notes(run: SkillRun, cfg: SkillFlowConfig, facts: HostFacts) -> str:
         "- Ownership: the operator handed this ticket to Cleave. As found at intake:",
         f"  - Assignee at intake: {_fact(run, 'assignee', 'nobody')}",
         f"  - Status at intake, before Cleave itself moved it to In Progress: {status}",
-        # A standalone run has no staged branch: the line would only ever say "none".
-        *([] if run.standalone else _listed("Branch of Cleave's own second attempt at this ticket (it and its PR are "
-                                            "to be ignored and not read)", [staged] if staged else [])),
         *_listed("Other branches that carry the key", facts.other_branches),
         *_listed("Other open PRs that carry the key", facts.other_prs),
     ]

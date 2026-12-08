@@ -54,19 +54,14 @@ export function stateLine(card, now) {
     case 'stopped': return card.reason ? `stopped: ${card.reason}` : 'stopped by the skill';
     case 'interrupted': return 'interrupted by a restart';
     case 'no_change': return card.outcome ? `no change: ${card.outcome}` : 'no change';
-    // The PR's number is on the link line. A compared run's PR is a draft until its comparison closes.
-    case 'pr_open': return card.compared && card.comparison !== 'closed' ? 'draft PR open' : 'PR open';
+    // The PR's number is on the link line.
+    case 'pr_open': return 'PR open';
     case 'dropped': case 'failed':
       // A reason that says how the run ended (`dropped by the operator`, `closed by the operator`) is said alone.
       if (/^(dropped|closed)\b/.test(card.reason)) return card.reason;
       return card.reason ? `${card.state}: ${card.reason}` : card.state;
     default: return String(card.state ?? '');
   }
-}
-
-// A compared run is ended by its comparison's verdict, a tap in Telegram: no Close on its card, this line instead.
-export function compareLine(card) {
-  return card.compared && card.comparison !== 'closed' ? 'compared — the verdict is a Telegram tap' : '';
 }
 
 function duration(since, now) {
@@ -125,10 +120,9 @@ function tone(card) {
 }
 
 function linesHtml(card, now) {
-  const compare = compareLine(card);
   const pr = prLink(card);
   return `<div class="reviews-jobline runs-state ${tone(card)}"><span class="reviews-dot"></span><span>${
-    esc(stateLine(card, now))}</span></div>${compare ? `<div class="runs-compare">${esc(compare)}</div>` : ''}${
+    esc(stateLine(card, now))}</span></div>${
     pr ? `<div class="runs-pr">${linkHtml('reviews-num', pr.href, pr.text, `pr:${card.id}`)}</div>` : ''}`;
 }
 

@@ -235,6 +235,20 @@ def test_every_one_line_fact_has_its_whitespace_runs_made_one_space():
     assert got["required_files"][0]["path"] == "a b c d e" and got["required_files"][0]["why"] == spaced
 
 
+def test_a_variable_that_is_not_one_name_is_dropped_and_listed_open():
+    got = parse_draft(reply(build_env=[{"name": "JAVA_HOME", "why": "w"}, {"name": "A / B / C", "why": "w"},
+                                       {"name": "java_home", "why": "w"}]))
+    assert [i["name"] for i in got["facts"]["build_env"]] == ["JAVA_HOME"]
+    assert got["open"] == ["build_env: 'A / B / C' is not one variable name",
+                           "build_env: 'java_home' is not one variable name"]
+
+
+def test_a_required_file_that_is_a_directory_is_dropped_and_listed_open():
+    got = parse_draft(reply(required_files=[{"path": "config-local/", "why": "w"}, {"path": "a.json", "why": "w"}]))
+    assert [i["path"] for i in got["facts"]["required_files"]] == ["a.json"]
+    assert got["open"] == ["required_files: 'config-local/' is a directory"]
+
+
 def test_long_values_and_long_lists_are_cut():
     got = parse_draft(reply(notes="n" * 5000, traps=[{"value": str(i)} for i in range(80)]))
     assert got["facts"]["notes"]["value"] == "n" * 4000

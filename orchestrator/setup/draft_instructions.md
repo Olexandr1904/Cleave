@@ -14,8 +14,11 @@ Each fact has a key; use the key in your reply.
 - `build`: the build command.
 - `notes`: notes on these commands (a flag they need, a step before them, how long they take).
 - `required_files`: files a build needs that git does not track, each with its repo-relative `path` and `why`
-  the build needs it.
-- `build_env`: environment variables a build needs, each with its `name` and `why` the build needs it.
+  the build needs it. Files only: a directory the build needs is said in `notes`, never listed here.
+- `build_env`: environment variables a build needs, each with its `name` and `why` the build needs it. One
+  variable name per item. List a variable only when the build cannot run without it being set in the environment
+  and no file can give the same value; say the rest (an optional variable, one a file can stand in for) in
+  `notes`. Never list a variable only because a build file mentions it.
 - `bug_branch`: the branch name pattern for bugs, when the repo states a convention.
 - `task_branch`: the branch name pattern for tasks, when the repo states a convention.
 - `run_app`: how to run the app on a host, or that it cannot be run there.
@@ -36,7 +39,7 @@ When the instructions after this text ask only for some of these facts, find onl
   runs are the best evidence of how the repo is tested, linted and built. When a guide and the CI disagree, the
   CI wins.
 - For files a build reads that git does not track: the ignore file (`.gitignore`) and the build scripts.
-- For environment variables a build needs: the build scripts and the CI.
+- For environment variables a build cannot run without: the build scripts and the CI.
 
 ## The rules
 

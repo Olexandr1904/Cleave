@@ -36,6 +36,7 @@ _REPLY_LIMIT = 200_000
 _STARTS_LIMIT = 200
 # C0 controls but tab and newline, DEL, the C1 range and the bidi controls: the repo's text reaches the operator's
 # fields, the environment file and the YAML.
+_VAR_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 _CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 _INSTRUCTIONS = Path(__file__).with_name("draft_instructions.md")
 
@@ -227,7 +228,15 @@ def parse_draft(text: str, *, clone_dir: Path | None = None) -> dict:
             items = [_item(v, _LIST_FACTS[fact], clone_dir, _ONE_LINE_KEYS[fact]) for v in value]
             if None in items:
                 notes.append(_unreadable(fact))
-            facts[fact] = [i for i in items if i is not None][:_LIST_LIMIT]
+            kept = []
+            for item in (i for i in items if i is not None):
+                if fact == "build_env" and not _VAR_NAME.fullmatch(item["name"]):
+                    notes.append(f"build_env: '{item['name']}' is not one variable name")
+                elif fact == "required_files" and item["path"].endswith("/"):
+                    notes.append(f"required_files: '{item['path']}' is a directory")
+                else:
+                    kept.append(item)
+            facts[fact] = kept[:_LIST_LIMIT]
     return {"facts": facts, "open": open_ + notes}
 
 

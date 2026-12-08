@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from dashboard.project_create_payload import (
+    PLAIN_BRANCH_RE,
     PayloadValidationError,
     borrowed_token_refusal,
     check_against_config,
@@ -138,7 +139,10 @@ def build_validate_routes(*, config_dir: Path, global_chat_id: str, global_bot_t
         if not r.ok:
             return _answer(r)
         found = await config_tools.validate_github(token=token, owner=owner, repo=repo)
-        return _answer(r, **({"default_branch": found["default_branch"]} if found.get("success") else {}))
+        # The branch is the repo admin's text: one that is not a plain name is left for the operator to fill.
+        branch = found.get("default_branch") if found.get("success") else None
+        plain = isinstance(branch, str) and PLAIN_BRANCH_RE.fullmatch(branch)
+        return _answer(r, **({"default_branch": branch} if plain else {}))
 
     async def skills(data: dict[str, Any]) -> JSONResponse:
         branch = data.get("default_branch", "")

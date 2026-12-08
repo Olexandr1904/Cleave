@@ -316,6 +316,7 @@ def create_app(
     run_take: Any | None = None,
     run_take_assigned: Any | None = None,
     rescan: Callable[[], Awaitable[list[str]]] | None = None,
+    setup: Any | None = None,
 ) -> Starlette:
     """Create the Starlette dashboard application."""
 
@@ -511,6 +512,12 @@ def create_app(
     if runs is not None:
         from dashboard.runs_api import build_run_routes
         routes.extend(build_run_routes(runs, run_actions, run_take, run_take_assigned))
+
+    if setup is not None:
+        from dashboard.setup_api import build_setup_routes
+        routes.extend(build_setup_routes(
+            setup, config_dir=Path(config_dir) if config_dir else Path("config-live"),
+            global_chat_id=global_config.telegram.default_chat_id if global_config is not None else ""))
 
     # Project-create route
     from dashboard.project_create import build_create_route

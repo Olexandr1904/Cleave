@@ -197,7 +197,11 @@ def _secret_vars(record: SetupRecord, config_dir: Path) -> frozenset[str]:
     projects = config_dir / "projects"
     for path in [config_dir / "global.yaml", *projects.glob("*/project.yaml"), *projects.glob("*/repos/*.yaml")]:
         if path.is_file():
-            names |= env_var_names(yaml.safe_load(path.read_text(encoding="utf-8")))
+            try:
+                names |= env_var_names(yaml.safe_load(path.read_text(encoding="utf-8")))
+            except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
+                raise WriteFailed(f"{path.relative_to(config_dir)} does not read: fix it before writing "
+                                  f"({type(e).__name__})", file=str(path)) from None
     return frozenset(names)
 
 

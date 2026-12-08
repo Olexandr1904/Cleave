@@ -28,19 +28,14 @@ GOING_MODULES = {
 }
 
 STILL_REACHED = {
-    # The staged Orchestrator and its runtime, workspaces, workflow, summarizer.
-    "main": {
-        "workspace.workspace", "workspace.workspace_manager", "orchestrator.agent_runtime",
-        "orchestrator.orchestrator", "orchestrator.workflow_router", "orchestrator.agent_failure_summarizer"},
+    # The project wizard's setup agent: the agents' runtime and a workspace, until the wizard leaves them.
+    "main": {"workspace.workspace", "orchestrator.agent_runtime"},
     # The staged pipeline's Ukrainian texts, loaded with the rest of the catalogue.
     "orchestrator.tg_uk": {"orchestrator.tg_uk.pipeline"},
 }
 
-STAGED_MEMBERS = {
-    "set_mode_handler", "set_switches", "set_skill_intake", "set_skill_worked",
-    "set_poll_listener", "set_reviewed_repos", "get_active_workspaces",
-    "analyze_ticket_ids", "_runtime",
-}
+# main builds no Orchestrator now: a member read on a name "orchestrator" would bring it back.
+STAGED_MEMBERS: set[str] = set()
 
 
 def _module_file(module: str) -> Path | None:

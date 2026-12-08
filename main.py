@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Cleave — Autonomous AI Development Pipeline.
 
-Entry point for the pipeline daemon. Parses CLI arguments
-and starts the orchestrator.
+Entry point for the daemon. Parses CLI arguments and starts the daemon's loop, with the skill flow, the
+reviewer, Telegram and the dashboard beside it.
 """
 
 from __future__ import annotations
@@ -294,22 +294,9 @@ def _whose(skill: str) -> str:
     return f"{skill} (Cleave's)" if is_cleave_skill(skill) else f"{skill} (the repo's own)"
 
 
-def _skill_worked(
-    store: SkillStore, projects: dict[str, LoadedProject],
-) -> Callable[[str, str, str], bool]:
-    """(project, repo, ticket) -> whether a standalone run of the ticket exists in any repo of the
-    project, in any state: the staged poll leaves such a ticket alone on a repo moved back from
-    skill, also when the run was made for another repo the ticket's labels name."""
-    return lambda project_id, repo_id, ticket_id: any(
-        run.standalone
-        for other in projects[project_id].repos
-        for run in store.runs_for_ticket(scope_of(project_id, other), ticket_id)
-    )
-
-
 def _tickets_running(switches) -> Callable[[str, str], bool]:
     """(project, repo) -> whether its tickets run: neither the global tickets switch nor the repo's
-    is paused, the orchestrator's own check."""
+    is paused."""
     return lambda project_id, repo_id: switches.is_running("tickets", project_id, repo_id)
 
 
@@ -331,19 +318,24 @@ def _ticket_scan(
     )
 
 
+async def _not_taken(keys: list[str]) -> dict[str, list[str]]:
+    """The answer for keys no tracker knows, or that no repo's label routes, and for every key on a daemon that
+    serves no repo."""
+    return {"valid": [], "invalid": [f"{key}: not found, or its repo is not on the skill flow" for key in keys]}
+
+
 def _analyze_callback(
-    staged: Callable, intake, switches, *, projects: dict[str, LoadedProject], trackers: Mapping,
-    skill_repos: list[SkillRepo],
+    intake, switches, *, projects: dict[str, LoadedProject], trackers: Mapping, skill_repos: list[SkillRepo],
 ) -> Callable:
     """The command handler's "analyze KEY": with a served repo, a ticket routed to a repo goes to the
-    intake's entrance and every other one to `staged`; without one, `staged` alone. The pauses refuse
-    a take as they refuse a staged one."""
+    intake's entrance, under the tickets switches; every other key is refused (_not_taken), and every key
+    without a served repo."""
     if not skill_repos:
-        return staged
+        return _not_taken
     from orchestrator.skillflow.manual import ManualTake
 
     return ManualTake(
-        projects, trackers, intake, staged=staged, is_running=_tickets_running(switches),
+        projects, trackers, intake, staged=_not_taken, is_running=_tickets_running(switches),
         paused_globally=lambda: switches.get("tickets") == "paused",
     )
 
@@ -358,12 +350,8 @@ def _board_take(
         return None
     from orchestrator.skillflow.manual import ManualTake
 
-    async def refused(keys: list[str]) -> dict[str, list[str]]:
-        # ManualTake's keys for the staged path: no tracker knows them, or no repo's label routes them.
-        return {"valid": [], "invalid": [f"{key}: not found, or its repo is not on the skill flow" for key in keys]}
-
     return ManualTake(
-        projects, trackers, intake, staged=refused, is_running=_tickets_running(switches),
+        projects, trackers, intake, staged=_not_taken, is_running=_tickets_running(switches),
         paused_globally=lambda: switches.get("tickets") == "paused",
     )
 
@@ -533,10 +521,10 @@ def _setup_service(
     )
 
 
-def _live_work(*, skill_store, reviewer_store, setup, staged: Callable[[], list[str]], review_jobs=None) -> list[str]:
+def _live_work(*, skill_store, reviewer_store, setup, review_jobs=None) -> list[str]:
     """One line per thing in progress that a restart would cut: a skill run's turn or its gates (the plan reader
     runs inside such a run), a review job (running, or taken by `review_jobs`, the job runner, and not yet marked
-    running), a post going out, a setup's clone, draft or write, a staged stage. A run that waits for the operator,
+    running), a post going out, a setup's clone, draft or write. A run that waits for the operator,
     or is queued, survives a restart and is not named."""
     jobs = {job.id: job for job in reviewer_store.jobs_in_state("running")}
     for job in review_jobs.in_flight() if review_jobs is not None else []:
@@ -546,7 +534,6 @@ def _live_work(*, skill_store, reviewer_store, setup, staged: Callable[[], list[
         *(f"review job {job.scope} #{job.number}" for job in jobs.values()),
         *(f"a post to {post.scope} #{post.number}" for post in reviewer_store.posts_in_state("posting")),
         *setup.busy(),
-        *staged(),
     ]
 
 
@@ -702,17 +689,13 @@ def main(argv: list[str] | None = None) -> int:
     if not projects:
         print("  No active projects configured — dashboard starting so you can create one via the wizard.")
 
-    # Initialize orchestrator components
+    # Initialize the daemon's components
     import asyncio
 
     from integrations.llm.claude_adapter import ClaudeAdapter
     from orchestrator import build_env
-    from orchestrator.agent_runtime import AgentRuntime
     from orchestrator.daemon_loop import DaemonLoop
-    from orchestrator.orchestrator import Orchestrator
     from orchestrator.projects import Projects
-    from orchestrator.workflow_router import load_workflow
-    from workspace.workspace_manager import WorkspaceManager
 
     # Configure logging — stderr (terminal) + rotating file (persistent).
     # Without the file handler, all logger.warning/error/info calls vanish
@@ -757,10 +740,6 @@ def main(argv: list[str] | None = None) -> int:
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     event_store = EventStore(db_path)
 
-    # Load workflow
-    workflow_path = str(Path(__file__).parent / "workflows" / "default-workflow.yaml")
-    workflow = load_workflow(workflow_path)
-
     # Initialize LLM adapter (model read fresh from runtime store on every dispatch).
     import sqlite3 as _sqlite3
 
@@ -785,24 +764,6 @@ def main(argv: list[str] | None = None) -> int:
         llm = ClaudeCodeAdapter(model_provider=_read_model)
         print("  LLM: Claude Code CLI adapter (using existing auth)")
 
-    # Wire the agent failure summarizer. It uses a dedicated Sonnet 4.6
-    # client (configured separately from the pipeline's LLM adapter) so
-    # crash summaries are cheap and don't share the agents' model choice.
-    from orchestrator.agent_failure_summarizer import configure_summarizer
-    import anthropic
-    _fs_cfg = global_config.failure_summarizer
-    if _fs_cfg.enabled and global_config.claude.api_key:
-        configure_summarizer(
-            client=anthropic.AsyncAnthropic(api_key=global_config.claude.api_key),
-            model=_fs_cfg.model,
-            timeout_seconds=_fs_cfg.timeout_seconds,
-            enabled=True,
-        )
-        print(f"  Failure summarizer: enabled (model={_fs_cfg.model})")
-    else:
-        configure_summarizer(client=None, model="", timeout_seconds=30, enabled=False)
-        print("  Failure summarizer: disabled")
-
     # Cap the JVM heap the build toolchain may request, so concurrent/oversized
     # Android builds don't OOM the host (Kotlin daemon getting killed mid-compile).
     if global_config.defaults.cap_build_memory:
@@ -824,31 +785,6 @@ def main(argv: list[str] | None = None) -> int:
                 )
             except OSError as e:
                 print(f"  WARNING: could not write build memory caps: {e}")
-
-    # Initialize workspace manager
-    workspace_manager = WorkspaceManager(base_dir=global_config.workspaces.base_dir)
-
-    # Build operator profile string
-    op = global_config.operator
-    operator_profile = ""
-    if op.role:
-        operator_profile = f"Role: {op.role}\n"
-        if op.stack:
-            operator_profile += f"Stack: {', '.join(op.stack)}\n"
-        if op.rules:
-            operator_profile += "Rules:\n" + "\n".join(f"- {r}" for r in op.rules) + "\n"
-
-    # Initialize agent runtime — propagate the configured per-agent budgets so
-    # runaway loops trip on rounds, wall-clock, or total tokens (whichever
-    # comes first) instead of silently chewing quota.
-    agent_runtime = AgentRuntime(
-        registry,
-        llm,
-        operator_profile=operator_profile,
-        event_bus=event_bus,
-        default_budget=global_config.defaults.agent_budget,
-        budget_overrides=global_config.defaults.agent_budget_overrides,
-    )
 
     # Initialize integration adapters
     vcs = None
@@ -989,23 +925,6 @@ def main(argv: list[str] | None = None) -> int:
     serving.on_added(on_project_added)
     slot = build_env.build_slot(global_config)
 
-    # Initialize orchestrator
-    orchestrator = Orchestrator(
-        global_config=global_config,
-        projects=projects,
-        registry=registry,
-        workflow=workflow,
-        workspace_manager=workspace_manager,
-        agent_runtime=agent_runtime,
-        default_model_provider=_read_model,
-        vcs=vcs,
-        notifier=notifier,
-        dry_run=args.dry_run,
-        event_bus=event_bus,
-        loop=loop,
-        serving=serving,
-        build_slot=slot,
-    )
 
     # Register per-repo VCS adapters
     for repo_id, (adapter, repo_cfg) in vcs_adapters.items():
@@ -1019,7 +938,6 @@ def main(argv: list[str] | None = None) -> int:
         state_file_path=daemon_state_path,
         default_mode=global_config.pipeline.mode,
     )
-    orchestrator.set_mode_handler(mode_handler)
     print(f"  Mode handler initialized (mode: {mode_handler.get_mode()})")
 
     # Running/paused switches (tickets, reviews), persisted in reviewer.db
@@ -1027,7 +945,6 @@ def main(argv: list[str] | None = None) -> int:
     from orchestrator.switches import Switches
 
     switches = Switches(connect(reviewer_db_path(global_config.reviewer)))
-    orchestrator.set_switches(switches)
 
     def _on_switch_changed(mode: str, scope: str, state: str, by: str) -> None:
         event_bus.emit(
@@ -1080,7 +997,6 @@ def main(argv: list[str] | None = None) -> int:
     reviewer_contexts = _reviewer_contexts(
         global_config, projects, _auth_reporter, dry_run=args.dry_run,
     )
-    orchestrator.set_reviewed_repos(_reviewed_scopes(reviewer_contexts))
     if reviewer_contexts:
         from integrations.llm.claude_code_adapter import ClaudeCodeAdapter
         from orchestrator.reviewer.reply_llm import ReplyParser
@@ -1146,11 +1062,10 @@ def main(argv: list[str] | None = None) -> int:
 
     # One store and one chat for the runner, the intake, the replies and the scan: the
     # compare-and-set that keeps a reply and the runner apart is a lock inside the one store object.
-    # The store is built on every daemon: on a repo
-    # moved back from skill, the staged poll leaves alone the tickets a standalone run worked.
+    # The store is built on every daemon: one that serves no repo still answers a reply to an earlier
+    # daemon's run messages (SkillOff).
     skill_conn = connect(reviewer_db_path(global_config.reviewer))
     skill_store = SkillStore(skill_conn)
-    orchestrator.set_skill_worked(_skill_worked(skill_store, projects))
 
     def _scope_language(scope: str) -> str:
         """The Telegram language of a scope ("<project>/<repo>"): its project's."""
@@ -1190,7 +1105,6 @@ def main(argv: list[str] | None = None) -> int:
             default_model=_read_model,
             project_repos=lambda project_id: projects[project_id].repos,
         )
-        orchestrator.set_skill_intake(skill_intake)
         # The runs /status counts: every one not ended, a run with a PR among them.
         open_runs = partial(skill_store.in_states, tuple(s for s in RUN_STATES if s not in ENDED_STATES))
         # The rules of a run's actions, one for Telegram's replies and the dashboard's board.
@@ -1307,8 +1221,7 @@ def main(argv: list[str] | None = None) -> int:
                 started_at=datetime.now(timezone.utc).isoformat(),
                 get_trackers=lambda: dict(serving.trackers),
                 analyze_callback=_analyze_callback(
-                    orchestrator.analyze_ticket_ids, skill_intake, switches, projects=projects,
-                    trackers=trackers, skill_repos=skill_repos,
+                    skill_intake, switches, projects=projects, trackers=trackers, skill_repos=skill_repos,
                 ),
                 # An empty allowlist locks the bot: no chat is admitted (docs/telegram.md, Allowlist).
                 allowed_chat_ids=allowed_chat_ids,
@@ -1324,7 +1237,6 @@ def main(argv: list[str] | None = None) -> int:
                 skill_runs=open_runs,
             )
             command_handler._wake_fn = lambda: loop.wake()
-            orchestrator.set_poll_listener(command_handler.update_last_poll_time)
             notifier.set_command_handler(command_handler)
             print(
                 f"  Telegram CommandHandler wired (allowlist: {len(allowed_chat_ids)} chat id(s))"
@@ -1339,10 +1251,10 @@ def main(argv: list[str] | None = None) -> int:
         on_polled=command_handler.update_last_poll_time if command_handler is not None else None,
     )
 
-    print("  Orchestrator initialized. Starting main loop...")
+    print("  Daemon initialized. Starting main loop...")
 
     # Run the main loop. Telegram polling runs via PTB's own background tasks
-    # (start_polling returns after initialization), then the orchestrator loop
+    # (start_polling returns after initialization), then the daemon's loop
     # blocks until SIGINT/SIGTERM. On exit we stop the Telegram side cleanly.
     async def _run_all() -> None:
         from integrations.telegram.telegram_adapter import TelegramAdapter
@@ -1398,10 +1310,9 @@ def main(argv: list[str] | None = None) -> int:
                     stop.set()
                 loop.shutdown()
 
-            staged = lambda: [f"staged stage {key}" for key in orchestrator._runtime._advancing]  # STAGED: goes with the staged flow's deletion
             restart_routes = build_restart_routes(
                 live=lambda: _live_work(skill_store=skill_store, reviewer_store=reviewer_store, setup=setup_service,
-                                        staged=staged, review_jobs=review_jobs),
+                                        review_jobs=review_jobs),
                 check=lambda: check_config(Path(args.config).absolute(), Path(__file__).parent / ".env",
                                            repo_root=Path(__file__).parent),
                 supervised=lambda: supervised(os.environ),
@@ -1453,16 +1364,6 @@ def main(argv: list[str] | None = None) -> int:
                     project_id=pid,
                     data={"repo_id": rid, "repo_name": repo.repo.name},
                 )
-
-        # Emit events for existing workspaces discovered on disk
-        for ws in orchestrator.get_active_workspaces():
-            event_bus.emit(
-                "workspace_resumed",
-                f"Resumed {ws.state.ticket_id} in state {ws.state.current_state}",
-                project_id=ws.state.company_id,
-                ticket_id=ws.state.ticket_id,
-                data={"state": ws.state.current_state, "repo_id": ws.state.repo_id},
-            )
 
         tg_active = isinstance(notifier, TelegramAdapter)
         try:

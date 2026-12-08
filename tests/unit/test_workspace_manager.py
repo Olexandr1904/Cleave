@@ -11,7 +11,6 @@ from unittest.mock import patch, MagicMock
 
 import pytest
 
-from dashboard.setup_workspace import create_setup_workspace, write_state
 from orchestrator.constants import REPORT_BA
 from workspace.workspace import Stage, Workspace, WorkspaceState
 from workspace.workspace_manager import WorkspaceManager, WorkspaceError
@@ -25,6 +24,19 @@ def base_dir(tmp_path):
 @pytest.fixture
 def manager(base_dir):
     return WorkspaceManager(str(base_dir))
+
+
+def _old_wizard_setup(base_dir: Path) -> Path:
+    """The setup workspace an earlier dashboard wizard left beside tickets/, in its last state; its directory."""
+    setup = base_dir / "acme" / "acme-mobile" / "setup"
+    (base_dir / "acme" / "acme-mobile" / "tickets").mkdir(parents=True)
+    (setup / "meta").mkdir(parents=True)
+    now = datetime.now(timezone.utc).isoformat()
+    (setup / "state.json").write_text(json.dumps({
+        "ticket_id": "setup", "company_id": "acme", "repo_id": "acme-mobile", "current_state": "SETUP_DONE",
+        "previous_state": "SETUP_PENDING", "started_at": now, "last_updated_at": now, "kind": "setup",
+        "title": "Workspace setup"}, indent=2), encoding="utf-8")
+    return setup
 
 
 def _create_fake_workspace(
@@ -205,8 +217,8 @@ class TestWorkspaceDiscovery:
         assert workspaces == []
 
     def test_setup_workspace_is_not_a_ticket_workspace(self, manager, base_dir, caplog):
-        """The setup workspace the dashboard's wizard leaves beside tickets/ is not read as a ticket."""
-        write_state(create_setup_workspace(base_dir, "acme", "acme-mobile", "input"), "SETUP_DONE")
+        """The setup workspace an earlier dashboard wizard left beside tickets/ is not read as a ticket."""
+        _old_wizard_setup(base_dir)
         _create_fake_workspace(base_dir, current_state="DEV", ticket_id="T-1")
         with caplog.at_level(logging.WARNING, logger="workspace.workspace_manager"):
             workspaces = manager.discover_workspaces()
@@ -277,11 +289,10 @@ class TestFullCleanup:
 
     def test_setup_workspace_is_left_alone(self, manager, base_dir, caplog):
         """The setup workspace beside tickets/ is neither read as a ticket nor deleted."""
-        setup = create_setup_workspace(base_dir, "acme", "acme-mobile", "input")
-        write_state(setup, "SETUP_DONE")
+        setup = _old_wizard_setup(base_dir)
         with caplog.at_level(logging.WARNING, logger="workspace.workspace_manager"):
             deleted = manager.cleanup_old_workspaces(max_age_days=7)
-        assert deleted == [] and (setup.setup_dir / "state.json").exists()
+        assert deleted == [] and (setup / "state.json").exists()
         assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 

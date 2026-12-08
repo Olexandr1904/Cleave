@@ -529,6 +529,25 @@ def _start_skill(
     return background
 
 
+def _setup_service(
+    global_config: GlobalConfig, *, config_dir: str, skill_dir: Path, llm, read_model: Callable[[], str],
+    secret_paths: list[Path],
+):
+    """The dashboard wizard's setup service: its records beside the skill directory, its checkouts in it, its
+    draft session on the Claude Code CLI (the daemon's adapter when it is one)."""
+    from integrations.llm.claude_code_adapter import ClaudeCodeAdapter
+    from orchestrator.setup.record import SetupStore
+    from orchestrator.setup.service import SetupService
+
+    root = Path(__file__).parent
+    return SetupService(
+        store=SetupStore(skill_dir.parent / "setup"), config_dir=Path(config_dir), env_path=root / ".env",
+        skill_dir=skill_dir, repo_root=root,
+        llm=llm if isinstance(llm, ClaudeCodeAdapter) else ClaudeCodeAdapter(model_provider=read_model),
+        read_model=read_model, secret_paths=secret_paths, global_chat_id=global_config.telegram.default_chat_id,
+    )
+
+
 async def _stop_background(
     background: dict[str, tuple[asyncio.Task | None, asyncio.Event]], timeout: float,
 ) -> None:
@@ -981,13 +1000,6 @@ def main(argv: list[str] | None = None) -> int:
         build_slot=slot,
     )
 
-    async def rescan_now() -> list[str]:
-        """The wizard's route: a project just written is served at once, and the staged flow polls its tickets."""
-        added = await serving.rescan()
-        if added:
-            await orchestrator.poll_added()
-        return added
-
     # Register per-repo VCS adapters
     for repo_id, (adapter, repo_cfg) in vcs_adapters.items():
         serving.register_repo_vcs(repo_id, adapter, repo_cfg)
@@ -1121,6 +1133,10 @@ def main(argv: list[str] | None = None) -> int:
         projects, vcs_adapters, skill_dir, dry_run=args.dry_run, telegram=notifier is not None,
         global_chat_id=global_chat_id, reviewed=_reviewed_scopes(reviewer_contexts),
     )
+    # The dashboard wizard's setups: one a restart cut is settled before the dashboard serves.
+    setup_service = _setup_service(global_config, config_dir=args.config, skill_dir=skill_dir, llm=llm,
+                                   read_model=_read_model, secret_paths=secret_paths)
+    setup_service.recover()
     skill_runner = None
     skill_intake = None
     skill_replies = None
@@ -1409,73 +1425,6 @@ def main(argv: list[str] | None = None) -> int:
             from dashboard.web import create_app
             import uvicorn
 
-            async def _production_atlas_fn(setup_ws, cfg_dir):
-                """Run project-setup-agent against a dashboard-created setup workspace.
-
-                Wraps the SetupWorkspace in a Workspace shim so AgentRuntime's
-                prompt assembly and tool sandbox can reuse the ticket-agent path.
-                """
-                from workspace.workspace import Workspace, WorkspaceState
-
-                state = WorkspaceState(
-                    ticket_id=setup_ws.project_id,
-                    company_id=setup_ws.project_id,
-                    repo_id=setup_ws.repo_id,
-                    workspace_root=str(setup_ws.setup_dir),
-                )
-                ws = Workspace(str(setup_ws.setup_dir), state=state)
-                ws.source_dir.mkdir(parents=True, exist_ok=True)
-
-                result = await agent_runtime.execute(
-                    agent_id="project-setup-agent",
-                    workspace=ws,
-                    extra_context={"config_dir": str(Path(cfg_dir).resolve())},
-                )
-                if not result.success:
-                    raise RuntimeError(
-                        f"project-setup-agent failed: {result.error or 'unknown error'}"
-                    )
-                # Agent exited 0 but may have reported failure in its output
-                output_lower = (result.output or "").lower()
-                if "status: fail" in output_lower or "status:fail" in output_lower:
-                    report_path = setup_ws.setup_dir / "reports" / "project-setup-agent-output.md"
-                    report = report_path.read_text(encoding="utf-8") if report_path.exists() else result.output or ""
-                    raise RuntimeError(
-                        f"project-setup-agent reported failure:\n{report}"
-                    )
-
-                # The agent writes config files into source/ (sandbox boundary).
-                # Copy them to the real config-live directory.
-                import shutil
-                src = ws.source_dir
-                dest = Path(cfg_dir).resolve() / "projects" / setup_ws.project_id
-                dest.mkdir(parents=True, exist_ok=True)
-                # project.yaml — agent may write it at root or under a nested path
-                for candidate in [
-                    src / "project.yaml",
-                    src / "config-live" / "projects" / setup_ws.project_id / "project.yaml",
-                ]:
-                    if candidate.exists():
-                        shutil.copy2(candidate, dest / "project.yaml")
-                        break
-                # repos/*.yaml
-                repos_dest = dest / "repos"
-                repos_dest.mkdir(parents=True, exist_ok=True)
-                for repos_src in [
-                    src / "repos",
-                    src / "config-live" / "projects" / setup_ws.project_id / "repos",
-                ]:
-                    if repos_src.is_dir():
-                        for f in repos_src.glob("*.yaml"):
-                            shutil.copy2(f, repos_dest / f.name)
-                        break
-
-                if not (dest / "project.yaml").exists():
-                    raise RuntimeError(
-                        f"Agent did not produce project.yaml (checked source/ and source/config-live/). "
-                        f"Files in source/: {[p.name for p in src.iterdir()]}"
-                    )
-
             ticket_announcer = None
             if notifier is not None:
                 from orchestrator.ticket_announce import TicketAnnouncer
@@ -1489,7 +1438,6 @@ def main(argv: list[str] | None = None) -> int:
                 global_config=global_config,
                 projects=projects,
                 config_dir=args.config,
-                atlas_fn=_production_atlas_fn,
                 switches=switches,
                 credential_health=credential_health,
                 reviewer=reviewer,
@@ -1501,7 +1449,7 @@ def main(argv: list[str] | None = None) -> int:
                 allowed_networks=global_config.dashboard.allowed_networks,
                 allowed_hosts=global_config.dashboard.allowed_hosts,
                 wake=lambda: loop.wake(),
-                rescan=rescan_now,
+                setup=setup_service,
                 ticket_announcer=ticket_announcer,
                 # The layer the replies run their commands through: one Posting for both channels.
                 reviewer_actions=reviewer_actions,
@@ -1569,6 +1517,8 @@ def main(argv: list[str] | None = None) -> int:
                     logging.getLogger(__name__).warning(
                         "Error stopping Telegram polling: %s", e,
                     )
+            # A clone or a draft under way is cancelled: the next start's recover() settles its record.
+            await setup_service.aclose()
             if web_server:
                 web_server.should_exit = True
             if web_server_task is not None:

@@ -69,6 +69,7 @@ class Fakes:
         self.check_result = {"success": True}
         self.check_gate: asyncio.Event | None = None
         self.checks = 0
+        self.draft_gate: asyncio.Event | None = None
 
     async def clone_checkout(self, path, *, url, auth_user, token, branch, timeout=3600.0):
         self.clones.append({"path": path, "url": url, "auth_user": auth_user, "token": token, "branch": branch})
@@ -84,6 +85,8 @@ class Fakes:
     async def run_draft(self, llm, *, clone_dir, session_dir, prompt, model, deny, environ):
         self.drafts.append({"clone_dir": clone_dir, "session_dir": session_dir, "prompt": prompt, "model": model,
                             "deny": list(deny)})
+        if self.draft_gate is not None:
+            await self.draft_gate.wait()
         outcome = self.outcomes.pop(0) if self.outcomes else TurnOutcome("ok", text=draft_reply(), cost_usd=0.5,
                                                                          turns=3)
         if isinstance(outcome, Exception):
@@ -541,3 +544,178 @@ async def test_left_on_host_lines(svc, rig):
     await svc.discard()
     view = await in_review(svc, new_project_payload(bug_skill="fix-it"))
     assert view["left_on_host"][:2] == [PLUGINS, OWN_SKILL]
+
+
+# --- fix round 1: uploads, redrafts, discards and writes never run across one another ---
+
+async def until(condition) -> None:
+    for _ in range(500):
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the condition never held")
+
+
+async def test_an_upload_under_way_refuses_a_redraft_a_discard_and_a_write(svc, rig, monkeypatch):
+    await in_review(svc)
+    gate, entered = asyncio.Event(), []
+    real = service_module.place_upload
+
+    async def held(clone_dir, rel, body):
+        entered.append(rel)
+        await gate.wait()
+        return await real(clone_dir, rel, body)
+
+    monkeypatch.setattr(service_module, "place_upload", held)
+    upload = asyncio.create_task(svc.upload("local.properties", b"sdk.dir=/sdk\n"))
+    await until(lambda: entered)
+    for refused in (svc.redraft(), svc.discard(), svc.write({})):
+        with pytest.raises(SetupRefused) as e:
+            await refused
+        assert e.value.code == "state"
+    gate.set()
+    await upload
+    assert len(rig.fakes.drafts) == 1 and svc.view()["state"] == "review"
+    assert svc.view()["files"][0]["uploaded"] is not None
+
+
+async def test_an_upload_is_refused_while_the_task_runs(svc, rig):
+    rig.fakes.draft_gate = asyncio.Event()
+    await svc.start(new_project_payload())
+    await until(lambda: rig.fakes.drafts)
+    with pytest.raises(SetupRefused) as e:
+        await svc.upload("local.properties", b"x")
+    assert e.value.code == "state"
+    rig.fakes.draft_gate.set()
+    await svc.idle()
+
+
+async def test_the_draft_step_keeps_an_upload_saved_while_it_ran(svc, rig):
+    await in_review(svc)
+    rig.fakes.draft_gate = asyncio.Event()
+    await svc.redraft()
+    await until(lambda: len(rig.fakes.drafts) == 2)
+    record = svc.store.get("acme", "app")
+    record.uploads.append({"path": "local.properties", "size": 3, "at": "2026-12-08T10:00:00+00:00"})
+    svc.store.save(record)
+    (rig.checkout / "local.properties").write_text("x\n", encoding="utf-8")
+    rig.fakes.draft_gate.set()
+    await svc.idle()
+    assert svc.view()["state"] == "review"
+    assert [u["path"] for u in svc.store.get("acme", "app").uploads] == ["local.properties"]
+    rig.fakes.draft_gate = None
+    await svc.redraft()
+    await svc.idle()
+    assert (rig.checkout / "local.properties").absolute() in rig.fakes.drafts[2]["deny"]
+
+
+# --- fix round 1: the fields' shape ---
+
+@pytest.mark.parametrize("fields", [
+    ["not", "an", "object"],
+    {"test_all": 3},
+    {"bug_types": "Bug"},
+    {"build_env": ["JAVA_HOME", 1]},
+    {"traps": [None]},
+    {"required_files": [{"why": "no path"}]},
+    {"required_files": ["local.properties"]},
+    {"required_files": [{"path": "a", "why": 2}]},
+])
+async def test_fields_of_the_wrong_shape_are_refused(svc, fields):
+    await in_review(svc)
+    before = svc.view()["fields"]
+    with pytest.raises(SetupRefused) as e:
+        svc.save_fields(fields)
+    assert e.value.code == "validation_failed" and list(e.value.detail["fields"]) == ["fields"]
+    assert svc.view()["fields"] == before
+
+
+async def test_save_fields_drops_unknown_keys_and_fills_a_missing_why(svc):
+    await in_review(svc)
+    view = svc.save_fields({"test_all": "make t", "extra": "x", "required_files": [{"path": "a"}]})
+    assert view["fields"] == {"test_all": "make t", "required_files": [{"path": "a", "why": ""}]}
+
+
+async def test_a_record_with_damaged_fields_still_gives_a_view_a_preview_and_an_upload(svc, rig):
+    await in_review(svc)
+    record = svc.store.get("acme", "app")
+    record.fields = {**record.fields, "required_files": [{"why": "x"}, "y", {"path": "local.properties"}],
+                     "build_env": ["JAVA_HOME", 5], "traps": "z", "owns": 7}
+    svc.store.save(record)
+    view = svc.view()
+    assert [f["path"] for f in view["files"]] == ["local.properties"]
+    assert view["variables"] == [{"name": "JAVA_HOME", "set": True}]
+    assert svc.preview()["files"]
+    await svc.upload("local.properties", b"x")
+    record.fields = ["not an object"]
+    svc.store.save(record)
+    assert svc.view()["files"] == [] and svc.view()["fields"] == {}
+
+
+# --- fix round 1: one discard at a time ---
+
+async def test_two_discards_at_once_the_second_is_refused(svc, rig, monkeypatch):
+    gate, entered, removed = asyncio.Event(), [], []
+
+    async def stubborn(path, **kwargs):
+        entered.append(path)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await gate.wait()       # the git process takes its time to die
+            raise
+
+    real_remove = svc.store.remove
+    monkeypatch.setattr(service_module, "clone_checkout", stubborn)
+    monkeypatch.setattr(svc.store, "remove", lambda record: (removed.append(record.repo_id), real_remove(record)))
+    await svc.start(new_project_payload())
+    await until(lambda: entered)
+    first = asyncio.create_task(svc.discard())
+    await asyncio.sleep(0.05)
+    for refused in (svc.discard(), svc.start(new_project_payload()), svc.retry()):
+        with pytest.raises(SetupRefused) as e:
+            await refused
+        assert e.value.code == "state"
+    gate.set()
+    await first
+    assert removed == ["app"] and svc.view() is None and read_existing_vars(rig.env) == {"OTHER"}
+
+
+# --- fix round 1: a write cut by a restart ---
+
+async def test_a_write_cut_by_a_restart_is_taken_back(svc, rig):
+    await in_review(svc)
+    record = svc.store.get("acme", "app")
+    record.build_env_added = ["APP_KEY"]
+    svc.store.save(record)
+    with rig.env.open("a", encoding="utf-8") as f:
+        f.write("export APP_KEY=k1\n")
+    rig.environ["APP_KEY"] = "k1"
+    svc.recover()
+    view = svc.view()
+    assert "APP_KEY" not in read_existing_vars(rig.env) and "APP_KEY" not in rig.environ
+    assert svc.store.get("acme", "app").build_env_added == []
+    assert view["error"] == "the write was cut by a restart: press Write config again"
+    assert (await svc.write({"APP_KEY": "k2"}))["state"] == "written"
+
+
+async def test_the_record_names_only_the_variables_the_write_adds(svc, rig, monkeypatch):
+    view = await in_review(svc)
+    svc.save_fields({**view["fields"], "build_env": ["APP_KEY", "OTHER"]})
+    seen = []
+
+    async def cut(record, **kwargs):
+        seen.append(json.loads(record_text(rig))["build_env_added"])
+        raise service_module.WriteFailed("cut")
+
+    monkeypatch.setattr(service_module, "write_config", cut)
+    with pytest.raises(SetupRefused):
+        await svc.write({"APP_KEY": "k", "OTHER": "y"})
+    assert seen == [["APP_KEY"]]
+    assert svc.store.get("acme", "app").build_env_added == []
+    # The record as the cut left it: recover takes back APP_KEY only, never OTHER, which was there before.
+    record = svc.store.get("acme", "app")
+    record.build_env_added = seen[0]
+    svc.store.save(record)
+    svc.recover()
+    assert read_existing_vars(rig.env) >= {"OTHER"}

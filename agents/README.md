@@ -67,7 +67,7 @@ Hard rules the agent must follow.
 | QA | `qa-agent` | Writes tests and runs lint / test / build gates |
 | Fix | `fix-agent` | Targeted recovery agent for narrow failure categories |
 | PR Comment Responder | `pr-comment-responder-agent` | Classifies PR review comments and decides Fix / Won't Fix / re-investigate |
-| Atlas | `project-setup-agent` | Onboards new projects (interactive add/list/remove); used by the dashboard wizard and the `/add-project`, `/list-projects`, `/remove-project` slash commands |
+| Atlas | `project-setup-agent` | Onboards new projects (interactive add/list/remove); used by the `/add-project`, `/list-projects`, `/remove-project` slash commands (the dashboard's wizard does not run it) |
 
 ## Dependencies
 

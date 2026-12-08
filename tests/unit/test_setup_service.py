@@ -15,7 +15,7 @@ from dashboard.env_writer import read_existing_vars
 from orchestrator.setup import service as service_module
 from orchestrator.setup.clone import SetupCloneError, checkout_dir
 from orchestrator.setup.record import CUT, SetupRecord, SetupStore
-from orchestrator.setup.service import CHECKOUT_TRUST_NEEDED, SetupRefused, SetupService
+from orchestrator.setup.service import SetupRefused, SetupService
 from orchestrator.skillflow.session import TurnOutcome
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -534,13 +534,13 @@ async def test_busy_names_a_clone_a_draft_or_a_write_under_way(svc, rig):
 
 
 async def test_left_on_host_lines(svc, rig):
-    trust = f"Accept the workspace trust of the checkout once: run claude in {rig.checkout}."
+    # No workspace-trust line: a skill session runs in a checkout nobody trusted as in a trusted one.
     view = await in_review(svc)
-    assert view["left_on_host"] == [PLUGINS, *([trust] if CHECKOUT_TRUST_NEEDED else []), REVIEWER, DEPLOY]
+    assert view["left_on_host"] == [PLUGINS, REVIEWER, DEPLOY]
     await svc.discard()
     view = await in_review(svc, new_project_payload(bug_skill="fix-it", task_skill="do-it"))
     assert view["both_own"] is True
-    assert view["left_on_host"] == [OWN_SKILL, *([trust] if CHECKOUT_TRUST_NEEDED else []), REVIEWER, DEPLOY]
+    assert view["left_on_host"] == [OWN_SKILL, REVIEWER, DEPLOY]
     await svc.discard()
     view = await in_review(svc, new_project_payload(bug_skill="fix-it"))
     assert view["left_on_host"][:2] == [PLUGINS, OWN_SKILL]

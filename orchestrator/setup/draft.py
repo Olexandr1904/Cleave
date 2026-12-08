@@ -34,9 +34,9 @@ _LIST_LIMIT = 50
 # one of nested open objects cannot keep the parser busy.
 _REPLY_LIMIT = 200_000
 _STARTS_LIMIT = 200
+_VAR_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 # C0 controls but tab and newline, DEL, the C1 range and the bidi controls: the repo's text reaches the operator's
 # fields, the environment file and the YAML.
-_VAR_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 _CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 _INSTRUCTIONS = Path(__file__).with_name("draft_instructions.md")
 

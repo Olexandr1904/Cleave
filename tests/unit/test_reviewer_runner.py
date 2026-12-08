@@ -2047,3 +2047,16 @@ async def test_a_message_not_all_out_is_adopted_once_the_retry_gets_it_out(tmp_p
     row = live.row(CHAT_ID, f"{SCOPE}#1712/review")
     assert run.message_sent and run.live and row.parts == parts
     assert row.message_ids == run.message_ids == list(range(1001, 1001 + len(parts)))
+
+async def test_the_runner_starts_no_job_once_its_stop_is_set_while_it_resends(tmp_path, monkeypatch):
+    """The restart sets the stop event while the unsent messages go out: the queued job is not started, to be cut."""
+    rig = Rig(tmp_path, monkeypatch)
+    job = rig.add_job()
+    stop = asyncio.Event()
+
+    async def resend():
+        stop.set()
+
+    rig.runner.resend_unsent = resend
+    await asyncio.wait_for(rig.runner.loop(stop), 5)
+    assert rig.state(job) == ("queued", "") and not rig.runner._in_flight

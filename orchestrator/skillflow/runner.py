@@ -145,6 +145,8 @@ class SkillRunner(PublishSteps, ReviewSteps):
             self._woken.clear()  # before the read: a run queued from here on wakes the wait below
             try:
                 await self.flush_outbox()
+                if stop.is_set():  # a restart's stop, set while the outbox went out: no run is taken to be cut
+                    break
                 run = self.next_run()
                 if run is not None:
                     await self.run_job(run)

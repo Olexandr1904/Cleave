@@ -313,6 +313,7 @@ def create_app(
     run_take: Any | None = None,
     run_take_assigned: Any | None = None,
     setup: Any | None = None,
+    restart_routes: list | None = None,
 ) -> Starlette:
     """Create the Starlette dashboard application."""
 
@@ -521,6 +522,9 @@ def create_app(
         global_chat_id=global_config.telegram.default_chat_id if global_config is not None else "",
         global_bot_token=global_config.telegram.bot_token if global_config is not None else "",
     ))
+
+    if restart_routes is not None:
+        routes.extend(restart_routes)
 
     static_dir = str(Path(__file__).parent / "static")
     guard = Middleware(GuardMiddleware, allowed_networks=allowed_networks, allowed_hosts=allowed_hosts)

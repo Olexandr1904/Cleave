@@ -148,7 +148,7 @@ class TestReadProjectConfig:
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_config_tools.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_config_tools.py -v`
 Expected: FAIL — `ModuleNotFoundError: No module named 'integrations.config'`
 
 - [ ] **Step 3: Create the config tools module with resolve_env_var, list_projects, read_project_config**
@@ -268,7 +268,7 @@ def read_project_config(config_dir: str, project_id: str) -> dict[str, Any]:
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_config_tools.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_config_tools.py -v`
 Expected: All 10 tests PASS
 
 - [ ] **Step 5: Commit**
@@ -348,7 +348,7 @@ class TestWriteRepoConfig:
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_config_tools.py::TestWriteProjectConfig tests/unit/test_config_tools.py::TestWriteRepoConfig -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_config_tools.py::TestWriteProjectConfig tests/unit/test_config_tools.py::TestWriteRepoConfig -v`
 Expected: FAIL — `ImportError`
 
 - [ ] **Step 3: Implement write_project_config and write_repo_config**
@@ -410,7 +410,7 @@ def write_repo_config(
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_config_tools.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_config_tools.py -v`
 Expected: All tests PASS
 
 - [ ] **Step 5: Commit**
@@ -479,7 +479,7 @@ class TestRemoveProject:
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_config_tools.py::TestRemoveProject -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_config_tools.py::TestRemoveProject -v`
 Expected: FAIL — `ImportError`
 
 - [ ] **Step 3: Implement remove_project**
@@ -528,7 +528,7 @@ from datetime import datetime, timezone
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_config_tools.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_config_tools.py -v`
 Expected: All tests PASS
 
 - [ ] **Step 5: Commit**
@@ -666,7 +666,7 @@ class TestValidateJenkins:
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_config_tools.py::TestValidateJira tests/unit/test_config_tools.py::TestValidateGitHub tests/unit/test_config_tools.py::TestValidateGitLab tests/unit/test_config_tools.py::TestValidateJenkins -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_config_tools.py::TestValidateJira tests/unit/test_config_tools.py::TestValidateGitHub tests/unit/test_config_tools.py::TestValidateGitLab tests/unit/test_config_tools.py::TestValidateJenkins -v`
 Expected: FAIL — `ImportError`
 
 - [ ] **Step 3: Implement the four validation functions**
@@ -806,7 +806,7 @@ async def validate_jenkins(
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_config_tools.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_config_tools.py -v`
 Expected: All tests PASS
 
 - [ ] **Step 5: Commit**
@@ -923,7 +923,7 @@ class TestWriteProjectConfigTool:
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_tool_sandbox_config.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_tool_sandbox_config.py -v`
 Expected: FAIL — config tools not in `ALL_TOOLS`
 
 - [ ] **Step 3: Register config tools in tool_sandbox.py**
@@ -1186,7 +1186,7 @@ Add tool definitions to the `all_definitions` dict inside `get_tool_definitions`
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_tool_sandbox_config.py tests/unit/test_tool_sandbox.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_tool_sandbox_config.py tests/unit/test_tool_sandbox.py -v`
 Expected: All tests PASS (both new and existing)
 
 - [ ] **Step 5: Commit**
@@ -1279,7 +1279,7 @@ class TestAdminWorkspace:
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_admin_workspace.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_admin_workspace.py -v`
 Expected: FAIL — `ImportError`
 
 - [ ] **Step 3: Implement AdminWorkspace**
@@ -1388,7 +1388,7 @@ class AdminWorkspace:
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/unit/test_admin_workspace.py tests/unit/test_workspace.py -v`
+Run: `cd ~/cleave && python -m pytest tests/unit/test_admin_workspace.py tests/unit/test_workspace.py -v`
 Expected: All tests PASS (both new and existing)
 
 - [ ] **Step 5: Commit**
@@ -1679,7 +1679,7 @@ Project          Repos      Enabled
 
 - [ ] **Step 2: Verify the agent is discovered by the resource registry**
 
-Run: `cd /home/admin0/tot && python -c "from config.resource_registry import discover_resources; r = discover_resources('.'); a = r.get_agent('project-setup-agent'); print(f'Found: {a.id}, name: {a.name}, title: {a.title}, tools: {a.metadata.get(\"tools\", [])}')""`
+Run: `cd ~/cleave && python -c "from config.resource_registry import discover_resources; r = discover_resources('.'); a = r.get_agent('project-setup-agent'); print(f'Found: {a.id}, name: {a.name}, title: {a.title}, tools: {a.metadata.get(\"tools\", [])}')""`
 Expected: `Found: project-setup-agent, name: Atlas, title: Project Setup Specialist, tools: [validate_jira, validate_github, ...]`
 
 - [ ] **Step 3: Commit**
@@ -1770,7 +1770,7 @@ $ARGUMENTS
 
 - [ ] **Step 4: Verify commands are discoverable**
 
-Run: `ls -la /home/admin0/tot/.claude/commands/`
+Run: `ls -la ~/cleave/.claude/commands/`
 Expected: `add-project.md`, `list-projects.md`, `remove-project.md` all present
 
 - [ ] **Step 5: Commit**
@@ -1788,12 +1788,12 @@ git commit -m "feat: add Claude Code commands for project management"
 
 - [ ] **Step 1: Run full test suite**
 
-Run: `cd /home/admin0/tot && python -m pytest tests/ -v --tb=short`
+Run: `cd ~/cleave && python -m pytest tests/ -v --tb=short`
 Expected: All tests PASS, including existing tests (no regressions)
 
 - [ ] **Step 2: Verify agent registration end-to-end**
 
-Run: `cd /home/admin0/tot && python -c "
+Run: `cd ~/cleave && python -c "
 from config.resource_registry import discover_resources, validate_dependencies
 r = discover_resources('.')
 print('Agents:', [a.id for a in r.list_type('agents')])
@@ -1804,7 +1804,7 @@ Expected: `project-setup-agent` appears in agents list, no dependency warnings
 
 - [ ] **Step 3: Verify tool sandbox accepts all new tools**
 
-Run: `cd /home/admin0/tot && python -c "
+Run: `cd ~/cleave && python -c "
 from orchestrator.tool_sandbox import get_tool_definitions
 config_tools = ['validate_jira', 'validate_github', 'validate_gitlab', 'validate_jenkins', 'list_projects', 'read_project_config', 'write_project_config', 'write_repo_config', 'remove_project']
 defs = get_tool_definitions(config_tools)

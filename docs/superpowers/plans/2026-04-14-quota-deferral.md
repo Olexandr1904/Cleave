@@ -108,7 +108,7 @@ class TestFailedRecoverable:
 - [ ] **Step 2: Run tests to verify they fail**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_workspace.py::TestDeferred tests/unit/test_workspace.py::TestFailedRecoverable -v
+cd ~/cleave && pytest tests/unit/test_workspace.py::TestDeferred tests/unit/test_workspace.py::TestFailedRecoverable -v
 ```
 
 Expected: all tests fail (DEFERRED not in VALID_STATES, retry_at attribute missing, transitions rejected).
@@ -218,7 +218,7 @@ def transition(self, new_state: str, **extra: Any) -> None:
 - [ ] **Step 6: Run tests to verify they pass**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_workspace.py -v
+cd ~/cleave && pytest tests/unit/test_workspace.py -v
 ```
 
 Expected: all new tests PASS, all pre-existing tests still PASS.
@@ -316,7 +316,7 @@ class TestDiscoverWorkspacesIncludesFailedDeferred:
 - [ ] **Step 2: Run tests to verify they fail**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_workspace_manager.py::TestDiscoverWorkspacesIncludesFailedDeferred -v
+cd ~/cleave && pytest tests/unit/test_workspace_manager.py::TestDiscoverWorkspacesIncludesFailedDeferred -v
 ```
 
 Expected: FAIL — `test_discover_includes_failed` and `test_discover_includes_deferred` fail because `FAILED` and `DEFERRED` are currently filtered as terminal.
@@ -374,7 +374,7 @@ TERMINAL_STATES = {"DONE", "ARCHIVED"}
 - [ ] **Step 6: Run tests**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_workspace_manager.py tests/unit/test_orchestrator_modes.py tests/unit/test_dashboard_actions.py -v
+cd ~/cleave && pytest tests/unit/test_workspace_manager.py tests/unit/test_orchestrator_modes.py tests/unit/test_dashboard_actions.py -v
 ```
 
 Expected: all PASS. If any pre-existing test relied on FAILED being terminal (e.g. expected a workspace to be pruned after FAILED), check the test and flag it — it may need updating to reflect the new semantics.
@@ -475,7 +475,7 @@ class TestClassifyCliError:
 - [ ] **Step 2: Run tests to verify they fail**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_claude_code_adapter_quota.py -v
+cd ~/cleave && pytest tests/unit/test_claude_code_adapter_quota.py -v
 ```
 
 Expected: ImportError — `QuotaExhaustedError` and `_classify_cli_error` don't exist yet.
@@ -545,7 +545,7 @@ def _classify_cli_error(stdout: str, stderr: str) -> QuotaExhaustedError | None:
 - [ ] **Step 4: Run tests to verify they pass**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_claude_code_adapter_quota.py -v
+cd ~/cleave && pytest tests/unit/test_claude_code_adapter_quota.py -v
 ```
 
 Expected: all PASS.
@@ -647,7 +647,7 @@ class TestRunCliQuotaRaises:
 - [ ] **Step 2: Run tests to verify they fail**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_claude_code_adapter.py::TestRunCliQuotaRaises -v
+cd ~/cleave && pytest tests/unit/test_claude_code_adapter.py::TestRunCliQuotaRaises -v
 ```
 
 Expected: 3 of 4 tests fail (unrelated_raises_runtime may pass by coincidence). The quota ones raise RuntimeError, not QuotaExhaustedError.
@@ -699,7 +699,7 @@ with:
 - [ ] **Step 4: Run tests to verify they pass**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_claude_code_adapter.py -v
+cd ~/cleave && pytest tests/unit/test_claude_code_adapter.py -v
 ```
 
 Expected: all PASS, including the pre-existing `test_quick_query_*` tests.
@@ -776,7 +776,7 @@ class TestQuotaFailureClassification:
 - [ ] **Step 2: Run tests to verify they fail**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_agent_runtime.py::TestQuotaFailureClassification -v
+cd ~/cleave && pytest tests/unit/test_agent_runtime.py::TestQuotaFailureClassification -v
 ```
 
 Expected: FAIL — `AgentResult` has no `failure_kind` or `retry_at` attributes.
@@ -835,7 +835,7 @@ Still in `orchestrator/agent_runtime.py`, replace the except block at line 225-2
 - [ ] **Step 5: Run tests**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_agent_runtime.py -v
+cd ~/cleave && pytest tests/unit/test_agent_runtime.py -v
 ```
 
 Expected: all PASS.
@@ -1096,7 +1096,7 @@ class TestQuotaNotificationDebounce:
 - [ ] **Step 2: Run tests to verify they fail**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_orchestrator_deferred.py -v
+cd ~/cleave && pytest tests/unit/test_orchestrator_deferred.py -v
 ```
 
 Expected: FAIL — `_quota_window_end` attribute missing, failure branch still transitions to FAILED for quota.
@@ -1226,7 +1226,7 @@ In `orchestrator/orchestrator.py`, add anywhere after `_handle_agent_stage` (e.g
 - [ ] **Step 7: Run tests**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_orchestrator_deferred.py -v
+cd ~/cleave && pytest tests/unit/test_orchestrator_deferred.py -v
 ```
 
 Expected: all PASS.
@@ -1307,7 +1307,7 @@ class TestDeferredSweep:
 - [ ] **Step 2: Run tests to verify they fail**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_orchestrator_deferred.py::TestDeferredSweep -v
+cd ~/cleave && pytest tests/unit/test_orchestrator_deferred.py::TestDeferredSweep -v
 ```
 
 Expected: FAIL — `_sweep_deferred` method does not exist.
@@ -1366,7 +1366,7 @@ In `orchestrator/orchestrator.py`, in the `poll_cycle` method at line 257, inser
 - [ ] **Step 5: Run tests**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_orchestrator_deferred.py -v
+cd ~/cleave && pytest tests/unit/test_orchestrator_deferred.py -v
 ```
 
 Expected: all PASS.
@@ -1458,7 +1458,7 @@ class TestArchiveEndpoint:
 - [ ] **Step 2: Run tests to verify they fail**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_dashboard_actions.py::TestTakeControlOnFailed tests/unit/test_dashboard_actions.py::TestResumeEndpoint tests/unit/test_dashboard_actions.py::TestArchiveEndpoint -v
+cd ~/cleave && pytest tests/unit/test_dashboard_actions.py::TestTakeControlOnFailed tests/unit/test_dashboard_actions.py::TestResumeEndpoint tests/unit/test_dashboard_actions.py::TestArchiveEndpoint -v
 ```
 
 Expected: FAIL — take-control on FAILED returns 400, resume/archive endpoints return 404 (routes don't exist).
@@ -1551,7 +1551,7 @@ In `dashboard/actions.py`, find the `return [...]` block at line 233 and add two
 - [ ] **Step 6: Run tests**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_dashboard_actions.py -v
+cd ~/cleave && pytest tests/unit/test_dashboard_actions.py -v
 ```
 
 Expected: all PASS.
@@ -1755,7 +1755,7 @@ or the closest match to the existing color scheme).
 - [ ] **Step 7: Manual smoke test**
 
 ```
-cd /home/admin0/tot && source .venv/bin/activate && python -m dashboard.web --help
+cd ~/cleave && source .venv/bin/activate && python -m dashboard.web --help
 ```
 
 Then start the dashboard in a spare terminal with a seeded workspace directory containing one DEFERRED and one FAILED workspace, and verify:
@@ -1830,7 +1830,7 @@ class TestDeferredContext:
 - [ ] **Step 3: Run tests to verify they fail**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_command_handler.py::TestRetryDeferred tests/unit/test_intent_parser.py::TestDeferredContext -v
+cd ~/cleave && pytest tests/unit/test_command_handler.py::TestRetryDeferred tests/unit/test_intent_parser.py::TestDeferredContext -v
 ```
 
 Expected: FAIL — current `_handle_retry` doesn't handle DEFERRED, current intent parser system prompt doesn't include `deferred_workspaces`.
@@ -1941,7 +1941,7 @@ In `integrations/telegram/command_handler.py`, find `_build_context` around line
 - [ ] **Step 7: Run tests**
 
 ```
-cd /home/admin0/tot && pytest tests/unit/test_command_handler.py tests/unit/test_intent_parser.py -v
+cd ~/cleave && pytest tests/unit/test_command_handler.py tests/unit/test_intent_parser.py -v
 ```
 
 Expected: all PASS.
@@ -2124,7 +2124,7 @@ async def test_restart_picks_up_deferred_from_disk(tmp_path):
 - [ ] **Step 2: Run the e2e test**
 
 ```
-cd /home/admin0/tot && pytest tests/e2e/test_deferred_recovery.py -v
+cd ~/cleave && pytest tests/e2e/test_deferred_recovery.py -v
 ```
 
 Expected: all PASS.
@@ -2132,7 +2132,7 @@ Expected: all PASS.
 - [ ] **Step 3: Run the full test suite**
 
 ```
-cd /home/admin0/tot && pytest -x
+cd ~/cleave && pytest -x
 ```
 
 Expected: all PASS. Fix any regressions uncovered by the broader state-machine changes.
@@ -2155,7 +2155,7 @@ git commit -m "test(e2e): verify full DEFERRED → resume recovery flow"
 - [ ] **Step 1: Check whether the feature tracker exists**
 
 ```
-ls /home/admin0/tot/docs/features/index.md 2>/dev/null || echo "not present"
+ls ~/cleave/docs/features/index.md 2>/dev/null || echo "not present"
 ```
 
 If present, add an entry for "Quota deferral and recoverable FAILED" with a link to the spec. If not, skip this step.
@@ -2163,7 +2163,7 @@ If present, add an entry for "Quota deferral and recoverable FAILED" with a link
 - [ ] **Step 2: Update the state-machine doc**
 
 ```
-grep -l "VALID_TRANSITIONS\|state machine\|PIPELINE STATES" /home/admin0/tot/docs/
+grep -l "VALID_TRANSITIONS\|state machine\|PIPELINE STATES" ~/cleave/docs/
 ```
 
 For any doc that enumerates the state machine, add `DEFERRED` (and note that `FAILED` is now recoverable) with a one-line description:

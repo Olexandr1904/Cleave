@@ -7,6 +7,7 @@ of the refusals R3, R4 and R5 are `/add-project`'s (agents/project-setup-agent.m
 from __future__ import annotations
 
 import copy
+import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,7 +15,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from config.schemas import CLEAVE_SKILLS, TELEGRAM_LANGUAGES, is_cleave_skill
-from integrations.config.config_tools import list_projects, read_project_config
+from integrations.config.config_tools import read_project_config
+
+logger = logging.getLogger(__name__)
 
 MODES = ("new_project", "add_repo")
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
@@ -318,23 +321,35 @@ def redacted(payload: dict[str, Any], config_dir: Path) -> dict[str, Any]:
     return out
 
 
+def _existing_project(config_dir: Path, project_id: str, global_chat_id: str) -> dict[str, Any]:
+    config = read_project_config(str(config_dir), project_id)
+    project = config["project"]
+    repos = []
+    for repo_id, repo in config["repos"].items():
+        provider = (repo.get("vcs") or {}).get("provider") or ""
+        repos.append({"id": repo_id, "provider": provider, "tracker_label": repo.get("tracker_label") or "",
+                      "token_var": _token_var_of(repo, provider)})
+    return {
+        "id": project_id,
+        "name": str((project.get("project") or {}).get("name") or project_id),
+        "has_chat": bool((project.get("telegram") or {}).get("default_chat_id") or global_chat_id),
+        "trigger_labels": _trigger_labels(project),
+        "tracker": (project.get("tracker") or {}).get("provider") or "",
+        "repos": repos,
+    }
+
+
 def existing_projects(config_dir: Path, *, global_chat_id: str) -> list[dict[str, Any]]:
-    """The projects on disk for step 1, from the raw YAML; a token is named by its variable only."""
+    """The projects on disk for step 1, from the raw YAML, each by its directory's name as the config loader keys it;
+    a token is named by its variable only. A project that does not read is left out and logged."""
     out = []
-    for entry in list_projects(str(config_dir)):
-        config = read_project_config(str(config_dir), entry["id"])
-        project = config["project"]
-        repos = []
-        for repo_id, repo in config["repos"].items():
-            provider = (repo.get("vcs") or {}).get("provider") or ""
-            repos.append({"id": repo_id, "provider": provider, "tracker_label": repo.get("tracker_label") or "",
-                          "token_var": _token_var_of(repo, provider)})
-        out.append({
-            "id": entry["id"],
-            "name": entry["name"],
-            "has_chat": bool((project.get("telegram") or {}).get("default_chat_id") or global_chat_id),
-            "trigger_labels": _trigger_labels(project),
-            "tracker": (project.get("tracker") or {}).get("provider") or "",
-            "repos": repos,
-        })
+    projects_dir = config_dir / "projects"
+    for directory in sorted(projects_dir.iterdir()) if projects_dir.is_dir() else []:
+        if not (directory / "project.yaml").is_file():
+            continue
+        try:
+            out.append(_existing_project(config_dir, directory.name, global_chat_id))
+        except Exception as e:
+            logger.warning("Project %s left out of the wizard: it does not read (%s)", directory.name,
+                           type(e).__name__)
     return out

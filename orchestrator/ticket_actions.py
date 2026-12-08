@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 from integrations.telegram.handlers.approval import APPROVAL_REJECT_STATE, ApprovalHandler
-from integrations.telegram.handlers.status import STOPPED_STATES
 from orchestrator.constants import (
     JUDGING_STATES,
     REPORT_BA,
@@ -25,6 +24,9 @@ from orchestrator.constants import (
 from orchestrator.pipeline.driver import reset_attempts_from
 from orchestrator.tg_i18n import tr
 from workspace.workspace import InvalidTransitionError, Stage
+
+# The states a ticket waits in for the operator's Retry or Skip.
+STOPPED_STATES = ("BLOCKED", "FAILED", "DEFERRED")
 
 
 @dataclass(frozen=True)

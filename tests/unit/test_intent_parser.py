@@ -70,22 +70,17 @@ class TestIntentParser:
         assert result.intent == "status"
 
     async def test_parse_passes_context_in_system_prompt(self, parser, mock_adapter):
-        context = {
-            "mode": "manual",
-            "awaiting_approval": ["ACME-123 (post_analysis)"],
-            "active_workspaces": ["ACME-456 — DEV"],
-        }
-        await parser.parse("yes", pipeline_context=context)
-
-        # The test name promises context is wired into the system prompt.
-        # Inspect what the adapter actually received instead of just trusting
-        # `.called` — otherwise a renamed parameter or skipped substitution
-        # would slip past the assertion silently.
+        await parser.parse("yes", pipeline_context={"mode": "manual", "runs_waiting": 3, "runs_working": 7})
         system_prompt = mock_adapter.quick_query.call_args.kwargs.get("system") \
             or mock_adapter.quick_query.call_args[0][1]
-        assert "manual" in system_prompt
-        assert "ACME-123" in system_prompt
-        assert "ACME-456" in system_prompt
+        assert "Mode: manual" in system_prompt
+        assert "waiting for the operator: 3" in system_prompt and "working: 7" in system_prompt
+
+    async def test_the_prompt_names_the_gone_commands_and_no_workspace(self, parser, mock_adapter):
+        await parser.parse("approve", pipeline_context={})
+        system_prompt = mock_adapter.quick_query.call_args.kwargs.get("system") \
+            or mock_adapter.quick_query.call_args[0][1]
+        assert "are gone" in system_prompt and "workspace" not in system_prompt.lower()
 
     async def test_parse_handles_adapter_error(self, mock_adapter):
         mock_adapter.quick_query = AsyncMock(side_effect=RuntimeError("CLI unavailable"))
@@ -99,41 +94,6 @@ class TestIntentParser:
         parser = IntentParser(llm_adapter=mock_adapter, intent_parser_config=None)
         result = await parser.parse("hello", pipeline_context={})
         assert result.intent == "unknown"
-
-
-class TestDeferredContext:
-    @pytest.fixture
-    def mock_adapter(self):
-        adapter = AsyncMock()
-        adapter.quick_query = AsyncMock(return_value=json.dumps({
-            "intent": "retry",
-            "params": {"ticket_id": "T-D"},
-            "reply": "Retrying T-D",
-        }))
-        return adapter
-
-    @pytest.fixture
-    def parser(self, mock_adapter):
-        return IntentParser(llm_adapter=mock_adapter, intent_parser_config=None)
-
-    async def test_deferred_workspaces_included_in_system_prompt(self, parser, mock_adapter):
-        context = {
-            "mode": "auto",
-            "awaiting_approval": [],
-            "active_workspaces": [],
-            "blocked_workspaces": [],
-            "deferred_workspaces": ["T-D (QA, retry at 20:00)"],
-        }
-        await parser.parse("resume T-D", pipeline_context=context)
-        assert mock_adapter.quick_query.called
-        system_prompt = mock_adapter.quick_query.call_args.kwargs.get("system") \
-            or mock_adapter.quick_query.call_args[0][1]
-        # The ticket ID and retry-time details only appear in the prompt if
-        # deferred_workspaces was actually substituted into the template. The
-        # bare word "deferred" already exists in the template, so we must check
-        # for content unique to the context value.
-        assert "T-D" in system_prompt
-        assert "retry at 20:00" in system_prompt
 
 
 class TestFixedIntent:

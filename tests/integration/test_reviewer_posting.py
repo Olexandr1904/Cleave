@@ -148,7 +148,7 @@ class Daemon:
         self.handler = CommandHandler(
             intent_parser=IntentParser(), notifier=self.notifier,
             mode_handler=ModeHandler(state_file_path=str(tmp_path / "daemon_state.json")),
-            active_workspaces_fn=list, allowed_chat_ids=allowed, reviewer_chat_ids=allowed,
+            allowed_chat_ids=allowed, reviewer_chat_ids=allowed,
             switches=self.switches, reviewer=self.replies,
         )
         self.fell_through: list[tuple[str, str]] = []

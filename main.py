@@ -1303,7 +1303,6 @@ def main(argv: list[str] | None = None) -> int:
                 intent_parser=intent_parser,
                 notifier=notifier,
                 mode_handler=mode_handler,
-                active_workspaces_fn=orchestrator.get_active_workspaces,
                 jira_base_url=jira_base_url,
                 started_at=datetime.now(timezone.utc).isoformat(),
                 get_trackers=lambda: dict(serving.trackers),
@@ -1311,7 +1310,6 @@ def main(argv: list[str] | None = None) -> int:
                     orchestrator.analyze_ticket_ids, skill_intake, switches, projects=projects,
                     trackers=trackers, skill_repos=skill_repos,
                 ),
-                recent_completions_fn=orchestrator.get_recent_completions,
                 # An empty allowlist locks the bot: no chat is admitted (docs/telegram.md, Allowlist).
                 allowed_chat_ids=allowed_chat_ids,
                 event_bus=event_bus,

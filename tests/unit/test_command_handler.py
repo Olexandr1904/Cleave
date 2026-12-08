@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -11,29 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, call, patch
 import pytest
 
 from integrations.telegram.command_handler import CommandHandler
-from integrations.telegram.handlers.approval import ApprovalHandler
 from integrations.telegram.intent_parser import ParsedIntent, parse_fixed_intent
-from workspace.workspace import Stage
-
-
-def _make_workspace(ticket_id, state, previous_state=None):
-    ws = MagicMock()
-    ws_state = MagicMock()
-    ws_state.ticket_id = ticket_id
-    ws_state.current_state = state
-    ws_state.previous_state = previous_state
-    ws_state.human_input_pending = state in ("AWAITING_APPROVAL", "BLOCKED")
-    ws_state.company_id = "test"
-    ws_state.repo_id = "repo"
-    ws_state.branch = f"feature/{ticket_id}"
-    ws_state.pr_url = None
-    ws_state.pr_number = None
-    ws_state.started_at = "2026-04-08T00:00:00Z"
-    ws_state.last_updated_at = "2026-04-08T01:00:00Z"
-    ws_state.stage_iterations = {}
-    ws_state.error = None
-    type(ws).state = PropertyMock(return_value=ws_state)
-    return ws
 
 
 @pytest.fixture
@@ -68,7 +45,6 @@ class TestCommandHandler:
             intent_parser=mock_intent_parser,
             notifier=mock_notifier,
             mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [],
             jira_base_url="https://acme.atlassian.net",
             started_at="2026-04-08T00:00:00Z",
         )
@@ -112,7 +88,6 @@ class TestCommandHandler:
             intent_parser=mock_intent_parser,
             notifier=mock_notifier,
             mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [],
             allowed_chat_ids={"99999"},
         )
         await handler.handle_message("status", "12345")
@@ -126,45 +101,10 @@ class TestCommandHandler:
             intent_parser=mock_intent_parser,
             notifier=mock_notifier,
             mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [],
             allowed_chat_ids={"12345"},
         )
         await handler.handle_message("status", "12345")
         mock_notifier.send_message.assert_awaited_once()
-
-    async def test_reject_disambiguates_multiple_awaiting(
-        self, mock_intent_parser, mock_notifier, mock_mode_handler,
-    ):
-        ws_a = _make_workspace("T-1", "AWAITING_APPROVAL", previous_state="ANALYSIS")
-        ws_b = _make_workspace("T-2", "AWAITING_APPROVAL", previous_state="ANALYSIS")
-        mock_intent_parser.parse = AsyncMock(return_value=ParsedIntent(
-            intent="reject", params={}, reply="",
-        ))
-        handler = CommandHandler(
-            intent_parser=mock_intent_parser,
-            notifier=mock_notifier,
-            mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [ws_a, ws_b],
-        )
-        await handler.handle_message("reject it", "12345")
-        # Should ask operator to disambiguate, not mark any as FAILED
-        ws_a.transition.assert_not_called()
-        ws_b.transition.assert_not_called()
-        msg = mock_notifier.edit_message.call_args[0][2]
-        assert "T-1" in msg and "T-2" in msg
-
-    @pytest.mark.parametrize("gate, target, answer", [
-        ("PLAN_REVIEW", "ANALYSIS", "Rejected T-1. Back to ANALYSIS."),  # as the gate's own Reject button does
-        ("QA", "FAILED", "Rejected T-1. Marked as FAILED."),
-    ])
-    async def test_typed_reject(self, mock_intent_parser, mock_notifier, mock_mode_handler, gate, target, answer):
-        ws = _make_workspace("T-1", "AWAITING_APPROVAL", previous_state=gate)
-        mock_intent_parser.parse = AsyncMock(return_value=ParsedIntent(intent="reject", params={}, reply=""))
-        handler = CommandHandler(intent_parser=mock_intent_parser, notifier=mock_notifier,
-                                 mode_handler=mock_mode_handler, active_workspaces_fn=lambda: [ws])
-        await handler.handle_message("reject it", "12345")
-        ws.transition.assert_called_once_with(target)
-        assert mock_notifier.edit_message.call_args[0][2] == answer
 
     async def test_analyze_dispatches_callback_and_reports(
         self, mock_intent_parser, mock_notifier, mock_mode_handler,
@@ -177,7 +117,6 @@ class TestCommandHandler:
             intent_parser=mock_intent_parser,
             notifier=mock_notifier,
             mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [],
             analyze_callback=callback,
         )
         await handler.handle_message("analyze T-1 and T-2", "12345")
@@ -196,25 +135,10 @@ class TestCommandHandler:
             intent_parser=mock_intent_parser,
             notifier=mock_notifier,
             mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [],
         )
         await handler.handle_message("analyze T-1", "12345")
         msg = mock_notifier.edit_message.call_args[0][2]
         assert "not available" in msg.lower()
-
-    async def test_status_includes_recent_completions(
-        self, mock_intent_parser, mock_notifier, mock_mode_handler,
-    ):
-        handler = CommandHandler(
-            intent_parser=mock_intent_parser,
-            notifier=mock_notifier,
-            mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [],
-            recent_completions_fn=lambda: [("T-DONE", "DONE", 1_700_000_000.0)],
-        )
-        await handler.handle_message("status", "12345")
-        msg = mock_notifier.send_message.call_args[0][1]
-        assert "T-DONE" in msg
 
     async def test_processing_indicator_includes_original_text(
         self, command_handler, mock_notifier,
@@ -234,106 +158,6 @@ class TestCommandHandler:
         assert len(processing_text) < 200
 
 
-class TestRetryDeferred:
-    @pytest.fixture
-    def mock_notifier(self):
-        notifier = AsyncMock()
-        notifier.send_message = AsyncMock(return_value=1)
-        notifier.edit_message = AsyncMock()
-        return notifier
-
-    @pytest.fixture
-    def mock_mode_handler(self):
-        handler = MagicMock()
-        handler.get_mode.return_value = "auto"
-        return handler
-
-    async def test_retry_deferred_ticket(self, mock_notifier, mock_mode_handler):
-        ws = _make_workspace("T-D", "DEFERRED", previous_state="QA")
-        mock_intent_parser = AsyncMock()
-        mock_intent_parser.parse = AsyncMock(return_value=ParsedIntent(
-            intent="retry", params={"ticket_id": "T-D"}, reply="",
-        ))
-        handler = CommandHandler(
-            intent_parser=mock_intent_parser,
-            notifier=mock_notifier,
-            mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [ws],
-        )
-        await handler.handle_message("resume T-D", "12345")
-        ws.transition.assert_called_once_with("QA")
-
-    async def test_smart_retry_with_only_a_plan_goes_through_plan_review(
-        self, mock_notifier, mock_mode_handler, tmp_path,
-    ):
-        """ba.md but no dev output means the plan was never (or not
-        successfully) reviewed — retry into the gate, not past it."""
-        from orchestrator.constants import REPORT_BA
-        ws = _make_workspace("T-R", "FAILED", previous_state="DEV")
-        ws.reports_dir = tmp_path
-        (tmp_path / REPORT_BA).write_text("# plan")
-        mock_intent_parser = AsyncMock()
-        mock_intent_parser.parse = AsyncMock(return_value=ParsedIntent(
-            intent="retry", params={"ticket_id": "T-R"}, reply="",
-        ))
-        handler = CommandHandler(
-            intent_parser=mock_intent_parser,
-            notifier=mock_notifier,
-            mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [ws],
-        )
-        await handler.handle_message("retry T-R", "12345")
-        ws.transition.assert_called_once_with(Stage.PLAN_REVIEW)
-        assert ws.state.stage_iterations["plan_review"] == 0
-
-    async def test_retry_of_a_ticket_blocked_at_a_judge_goes_back_to_that_judge(
-        self, mock_notifier, mock_mode_handler, tmp_path,
-    ):
-        """`retry T-1` with a scope report on disk went to QA, past a code review that never passed."""
-        from orchestrator.constants import REPORT_BA, REPORT_DEV, REPORT_SCOPE_GUARD
-        ws = _make_workspace("T-J", "BLOCKED", previous_state="CODE_REVIEW")
-        ws.reports_dir = tmp_path
-        for name in (REPORT_BA, REPORT_DEV, REPORT_SCOPE_GUARD):
-            (tmp_path / name).write_text("## Status: PASS\n")
-        ws.state.stage_iterations = {"code_review": 2}
-        mock_intent_parser = AsyncMock()
-        mock_intent_parser.parse = AsyncMock(return_value=ParsedIntent(
-            intent="retry", params={"ticket_id": "T-J"}, reply="",
-        ))
-        handler = CommandHandler(
-            intent_parser=mock_intent_parser,
-            notifier=mock_notifier,
-            mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [ws],
-        )
-        await handler.handle_message("retry T-J", "12345")
-        ws.transition.assert_called_once_with("CODE_REVIEW")
-        assert ws.state.stage_iterations["code_review"] == 0
-
-    async def test_retry_deferred_ticket_discriminates_branch(
-        self, mock_notifier, mock_mode_handler,
-    ):
-        # Use a previous_state whose lowercase form IS a key in RETRY_STAGES
-        # but maps to a DIFFERENT value, so the two code paths diverge:
-        #   - DEFERRED branch:  target = ws.state.previous_state → "push"
-        #   - fallback path:    target = RETRY_STAGES.get("push") → "PUSHED"
-        # This proves the DEFERRED branch in the (BLOCKED, FAILED, DEFERRED) tuple
-        # is actually taken; removing DEFERRED from the tuple will fail this test.
-        ws = _make_workspace("T-D", "DEFERRED", previous_state="push")
-        mock_intent_parser = AsyncMock()
-        mock_intent_parser.parse = AsyncMock(return_value=ParsedIntent(
-            intent="retry", params={"ticket_id": "T-D"}, reply="",
-        ))
-        handler = CommandHandler(
-            intent_parser=mock_intent_parser,
-            notifier=mock_notifier,
-            mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [ws],
-        )
-        await handler.handle_message("resume T-D", "12345")
-        ws.transition.assert_called_once_with("push")
-
-
 class TestFixedCommands:
     """`/status` and `retry <key> [from <stage>]` are read without the LLM; a key may be its number only."""
 
@@ -343,12 +167,12 @@ class TestFixedCommands:
         parser.parse = AsyncMock(return_value=ParsedIntent(intent="unknown", params={}, reply=""))
         return parser
 
-    def _handler(self, parser, notifier, mode_handler, workspaces):
+    def _handler(self, parser, notifier, mode_handler, runs):
         return CommandHandler(intent_parser=parser, notifier=notifier, mode_handler=mode_handler,
-                              active_workspaces_fn=lambda: workspaces)
+                              skill_runs=lambda: runs)
 
     async def test_slash_status_skips_the_llm_and_the_processing_line(self, parser, mock_notifier, mock_mode_handler):
-        handler = self._handler(parser, mock_notifier, mock_mode_handler, [_make_workspace("ACME-1", "DEV")])
+        handler = self._handler(parser, mock_notifier, mock_mode_handler, [_skill_run("ACME-1", "waiting")])
         await handler.handle_message("/status", "12345")
         parser.parse.assert_not_awaited()
         texts = [c.args[1] for c in mock_notifier.send_message.await_args_list]
@@ -356,58 +180,16 @@ class TestFixedCommands:
 
     async def test_status_of_a_number_drills_down_into_its_ticket(self, parser, mock_notifier, mock_mode_handler):
         handler = self._handler(parser, mock_notifier, mock_mode_handler,
-                                [_make_workspace("ACME-15", "DEV"), _make_workspace("ACME-153", "QA")])
+                                [_skill_run("ACME-15", "running"), _skill_run("ACME-153", "waiting")])
         await handler.handle_message("status 153", "12345")
         parser.parse.assert_not_awaited()
-        text = mock_notifier.send_message.await_args.args[1]
-        assert text.startswith("ACME-153") and "Stage: QA" in text
+        assert mock_notifier.send_message.await_args.args[1].startswith("ACME-153")
 
-    async def test_retry_of_a_number_retries_its_ticket(self, parser, mock_notifier, mock_mode_handler):
-        ws = _make_workspace("ACME-12", "BLOCKED", previous_state="DEV")
-        handler = self._handler(parser, mock_notifier, mock_mode_handler, [ws])
+    async def test_retry_is_answered_that_it_is_gone(self, parser, mock_notifier, mock_mode_handler):
+        handler = self._handler(parser, mock_notifier, mock_mode_handler, [_skill_run("ACME-12", "stopped")])
         await handler.handle_message("retry 12 from qa", "12345")
         parser.parse.assert_not_awaited()
-        ws.transition.assert_called_once_with(Stage.QA)
-        assert "Retrying ACME-12 from QA." in mock_notifier.send_message.await_args.args[1]
-
-    async def test_a_key_in_lower_case_is_the_ticket_s(self, parser, mock_notifier, mock_mode_handler):
-        ws = _make_workspace("ACME-12", "BLOCKED", previous_state="DEV")
-        handler = self._handler(parser, mock_notifier, mock_mode_handler, [ws])
-        await handler.handle_message("retry acme-12 from dev", "12345")
-        ws.transition.assert_called_once_with(Stage.DEV)
-
-    async def test_a_number_two_tickets_end_in_names_neither(self, parser, mock_notifier, mock_mode_handler):
-        a, b = _make_workspace("ACME-7", "BLOCKED", "DEV"), _make_workspace("WEB-7", "BLOCKED", "DEV")
-        handler = self._handler(parser, mock_notifier, mock_mode_handler, [a, b])
-        await handler.handle_message("retry 7", "12345")
-        a.transition.assert_not_called()
-        b.transition.assert_not_called()
-        assert "ACME-7, WEB-7" in mock_notifier.send_message.await_args.args[1]
-
-    async def test_the_summary_carries_a_button_row_per_stopped_ticket(self, parser, mock_notifier, mock_mode_handler):
-        workspaces = [_make_workspace("ACME-1", "BLOCKED", "DEV"), _make_workspace("ACME-2", "FAILED", "QA"),
-                      _make_workspace("ACME-3", "DEV")]
-        handler = self._handler(parser, mock_notifier, mock_mode_handler, workspaces)
-        await handler.handle_message("/status", "12345")
-        sent = mock_notifier.send_message.await_args
-        assert "ACME-2 — failed at QA" in sent.args[1]  # a failed ticket is listed: it waits for a button
-        assert [b.action for b in sent.kwargs["buttons"]] == [
-            "retry:ACME-1", "retry_pick:ACME-1", "skip:ACME-1", "retry:ACME-2", "retry_pick:ACME-2", "skip:ACME-2"]
-
-    async def test_a_drill_down_of_a_stopped_ticket_carries_its_buttons(self, parser, mock_notifier, mock_mode_handler):
-        handler = self._handler(parser, mock_notifier, mock_mode_handler, [_make_workspace("ACME-1", "BLOCKED", "DEV")])
-        await handler.handle_message("status 1", "12345")
-        assert [b.action for b in mock_notifier.send_message.await_args.kwargs["buttons"]] == [
-            "retry:ACME-1", "retry_pick:ACME-1", "skip:ACME-1"]
-
-    async def test_an_llm_status_with_buttons_replaces_the_processing_line(self, mock_notifier, mock_mode_handler):
-        parser = AsyncMock()
-        parser.parse = AsyncMock(return_value=ParsedIntent(intent="status", params={}))
-        mock_notifier.send_message = AsyncMock(side_effect=[7, 8])
-        handler = self._handler(parser, mock_notifier, mock_mode_handler, [_make_workspace("ACME-1", "BLOCKED", "DEV")])
-        await handler.handle_message("what is stuck?", "12345")
-        mock_notifier.delete_message.assert_awaited_once_with("12345", 7)
-        assert mock_notifier.send_message.await_args.kwargs["buttons"][0].action == "retry:ACME-1"
+        assert mock_notifier.send_message.await_args.args[1] == GONE
 
     async def test_free_text_still_goes_to_the_llm(self, parser, mock_notifier, mock_mode_handler):
         handler = self._handler(parser, mock_notifier, mock_mode_handler, [])
@@ -423,12 +205,10 @@ def test_set_tracker_attaches_after_init():
         intent_parser=MagicMock(),
         notifier=MagicMock(),
         mode_handler=MagicMock(),
-        active_workspaces_fn=lambda: [],
         jira_base_url="",
         started_at="2026-04-16T00:00:00Z",
         tracker=None,
         analyze_callback=MagicMock(),
-        recent_completions_fn=lambda: [],
         allowed_chat_ids=None,
         event_bus=None,
     )
@@ -450,7 +230,6 @@ def test_set_trackers_resolver():
         intent_parser=MagicMock(),
         notifier=MagicMock(),
         mode_handler=MagicMock(),
-        active_workspaces_fn=lambda: [],
     )
     handler.set_trackers_resolver(lambda: {"p1": t1, "p2": t2})
     assert handler._get_trackers() == {"p1": t1, "p2": t2}
@@ -465,7 +244,6 @@ def test_get_trackers_kwarg():
         intent_parser=MagicMock(),
         notifier=MagicMock(),
         mode_handler=MagicMock(),
-        active_workspaces_fn=lambda: [],
         get_trackers=lambda: {"proj": t1},
     )
     assert handler._get_trackers() == {"proj": t1}
@@ -479,12 +257,10 @@ def test_add_allowed_chat_id_admits_new_chat():
         intent_parser=MagicMock(),
         notifier=MagicMock(),
         mode_handler=MagicMock(),
-        active_workspaces_fn=lambda: [],
         jira_base_url="",
         started_at="2026-04-16T00:00:00Z",
         tracker=MagicMock(),
         analyze_callback=MagicMock(),
-        recent_completions_fn=lambda: [],
         allowed_chat_ids={"1001"},
         event_bus=None,
     )
@@ -500,154 +276,15 @@ def test_add_allowed_chat_id_noop_when_allowlist_is_none():
         intent_parser=MagicMock(),
         notifier=MagicMock(),
         mode_handler=MagicMock(),
-        active_workspaces_fn=lambda: [],
         jira_base_url="",
         started_at="2026-04-16T00:00:00Z",
         tracker=MagicMock(),
         analyze_callback=MagicMock(),
-        recent_completions_fn=lambda: [],
         allowed_chat_ids=None,
         event_bus=None,
     )
     handler.add_allowed_chat_id("2002")
     assert handler._allowed_chat_ids is None
-
-
-class TestHandleCallback:
-    @pytest.fixture
-    def mock_notifier(self):
-        notifier = AsyncMock()
-        notifier.send_message = AsyncMock(return_value=1)
-        notifier.edit_message = AsyncMock()
-        return notifier
-
-    @pytest.fixture
-    def mock_mode_handler(self):
-        handler = MagicMock()
-        handler.get_mode.return_value = "manual"
-        return handler
-
-    async def test_callback_approve(self, mock_notifier, mock_mode_handler):
-        ws = _make_workspace("T-1", "AWAITING_APPROVAL", previous_state="PLAN_REVIEW")
-        handler = CommandHandler(
-            intent_parser=AsyncMock(),
-            notifier=mock_notifier,
-            mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [ws],
-        )
-        await handler.handle_callback("approve", "T-1", "12345", 42)
-        ws.transition.assert_called_once_with("DEV")
-        call_kwargs = mock_notifier.send_message.call_args
-        assert call_kwargs.kwargs.get("reply_to_message_id") == 42
-
-    async def test_callback_reject(self, mock_notifier, mock_mode_handler):
-        ws = _make_workspace("T-1", "AWAITING_APPROVAL", previous_state="ANALYSIS")
-        handler = CommandHandler(
-            intent_parser=AsyncMock(),
-            notifier=mock_notifier,
-            mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [ws],
-        )
-        await handler.handle_callback("reject", "T-1", "12345", 42)
-        ws.transition.assert_called_once_with("FAILED")
-        call_kwargs = mock_notifier.send_message.call_args
-        assert call_kwargs.kwargs.get("reply_to_message_id") == 42
-
-    async def test_callback_reject_at_plan_review_gate_goes_to_analysis(
-        self, mock_notifier, mock_mode_handler,
-    ):
-        """The same gate message that says "Reject = back to analysis" is the
-        one this button is attached to — marking the ticket FAILED makes it a
-        lie."""
-        ws = _make_workspace("T-1", "AWAITING_APPROVAL", previous_state="PLAN_REVIEW")
-        handler = CommandHandler(
-            intent_parser=AsyncMock(),
-            notifier=mock_notifier,
-            mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [ws],
-        )
-        await handler.handle_callback("reject", "T-1", "12345", 42)
-        ws.transition.assert_called_once_with("ANALYSIS")
-        assert "FAILED" not in mock_notifier.send_message.call_args.args[1]
-
-    async def test_callback_reviewed(self, mock_notifier, mock_mode_handler):
-        ws = _make_workspace("T-1", "PR_REVIEW")
-        handler = CommandHandler(
-            intent_parser=AsyncMock(),
-            notifier=mock_notifier,
-            mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [ws],
-        )
-        handler._wake_fn = MagicMock()
-        await handler.handle_callback("reviewed", "T-1", "12345", 42)
-        assert ws.state.human_input_reply == "reviewed"
-        ws.save_state.assert_called_once()
-        handler._wake_fn.assert_called_once()
-        call_kwargs = mock_notifier.send_message.call_args
-        assert call_kwargs.kwargs.get("reply_to_message_id") == 42
-
-    async def test_callback_retry(self, mock_notifier, mock_mode_handler):
-        ws = _make_workspace("T-1", "FAILED", previous_state="QA")
-        handler = CommandHandler(
-            intent_parser=AsyncMock(),
-            notifier=mock_notifier,
-            mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [ws],
-        )
-        await handler.handle_callback("retry", "T-1", "12345", 42)
-        ws.transition.assert_called_once()
-        call_kwargs = mock_notifier.send_message.call_args
-        assert call_kwargs.kwargs.get("reply_to_message_id") == 42
-
-    async def test_callback_clear_gradle_clears_and_retries(self, mock_notifier, mock_mode_handler, tmp_path, monkeypatch):
-        # Set up a fake Gradle home with a transforms dir we'll wipe
-        fake_home = tmp_path / "gradle-home"
-        transforms = fake_home / "caches" / "8.14.1" / "transforms" / "abc"
-        transforms.mkdir(parents=True)
-        (transforms / "binary").write_bytes(b"\x00" * 4096)
-        monkeypatch.setenv("GRADLE_USER_HOME", str(fake_home))
-
-        ws = _make_workspace("T-1", "FAILED", previous_state="PUSHED")
-        handler = CommandHandler(
-            intent_parser=AsyncMock(),
-            notifier=mock_notifier,
-            mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [ws],
-        )
-
-        await handler.handle_callback("clear_gradle", "T-1", "12345", 42)
-
-        # Cache wiped
-        assert not (fake_home / "caches" / "8.14.1" / "transforms").exists()
-        # Workspace transitioned back to previous_state for retry
-        ws.transition.assert_called_once_with(Stage.PUSHED)
-        # Confirmation sent via reply
-        sent = mock_notifier.send_message.call_args
-        assert "Cleared" in sent[0][1]
-        assert "T-1" in sent[0][1]
-        assert sent.kwargs.get("reply_to_message_id") == 42
-
-    async def test_callback_clear_gradle_unknown_ticket(self, mock_notifier, mock_mode_handler):
-        handler = CommandHandler(
-            intent_parser=AsyncMock(),
-            notifier=mock_notifier,
-            mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [],
-        )
-        await handler.handle_callback("clear_gradle", "MISSING-1", "12345", 42)
-        sent = mock_notifier.send_message.call_args[0]
-        assert "No active workspace" in sent[1]
-
-    async def test_callback_unknown_action_sends_error(self, mock_notifier, mock_mode_handler):
-        handler = CommandHandler(
-            intent_parser=AsyncMock(),
-            notifier=mock_notifier,
-            mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: [],
-        )
-        await handler.handle_callback("bogus", "T-1", "12345", 42)
-        call_args = mock_notifier.send_message.call_args[0]
-        assert "Unknown" in call_args[1] or "unknown" in call_args[1]
 
 
 from config.schemas import LoadedProject, RepoConfig, ReviewerConfig
@@ -660,8 +297,7 @@ def _switch_handler(tmp_path, parser, notifier, mode_handler):
                                              "web": RepoConfig()})}
     sw = Switches(connect(tmp_path / "r.db"))
     h = CommandHandler(intent_parser=parser, notifier=notifier, mode_handler=mode_handler,
-                       active_workspaces_fn=lambda: [], allowed_chat_ids={"1"},
-                       switches=sw, get_projects=lambda: projects)
+                       allowed_chat_ids={"1"}, switches=sw, get_projects=lambda: projects)
     return h, sw
 
 
@@ -702,7 +338,7 @@ class TestSwitchCommands:
         h, _ = _switch_handler(tmp_path, mock_intent_parser, mock_notifier, mock_mode_handler)
         mock_intent_parser.parse.return_value = ParsedIntent(intent="status", params={"ticket_id": "ACME-1"})
         await h.handle_message("status of ACME-1", "1")
-        assert mock_notifier.edit_message.await_args.args[2] == "No active workspace found for ACME-1."
+        assert mock_notifier.edit_message.await_args.args[2] == "No skill run found for ACME-1."
 
     async def test_disallowed_chat_ignored(self, tmp_path, mock_intent_parser, mock_notifier, mock_mode_handler):
         h, sw = _switch_handler(tmp_path, mock_intent_parser, mock_notifier, mock_mode_handler)
@@ -759,11 +395,10 @@ class TestReviewerReplies:
     NOT_HANDLED = "Reply not handled: the reviewer's store could not be read; nothing was done."
     OFF = "Reviewer mode is off on this daemon: nothing was done."
 
-    def _handler(self, parser, notifier, mode_handler, workspaces=(), reviewer=None, allowed=frozenset({"1"}),
+    def _handler(self, parser, notifier, mode_handler, reviewer=None, allowed=frozenset({"1"}),
                  reviewer_chats=frozenset({"1"})):
         handler = CommandHandler(
             intent_parser=parser, notifier=notifier, mode_handler=mode_handler,
-            active_workspaces_fn=MagicMock(return_value=list(workspaces)),
             allowed_chat_ids=None if allowed is None else set(allowed), reviewer_chat_ids=set(reviewer_chats),
             reviewer=reviewer,
         )
@@ -788,25 +423,7 @@ class TestReviewerReplies:
         reviewer.handle_reply.assert_awaited_once_with("1", 100, "approve", sent_at=NOW - timedelta(minutes=1))
         mock_intent_parser.parse.assert_not_awaited()
         assert handler._approval_handler.mock_calls == [] and handler._wake_fn.mock_calls == []
-        handler._active_workspaces_fn.assert_not_called()
         mock_notifier.send_message.assert_not_awaited()   # the reviewer answers, through its own chat
-
-    async def test_lookup_error_with_ticket_match_goes_to_pipeline(
-        self, mock_intent_parser, mock_notifier, mock_mode_handler, caplog,
-    ):
-        blocked = _make_workspace("ACME-1", Stage.BLOCKED, previous_state=Stage.DEV)
-        blocked.state.escalation_msg_id = 100
-        blocked.meta_dir = "/nonexistent"
-        reviewer = _reviewer()
-        reviewer.is_anchor.side_effect = sqlite3.OperationalError("database is locked")
-        handler = self._handler(mock_intent_parser, mock_notifier, mock_mode_handler, [blocked], reviewer)
-        with caplog.at_level(logging.WARNING, logger="integrations.telegram.command_handler"):
-            assert await handler.handle_reply(100, "retry", "1") is True
-        blocked.transition.assert_called_once_with(Stage.DEV)
-        assert "Retrying" in mock_notifier.send_message.await_args.args[1]
-        reviewer.handle_reply.assert_not_awaited()
-        assert "Reply anchor not looked up: OperationalError" in caplog.text
-        assert "database is locked" not in caplog.text
 
     async def test_lookup_error_without_ticket_match_is_swallowed(
         self, mock_intent_parser, mock_notifier, mock_mode_handler, caplog,
@@ -827,17 +444,12 @@ class TestReviewerReplies:
         reviewer.handle_reply.assert_not_awaited()
         assert handler._approval_handler.mock_calls == [] and handler._wake_fn.mock_calls == []
 
-    async def test_reply_to_another_message_behaves_as_before(
+    async def test_reply_to_another_message_is_left_to_handle_message(
         self, mock_intent_parser, mock_notifier, mock_mode_handler,
     ):
-        blocked = _make_workspace("ACME-1", Stage.BLOCKED, previous_state=Stage.DEV)
-        blocked.state.escalation_msg_id = 200
-        blocked.meta_dir = "/nonexistent"
         reviewer = _reviewer()
-        handler = self._handler(mock_intent_parser, mock_notifier, mock_mode_handler, [blocked], reviewer)
-        assert await handler.handle_reply(200, "retry", "1") is True
-        blocked.transition.assert_called_once_with(Stage.DEV)
-        assert "Retrying" in mock_notifier.send_message.await_args.args[1]
+        handler = self._handler(mock_intent_parser, mock_notifier, mock_mode_handler, reviewer=reviewer)
+        assert await handler.handle_reply(200, "retry", "1") is False     # an old staged message: no record kept
         assert await handler.handle_reply(300, "approve", "1") is False   # left to handle_message
         assert await handler.handle_reply(100, "approve", "2") is False   # not an allowlisted chat
         mock_intent_parser.parse.assert_not_awaited()
@@ -847,7 +459,7 @@ class TestReviewerReplies:
         self, mock_intent_parser, mock_notifier, mock_mode_handler,
     ):
         handler = CommandHandler(intent_parser=mock_intent_parser, notifier=mock_notifier,
-                                 mode_handler=mock_mode_handler, active_workspaces_fn=lambda: [])
+                                 mode_handler=mock_mode_handler)
         assert await handler.handle_reply(100, "approve", "1") is False
         mock_notifier.send_message.assert_not_awaited()
 
@@ -869,7 +481,6 @@ class TestReviewerReplies:
         await handler.handle_callback("rv_no", "abc123", "1", 55)
         assert reviewer.handle_callback.await_args_list == [call("rv_ok", "abc123", "1", 55),
                                                             call("rv_no", "abc123", "1", 55)]
-        handler._active_workspaces_fn.assert_not_called()
         mock_notifier.send_message.assert_not_awaited()
 
         await handler.handle_callback("rv_ok", "abc123", "2", 55)   # a disallowed chat: nothing
@@ -879,7 +490,6 @@ class TestReviewerReplies:
         off = self._handler(mock_intent_parser, mock_notifier, mock_mode_handler, reviewer=None)
         await off.handle_callback("rv_ok", "abc123", "1", 55)
         mock_notifier.send_message.assert_awaited_once_with("1", self.OFF, reply_to_message_id=55)
-        off._active_workspaces_fn.assert_not_called()
         await off.handle_callback("rv_ok", "abc123", "2", 55)
         assert mock_notifier.send_message.await_count == 1
 
@@ -925,7 +535,6 @@ class TestReviewerReplies:
         mock_intent_parser.parse.assert_not_awaited()
         reviewer.handle_reply.assert_not_awaited()
         reviewer.anchor_answer.assert_not_called()
-        handler._active_workspaces_fn.assert_not_called()
         mock_notifier.send_message.assert_not_awaited()   # no answer either
         assert caplog.text.count("Reply to reviewer message 100 dropped") == 2
         assert "post 1 2 4" not in caplog.text and "database is locked" not in caplog.text   # never the text
@@ -968,37 +577,14 @@ class TestReviewerReplies:
         mock_intent_parser.parse.assert_not_awaited()
         mock_notifier.send_message.assert_not_awaited()
 
-    async def test_the_age_limit_is_for_reviewer_replies_only(
-        self, mock_intent_parser, mock_notifier, mock_mode_handler,
-    ):
-        """Ticket replies and buttons have none; an rv_ tap has none here either: its message is the echo, whose
-        confirmation expires on its own."""
-        blocked = _make_workspace("ACME-1", Stage.BLOCKED, previous_state=Stage.DEV)
-        blocked.state.escalation_msg_id = 200
-        blocked.meta_dir = "/nonexistent"
-        awaiting = _make_workspace("ACME-2", "AWAITING_APPROVAL", previous_state="PLAN_REVIEW")
-        reviewer = _reviewer()
-        handler = self._handler(mock_intent_parser, mock_notifier, mock_mode_handler, [blocked, awaiting], reviewer)
-        adapter = self._adapter(handler)
-        old = NOW - timedelta(hours=1)
-        await adapter._handle_incoming(_reply_update("retry", reply_to=200, sent_at=old), None)
-        blocked.transition.assert_called_once_with(Stage.DEV)
-        await adapter._handle_callback(_tap_update("approve:ACME-2", sent_at=old), None)
-        awaiting.transition.assert_called_once()
-        await adapter._handle_callback(_tap_update("rv_ok:abc123", sent_at=old), None)
-        reviewer.handle_callback.assert_awaited_once_with("rv_ok", "abc123", "1", 55)
-        reviewer.handle_reply.assert_not_awaited()
-
     UNANCHORED = "Reply to the reviewer's message to act on it; nothing was done."
 
     def _awaiting(self, parser, notifier, mode_handler, reviewer, **chats):
-        """One ticket waiting for approval, the real ApprovalHandler, and an intent parser that reads anything as
-        an approval of it."""
-        awaiting = _make_workspace("ACME-2", "AWAITING_APPROVAL", previous_state="PLAN_REVIEW")
-        handler = self._handler(parser, notifier, mode_handler, [awaiting], reviewer, **chats)
-        handler._approval_handler = ApprovalHandler()
+        """An intent parser that reads anything as an approval, which the handler answers is gone; `awaiting` is a
+        ticket nothing may move."""
+        handler = self._handler(parser, notifier, mode_handler, reviewer, **chats)
         parser.parse.return_value = ParsedIntent(intent="approve", params={})
-        return awaiting, handler
+        return MagicMock(), handler
 
     async def test_a_reviewer_command_that_is_not_a_reply_approves_no_ticket(
         self, mock_intent_parser, mock_notifier, mock_mode_handler,
@@ -1032,7 +618,7 @@ class TestReviewerReplies:
             await self._adapter(handler)._handle_incoming(plain, None)
             mock_intent_parser.parse.assert_awaited_once()
             assert mock_intent_parser.parse.await_args.args[0] == text
-            awaiting.transition.assert_called_once_with("DEV")
+            assert mock_notifier.edit_message.await_args.args[2] == GONE
             mock_intent_parser.parse.reset_mock()
 
         # No reviewer, or no repo in reviewer mode: nothing changes (/code-review C8).
@@ -1040,7 +626,6 @@ class TestReviewerReplies:
             awaiting, handler = self._awaiting(mock_intent_parser, mock_notifier, mock_mode_handler, reviewer)
             await handler.handle_message("post 1 2 4 approve", "1")
             mock_intent_parser.parse.assert_awaited_once()
-            awaiting.transition.assert_called_once_with("DEV")
             mock_intent_parser.parse.reset_mock()
         assert call("1", self.UNANCHORED) not in mock_notifier.send_message.await_args_list
 
@@ -1076,72 +661,6 @@ class TestReviewerReplies:
             awaiting.transition.assert_not_called()
         assert mock_notifier.send_message.await_args_list[-len(reviewer_forms):] == [
             call("42", self.UNANCHORED)] * len(reviewer_forms)
-
-
-class TestStatusButtons:
-    """The taps on the buttons under /status: Retry, From stage… and a stage, Skip."""
-
-    def _handler(self, notifier, mode_handler, workspaces):
-        handler = CommandHandler(intent_parser=AsyncMock(), notifier=notifier, mode_handler=mode_handler,
-                                 active_workspaces_fn=lambda: workspaces)
-        handler._wake_fn = MagicMock()
-        return handler
-
-    async def test_retry_gives_the_stage_fresh_attempts_as_the_retry_reply_does(self, mock_notifier, mock_mode_handler):
-        ws = _make_workspace("ACME-1", "BLOCKED", previous_state="SCOPE_CHECK")
-        ws.state.stage_iterations = {"scope_check": 2, "qa": 1}
-        handler = self._handler(mock_notifier, mock_mode_handler, [ws])
-        await handler.handle_callback("retry", "ACME-1", "12345", 42)
-        ws.transition.assert_called_once_with("SCOPE_CHECK")
-        assert ws.state.stage_iterations == {"scope_check": 0, "qa": 0}
-
-    async def test_from_stage_answers_with_the_stages_as_buttons(self, mock_notifier, mock_mode_handler):
-        handler = self._handler(mock_notifier, mock_mode_handler, [_make_workspace("ACME-1", "BLOCKED", "QA")])
-        await handler.handle_callback("retry_pick", "ACME-1", "12345", 42)
-        sent = mock_notifier.send_message.await_args
-        assert sent.kwargs["reply_to_message_id"] == 42
-        actions = [b.action for b in sent.kwargs["buttons"]]
-        assert actions == [f"retry_from:ACME-1:{stage}" for stage in
-                           ("analysis", "plan_review", "dev", "scope_check", "code_review", "qa", "push")]
-        assert all(len(a.encode()) <= 64 for a in actions)
-        assert len({b.row for b in sent.kwargs["buttons"]}) > 1
-
-    async def test_a_stage_tapped_retries_from_it(self, mock_notifier, mock_mode_handler):
-        ws = _make_workspace("ACME-1", "BLOCKED", previous_state="QA")
-        ws.state.stage_iterations = {"dev": 2}
-        handler = self._handler(mock_notifier, mock_mode_handler, [ws])
-        await handler.handle_callback("retry_from", "ACME-1:dev", "12345", 43)
-        ws.transition.assert_called_once_with(Stage.DEV)
-        assert ws.state.stage_iterations["dev"] == 0
-        assert ws.state.rejected_at is None
-        handler._wake_fn.assert_called_once()
-        assert mock_notifier.send_message.await_args.kwargs["reply_to_message_id"] == 43
-
-    async def test_skip_advances_past_the_stage_as_the_skip_reply_does(self, mock_notifier, mock_mode_handler):
-        ws = _make_workspace("ACME-1", "FAILED", previous_state="SCOPE_CHECK")
-        handler = self._handler(mock_notifier, mock_mode_handler, [ws])
-        await handler.handle_callback("skip", "ACME-1", "12345", 44)
-        ws.transition.assert_called_once_with(Stage.CODE_REVIEW)
-        sent = mock_notifier.send_message.await_args
-        assert "Skipped SCOPE_CHECK. Advanced to CODE_REVIEW." in sent.args[1]
-        assert sent.kwargs["reply_to_message_id"] == 44
-        handler._wake_fn.assert_called_once()
-
-    async def test_skip_of_a_ticket_that_runs_again_does_nothing(self, mock_notifier, mock_mode_handler):
-        ws = _make_workspace("ACME-1", "DEV")
-        handler = self._handler(mock_notifier, mock_mode_handler, [ws])
-        await handler.handle_callback("skip", "ACME-1", "12345", 44)
-        ws.transition.assert_not_called()
-        assert "ACME-1 is DEV now: nothing was done." in mock_notifier.send_message.await_args.args[1]
-
-    async def test_a_transition_the_ticket_cannot_take_is_answered(self, mock_notifier, mock_mode_handler):
-        from workspace.workspace import InvalidTransitionError
-        ws = _make_workspace("ACME-1", "FAILED", previous_state="QA")
-        ws.transition.side_effect = InvalidTransitionError("Cannot transition from 'FAILED' to 'PUSHED'")
-        handler = self._handler(mock_notifier, mock_mode_handler, [ws])
-        await handler.handle_callback("skip", "ACME-1", "12345", 44)
-        assert "ACME-1 is FAILED now: nothing was done." in mock_notifier.send_message.await_args.args[1]
-        ws.save_state.assert_not_called()
 
 
 def _assert_passed(parser, notifier, text):
@@ -1211,12 +730,11 @@ class _RecordingHandler(CommandHandler):
 
 @pytest.fixture
 def handler_with_skill(mock_intent_parser, mock_notifier, mock_mode_handler):
-    def build(anchors=(), lookup_error=None, workspaces=(), reviewer=None):
+    def build(anchors=(), lookup_error=None, reviewer=None):
         skill = _FakeSkill(anchors, lookup_error, mock_notifier)
         handler = _RecordingHandler(
             intent_parser=mock_intent_parser, notifier=mock_notifier, mode_handler=mock_mode_handler,
-            active_workspaces_fn=lambda: list(workspaces), allowed_chat_ids={"-100"}, skill=skill,
-            reviewer=reviewer, reviewer_chat_ids={"-100"},
+            allowed_chat_ids={"-100"}, skill=skill, reviewer=reviewer, reviewer_chat_ids={"-100"},
         )
         return handler, skill
     return build
@@ -1225,7 +743,7 @@ def handler_with_skill(mock_intent_parser, mock_notifier, mock_mode_handler):
 @pytest.fixture
 def handler(mock_intent_parser, mock_notifier, mock_mode_handler):
     return _RecordingHandler(intent_parser=mock_intent_parser, notifier=mock_notifier, mode_handler=mock_mode_handler,
-                             active_workspaces_fn=lambda: [], allowed_chat_ids={"-100"})
+                             allowed_chat_ids={"-100"})
 
 
 async def test_reply_to_a_skill_message_goes_to_the_skill_flow(handler_with_skill):
@@ -1278,18 +796,13 @@ async def test_a_skill_reply_carries_its_telegram_date(handler_with_skill):
     assert handler.intent_parser_calls == 0
 
 
-async def test_a_failed_skill_lookup_still_takes_a_ticket_reply(handler_with_skill, caplog):
-    blocked = _make_workspace("ACME-1", Stage.BLOCKED, previous_state=Stage.DEV)
-    blocked.state.escalation_msg_id = 7
-    blocked.meta_dir = "/nonexistent"
-    handler, skill = handler_with_skill(lookup_error=sqlite3.OperationalError("database is locked"),
-                                        workspaces=[blocked])
+async def test_a_failed_skill_lookup_is_answered_and_kept_from_the_parser(handler_with_skill, caplog):
+    handler, skill = handler_with_skill(lookup_error=sqlite3.OperationalError("database is locked"))
     with caplog.at_level(logging.WARNING, logger="integrations.telegram.command_handler"):
         assert await handler.handle_reply(7, "retry", "-100") is True
-    blocked.transition.assert_called_once_with(Stage.DEV)
-    assert "Retrying" in handler.sent[-1] and not any("skill-run store" in text for text in handler.sent)
+    assert skill.answers[-1][2] == SKILL_STORE_UNREAD
     assert "OperationalError" in caplog.text and "database is locked" not in caplog.text
-    assert skill.replies == [] and skill.answers == [] and handler.intent_parser_calls == 0
+    assert skill.replies == [] and handler.intent_parser_calls == 0
 
 
 async def test_with_the_skill_flow_on_the_reviewers_replies_and_taps_are_as_before(handler_with_skill):
@@ -1304,7 +817,7 @@ async def test_with_the_skill_flow_on_the_reviewers_replies_and_taps_are_as_befo
     await handler.handle_callback("rv_ok", "abc123", "-100", 55)
     reviewer.handle_callback.assert_awaited_once_with("rv_ok", "abc123", "-100", 55)
     await handler.handle_callback("approve", "ACME-2", "-100", 56)
-    assert "No workspace awaiting approval for ACME-2." in handler.sent[-1]
+    assert handler.sent[-1] == BUTTON_GONE
     await handler.handle_callback("sk_ok", "r1", "-999", 7)    # a chat that is not allowed: nothing
     assert skill.replies == [] and skill.callbacks == []
 
@@ -1325,8 +838,7 @@ def real_skill(tmp_path, mock_intent_parser, mock_notifier, mock_mode_handler):
 
     skill = SkillReplies(store, SkillChat(mock_notifier, store, sleep=no_sleep), wake=lambda: None)
     handler = _RecordingHandler(intent_parser=mock_intent_parser, notifier=mock_notifier,
-                                mode_handler=mock_mode_handler, active_workspaces_fn=lambda: [],
-                                allowed_chat_ids={"-100"}, skill=skill)
+                                mode_handler=mock_mode_handler, allowed_chat_ids={"-100"}, skill=skill)
     handler.handle_message = AsyncMock()   # where an unhandled reply would go on to
     return handler, store
 
@@ -1384,13 +896,12 @@ async def test_the_skill_flows_own_answers_follow_the_chats_language(mock_intent
         return "uk"
 
     off = _RecordingHandler(intent_parser=mock_intent_parser, notifier=mock_notifier, mode_handler=mock_mode_handler,
-                            active_workspaces_fn=lambda: [], allowed_chat_ids={"-100"}, chat_language=chat_language)
+                            allowed_chat_ids={"-100"}, chat_language=chat_language)
     await off.handle_callback("sk_ok", "r1", "-100", 7)
     assert "skill flow is off" not in off.sent[-1] and asked == ["-100"]
     skill = _FakeSkill(lookup_error=sqlite3.OperationalError("locked"), notifier=mock_notifier)
     on = _RecordingHandler(intent_parser=mock_intent_parser, notifier=mock_notifier, mode_handler=mock_mode_handler,
-                           active_workspaces_fn=lambda: [], allowed_chat_ids={"-100"}, skill=skill,
-                           chat_language=chat_language)
+                           allowed_chat_ids={"-100"}, skill=skill, chat_language=chat_language)
     assert await on.handle_reply(7, "ok", "-100") is True
     assert skill.answers[-1][2] != SKILL_STORE_UNREAD and "skill-run store could not be read" not in on.sent[-1]
 
@@ -1399,65 +910,6 @@ async def test_the_skill_flows_own_answers_follow_the_chats_language(mock_intent
 # Operators answer in a word ("yes", "1 — may", "A"). Alone, such a reply names nothing: an agent that has to
 # check what was allowed (scope-guard, for a lint or CI file) could not tell from the record.
 
-def _blocked_workspace(tmp_path, question):
-    from types import SimpleNamespace
-    return SimpleNamespace(meta_dir=tmp_path, state=SimpleNamespace(human_input_question=question))
-
-
-def test_a_reply_is_recorded_with_the_question_it_answers(tmp_path):
-    from orchestrator.ticket_actions import _write_human_input
-    ws = _blocked_workspace(tmp_path, "May the pipeline edit .github/workflows/release.yml?\nReply yes or no.")
-
-    _write_human_input(ws, "yes")
-
-    recorded = (tmp_path / "human-input.md").read_text(encoding="utf-8")
-    assert recorded.endswith(
-        "In reply to:\n"
-        "> May the pipeline edit .github/workflows/release.yml?\n"
-        "> Reply yes or no.\n"
-        "\n"
-        "yes\n"
-    )
-
-
-def test_a_reply_to_no_recorded_question_is_recorded_alone(tmp_path):
-    from orchestrator.ticket_actions import _write_human_input
-    ws = _blocked_workspace(tmp_path, None)
-
-    _write_human_input(ws, "use option B")
-
-    recorded = (tmp_path / "human-input.md").read_text(encoding="utf-8")
-    assert "In reply to" not in recorded and recorded.endswith("\n\nuse option B\n")
-
-
-async def test_a_reply_to_the_pr_message_is_reviewed_through_ticket_actions(monkeypatch):
-    """A reply to the PR message of a ticket in PR_REVIEW records "reviewed" through ticket_actions.reviewed, as the
-    Review Complete button and the dashboard do; its answer is as before."""
-    from integrations.telegram import command_handler as module
-
-    ws = _make_workspace("ACME-123", Stage.PR_REVIEW)
-    ws.state.escalation_msg_id = 100
-    ws.state.pending_review_comments = None
-    ws.meta_dir = "/nonexistent"
-    notifier = AsyncMock()
-    notifier.send_message = AsyncMock(return_value=1)
-    handler = CommandHandler(intent_parser=AsyncMock(), notifier=notifier, mode_handler=MagicMock(),
-                             active_workspaces_fn=lambda: [ws])
-    handler._wake_fn = MagicMock()
-    calls = []
-    reviewed = module.ticket_actions.reviewed
-    monkeypatch.setattr(module.ticket_actions, "reviewed",
-                        lambda w, *, wake=None: calls.append((w, wake)) or reviewed(w, wake=wake))
-
-    assert await handler.handle_reply(100, "done, have a look", "12345") is True
-    assert calls == [(ws, handler._wake_fn)]
-    assert ws.state.human_input_reply == "reviewed"
-    ws.save_state.assert_called_once()
-    handler._wake_fn.assert_called_once()
-    [(chat_id, text)] = [c.args for c in notifier.send_message.await_args_list]
-    assert chat_id == "12345" and text.endswith("\nGot it. Fetching PR comments now.")
-
-
 def _skill_run(ticket_id, state, **fields):
     from orchestrator.skillflow.models import SkillRun
     return SkillRun(id=f"run-{ticket_id}", scope="acme/app", ticket_id=ticket_id, state=state, retry_at="",
@@ -1465,13 +917,12 @@ def _skill_run(ticket_id, state, **fields):
 
 
 class TestStatusOfSkillRuns:
-    """/status counts the skill runs the reader gives; `status KEY` answers for a run when no workspace has the key."""
+    """/status counts the skill runs the reader gives; `status KEY` answers for a run."""
 
-    def _handler(self, notifier, mode_handler, workspaces=(), runs=None, **kwargs):
+    def _handler(self, notifier, mode_handler, runs=None, **kwargs):
         parser = AsyncMock()
         parser.parse = AsyncMock(return_value=ParsedIntent(intent="unknown", params={}, reply=""))
         return CommandHandler(intent_parser=parser, notifier=notifier, mode_handler=mode_handler,
-                              active_workspaces_fn=lambda: list(workspaces),
                               skill_runs=None if runs is None else (lambda: list(runs)), **kwargs)
 
     async def _status(self, handler, notifier, text="/status"):
@@ -1480,21 +931,17 @@ class TestStatusOfSkillRuns:
         return notifier.send_message.await_args
 
     async def test_the_summary_without_runs_is_todays(self, mock_notifier, mock_mode_handler):
-        workspaces = [_make_workspace("ACME-1", "DEV")]
-        today = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces), mock_notifier)
-        no_runs = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces, runs=[]),
-                                     mock_notifier)
-        with_pr = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces,
+        today = await self._status(self._handler(mock_notifier, mock_mode_handler), mock_notifier)
+        no_runs = await self._status(self._handler(mock_notifier, mock_mode_handler, runs=[]), mock_notifier)
+        with_pr = await self._status(self._handler(mock_notifier, mock_mode_handler,
                                                    runs=[_skill_run("ACME-9", "pr_open")]), mock_notifier)
         assert no_runs.args[1] == today.args[1] and with_pr.args[1] == today.args[1]
-        assert today.args[1].endswith("Recent: none")
+        assert today.args[1].splitlines()[-1].startswith("Last Jira poll:")
 
     async def test_the_summary_with_runs_ends_with_their_block(self, mock_notifier, mock_mode_handler):
-        workspaces = [_make_workspace("ACME-1", "DEV")]
-        today = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces), mock_notifier)
+        today = await self._status(self._handler(mock_notifier, mock_mode_handler), mock_notifier)
         runs = [_skill_run("ACME-2", "waiting"), _skill_run("ACME-3", "running")]
-        sent = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces, runs=runs),
-                                  mock_notifier)
+        sent = await self._status(self._handler(mock_notifier, mock_mode_handler, runs=runs), mock_notifier)
         assert sent.args[1] == today.args[1] + (
             "\n\nSkill runs\nWaiting for you (1):\n  ACME-2 — a question\nWorking (1): ACME-3")
 
@@ -1527,7 +974,7 @@ class TestStatusOfSkillRuns:
     async def test_status_of_a_run_by_its_number_alone(self, mock_notifier, mock_mode_handler):
         run = _skill_run("ACME-15", "interrupted", summary="Add the login page",
                          state_at="2026-12-05T10:00:00+00:00")
-        handler = self._handler(mock_notifier, mock_mode_handler, [_make_workspace("ACME-153", "DEV")], runs=[run])
+        handler = self._handler(mock_notifier, mock_mode_handler, runs=[run, _skill_run("ACME-153", "running")])
         sent = await self._status(handler, mock_notifier, "status 15")
         assert sent.args[1] == ("ACME-15 — Add the login page\n\nSkill run: interrupted\n"
                                 "Waiting for you: interrupted by a restart\nStep: work\nSince: 2026-12-05 10:00 UTC")
@@ -1539,37 +986,25 @@ class TestStatusOfSkillRuns:
                                   "status ACME-5")
         assert sent.args[1] == "ACME-5\n\nSkill run: queued\nWorking: work\nSince: 2026-12-05 11:00 UTC"
 
-    async def test_a_workspace_with_the_key_answers_before_a_run(self, mock_notifier, mock_mode_handler):
-        workspaces = [_make_workspace("ACME-5", "BLOCKED", "DEV")]
-        today = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces), mock_notifier,
-                                   "status 5")
-        sent = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces,
-                                                runs=[_skill_run("ACME-5", "waiting")]), mock_notifier, "status 5")
-        assert sent.args[1] == today.args[1] and sent.args[1].startswith("ACME-5\n\nStage: BLOCKED")
-        assert [b.action for b in sent.kwargs["buttons"]] == ["retry:ACME-5", "retry_pick:ACME-5", "skip:ACME-5"]
-
-    async def test_a_number_a_workspace_and_a_run_end_in_names_neither(self, mock_notifier, mock_mode_handler):
-        handler = self._handler(mock_notifier, mock_mode_handler, [_make_workspace("ACME-7", "DEV")],
-                                runs=[_skill_run("WEB-7", "waiting")])
+    async def test_a_number_two_runs_end_in_names_neither(self, mock_notifier, mock_mode_handler):
+        handler = self._handler(mock_notifier, mock_mode_handler,
+                                runs=[_skill_run("ACME-7", "running"), _skill_run("WEB-7", "waiting")])
         sent = await self._status(handler, mock_notifier, "status 7")
         assert sent.args[1] == "Several tickets end in 7: ACME-7, WEB-7. Send the full key."
 
     async def test_a_number_looks_past_the_runs_with_a_pr(self, mock_notifier, mock_mode_handler):
-        # A run with a PR never ends: its key must not make a number that names one workspace ambiguous.
-        workspaces = [_make_workspace("ACME-12", "DEV")]
-        today = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces), mock_notifier,
-                                   "status 12")
+        # A run with a PR never ends: its key must not make a number that names one other run ambiguous.
         old = _skill_run("OTHER-12", "pr_open", summary="Fix the export", state_at="2026-12-01T10:00:00+00:00")
-        handler = self._handler(mock_notifier, mock_mode_handler, workspaces, runs=[old])
+        handler = self._handler(mock_notifier, mock_mode_handler, runs=[old, _skill_run("ACME-12", "running")])
         sent = await self._status(handler, mock_notifier, "status 12")
-        assert sent.args[1] == today.args[1] and sent.args[1].startswith("ACME-12\n")
+        assert sent.args[1].startswith("ACME-12\n")
         sent = await self._status(handler, mock_notifier, "status OTHER-12")
         assert sent.args[1] == ("OTHER-12 — Fix the export\n\nSkill run: pr_open\nSince: 2026-12-01 10:00 UTC")
 
     async def test_a_key_no_workspace_and_no_run_has(self, mock_notifier, mock_mode_handler):
         handler = self._handler(mock_notifier, mock_mode_handler, runs=[_skill_run("ACME-5", "waiting")])
         sent = await self._status(handler, mock_notifier, "status ACME-8")
-        assert sent.args[1] == "No active workspace found for ACME-8."
+        assert sent.args[1] == "No skill run found for ACME-8."
 
     async def test_a_run_s_answer_in_ukrainian(self, mock_notifier, mock_mode_handler):
         run = _skill_run("ACME-5", "stopped", summary="Add the login page", reason="gates still failing",
@@ -1629,10 +1064,10 @@ class TestStatusOfSkillRunsWords:
 class TestStatusWhenTheRunsCannotBeRead:
     """A store that cannot be read leaves /status as it was before the runs, with one line saying so."""
 
-    def _handler(self, notifier, mode_handler, workspaces=(), **kwargs):
+    def _handler(self, notifier, mode_handler, **kwargs):
         def unreadable():
             raise sqlite3.OperationalError("database is locked")
-        handler = TestStatusOfSkillRuns()._handler(notifier, mode_handler, workspaces, **kwargs)
+        handler = TestStatusOfSkillRuns()._handler(notifier, mode_handler, **kwargs)
         handler._skill_runs = unreadable
         return handler
 
@@ -1642,28 +1077,59 @@ class TestStatusWhenTheRunsCannotBeRead:
         return notifier.send_message.await_args
 
     async def test_the_summary_is_todays_and_one_line(self, mock_notifier, mock_mode_handler, caplog):
-        workspaces = [_make_workspace("ACME-1", "DEV")]
-        today = await self._status(TestStatusOfSkillRuns()._handler(mock_notifier, mock_mode_handler, workspaces),
+        today = await self._status(TestStatusOfSkillRuns()._handler(mock_notifier, mock_mode_handler),
                                    mock_notifier, "/status")
         with caplog.at_level(logging.WARNING):
-            sent = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces), mock_notifier,
-                                      "/status")
+            sent = await self._status(self._handler(mock_notifier, mock_mode_handler), mock_notifier, "/status")
         assert sent.args[1] == today.args[1] + "\n\nSkill runs: not read (OperationalError)"
         assert "OperationalError" in caplog.text and "database is locked" not in caplog.text
 
-    async def test_a_workspace_s_key_gets_its_drill_down_unchanged(self, mock_notifier, mock_mode_handler):
-        workspaces = [_make_workspace("ACME-5", "BLOCKED", "DEV")]
-        today = await self._status(TestStatusOfSkillRuns()._handler(mock_notifier, mock_mode_handler, workspaces),
-                                   mock_notifier, "status 5")
-        sent = await self._status(self._handler(mock_notifier, mock_mode_handler, workspaces), mock_notifier,
-                                  "status 5")
-        assert sent.args[1] == today.args[1] and sent.kwargs["buttons"] == today.kwargs["buttons"]
-
     async def test_an_unknown_key_gets_todays_answer_and_the_line(self, mock_notifier, mock_mode_handler):
         sent = await self._status(self._handler(mock_notifier, mock_mode_handler), mock_notifier, "status ACME-8")
-        assert sent.args[1] == "No active workspace found for ACME-8.\n\nSkill runs: not read (OperationalError)"
+        assert sent.args[1] == "No skill run found for ACME-8.\n\nSkill runs: not read (OperationalError)"
 
     async def test_the_line_in_ukrainian(self, mock_notifier, mock_mode_handler):
         handler = self._handler(mock_notifier, mock_mode_handler, chat_language=lambda chat_id: "uk")
         sent = await self._status(handler, mock_notifier, "status ACME-8")
         assert sent.args[1].endswith("\n\nЗапуски skill: не прочитано (OperationalError)")
+
+
+# --- only the skill flow's commands stay ---
+
+GONE = "This command was for the old pipeline and is gone; use the ticket's own message."
+BUTTON_GONE = "This button was for the old pipeline and is gone; nothing was done."
+
+
+def _bare_handler(parser, notifier, mode_handler):
+    return CommandHandler(intent_parser=parser, notifier=notifier, mode_handler=mode_handler)
+
+
+@pytest.mark.parametrize("intent", ["approve", "reject", "retry", "provide_input", "reviewed", "unanswered"])
+async def test_a_gone_command_gets_its_answer(intent, mock_intent_parser, mock_notifier, mock_mode_handler):
+    mock_intent_parser.parse = AsyncMock(return_value=ParsedIntent(intent=intent, params={"ticket_id": "ACME-1"},
+                                                                   reply="Approving ACME-1"))
+    await _bare_handler(mock_intent_parser, mock_notifier, mock_mode_handler).handle_message("approve ACME-1", "1")
+    assert mock_notifier.edit_message.call_args[0][2] == GONE
+
+
+async def test_the_fixed_retry_form_gets_the_gone_answer(mock_intent_parser, mock_notifier, mock_mode_handler):
+    await _bare_handler(mock_intent_parser, mock_notifier, mock_mode_handler).handle_message("retry ACME-1", "1")
+    mock_intent_parser.parse.assert_not_called()
+    assert mock_notifier.send_message.call_args[0][1] == GONE
+
+
+async def test_an_old_staged_button_gets_its_answer(mock_intent_parser, mock_notifier, mock_mode_handler):
+    await _bare_handler(mock_intent_parser, mock_notifier, mock_mode_handler).handle_callback("approve", "ACME-1",
+                                                                                              "1", 5)
+    mock_notifier.send_message.assert_called_once_with("1", BUTTON_GONE, reply_to_message_id=5)
+
+
+def test_the_handler_reads_no_workspace():
+    import inspect
+    params = inspect.signature(CommandHandler.__init__).parameters
+    assert "active_workspaces_fn" not in params and "recent_completions_fn" not in params
+
+
+async def test_a_reply_to_a_message_nothing_knows_goes_to_the_parser(mock_intent_parser, mock_notifier,
+                                                                    mock_mode_handler):
+    assert await _bare_handler(mock_intent_parser, mock_notifier, mock_mode_handler).handle_reply(5, "ok", "1") is False

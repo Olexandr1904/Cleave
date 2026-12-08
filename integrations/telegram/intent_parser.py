@@ -19,33 +19,26 @@ REPLY_LANGUAGE_LINE = (
 )
 
 INTENT_SYSTEM_PROMPT = """\
-You are the command parser for Cleave, an autonomous dev pipeline.
+You are the command parser for Cleave, which takes tickets and works each one with a skill session.
 Current state:
 - Mode: {mode}
-- Awaiting approval: {awaiting_approval}
-- Active workspaces: {active_workspaces}
-- Blocked (waiting for human input): {blocked_workspaces}
-- Deferred (waiting for Claude quota reset): {deferred_workspaces}
+- Skill runs waiting for the operator: {runs_waiting}
+- Skill runs working: {runs_working}
 
 Classify the user message into one of these intents:
-  status, analyze, approve, reject, set_mode, retry, provide_input, reviewed, unanswered, unknown
+  status, analyze, set_mode, approve, reject, retry, provide_input, reviewed, unanswered, unknown
 
 Return ONLY valid JSON (no markdown, no code fences):
 {{"intent": "...", "params": {{...}}, "reply": "..."}}
 
 Intent param schemas:
-- status: params.ticket_id (optional string) for drill-down
-- analyze: params.ticket_ids (required list of strings)
-- approve: params.ticket_id (optional string, infer from context if one workspace awaiting)
-- reject: params.ticket_id (optional string)
+- status: params.ticket_id (optional string) for one ticket's skill run
+- analyze: params.ticket_ids (required list of strings): take these tickets
 - set_mode: params.mode (required, "auto" or "manual")
-- retry: params.ticket_id (required string), params.from_stage (optional: "analysis", "dev", "qa", "push" — defaults to current stage). Use for BLOCKED, FAILED, or DEFERRED tickets. "resume TICKET" and "retry TICKET" both map here.
-- provide_input: params.ticket_id (required if multiple blocked, infer from context if exactly one), params.input_text (the user's full answer/clarification verbatim)
-- reviewed: params.ticket_id (optional, infer if one PR_REVIEW workspace). User signals code review is done — "reviewed", "review done", "review complete".
-- unanswered: params.ticket_id (optional string). Triggered when the user is asking what's still waiting on them in PR review (e.g., `/unanswered`, `/repeat`, `what's pending`, `which comments are open`, `unanswered`).
+- approve, reject, retry, provide_input, reviewed, unanswered: params.ticket_id (optional string). These were commands
+  of the old pipeline and are gone; classify a message that asks for one of them as that intent, so its answer says so.
+  A skill run is answered by a reply to its own message, never by a command.
 - unknown: params.raw_text (the original message)
-
-IMPORTANT: If there are blocked workspaces and the user's message looks like an answer/clarification/requirements (not a command), classify as "provide_input". Free-form text like "the bug is X", "we need to scroll Y", "yes, both screens", or descriptions of requirements should be "provide_input" when a workspace is blocked.
 
 The "reply" field is a natural language confirmation message for the user.\
 """
@@ -72,8 +65,7 @@ class ParsedIntent:
             return ParsedIntent(
                 intent="unknown",
                 params={"raw_text": raw},
-                reply=tr("I didn't understand that. I can do: status checks, analyze tickets, approve/reject steps, "
-                         "switch modes, unanswered comment recall."),
+                reply=tr("I didn't understand that. I can do: status, analyze, set_mode."),
             )
 
 
@@ -106,7 +98,7 @@ def parse_fixed_intent(text: str) -> ParsedIntent | None:
 
 
 class IntentParser:
-    """Classifies free-text messages into pipeline intents using Claude CLI."""
+    """Classifies free-text messages into the daemon's intents using Claude CLI."""
 
     def __init__(self, llm_adapter: Any, intent_parser_config: Any | None = None) -> None:
         self._llm = llm_adapter
@@ -119,17 +111,15 @@ class IntentParser:
 
         Args:
             message: Raw text from Telegram.
-            pipeline_context: Dict with keys: mode, awaiting_approval, active_workspaces.
+            pipeline_context: Dict with keys: mode, runs_waiting, runs_working.
 
         Returns:
             ParsedIntent with intent, params, and reply.
         """
         system = INTENT_SYSTEM_PROMPT.format(
             mode=pipeline_context.get("mode", "auto"),
-            awaiting_approval=", ".join(pipeline_context.get("awaiting_approval", [])) or "none",
-            active_workspaces=", ".join(pipeline_context.get("active_workspaces", [])) or "none",
-            blocked_workspaces=", ".join(pipeline_context.get("blocked_workspaces", [])) or "none",
-            deferred_workspaces=", ".join(pipeline_context.get("deferred_workspaces", [])) or "none",
+            runs_waiting=pipeline_context.get("runs_waiting", 0),
+            runs_working=pipeline_context.get("runs_working", 0),
         )
         language = current_language()
         if language != ENGLISH and language in _REPLY_LANGUAGES:

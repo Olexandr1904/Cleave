@@ -228,6 +228,15 @@ def _add_build_values(env_path: Path, build_values: dict[str, str], environ: Mut
     return list(build_values)
 
 
+def _refuse_linked_project(record: SetupRecord, config_dir: Path) -> None:
+    """The staging copy keeps a symlink as a symlink: a build through it would write into the live directory or
+    outside the config directory."""
+    project_dir = config_dir / "projects" / record.project_id
+    if record.mode == "add_repo" and project_dir.is_symlink():
+        raise WriteFailed(f"projects/{record.project_id} is a symlink in the config directory: the write does not "
+                          "go through a link", file=str(project_dir))
+
+
 def _make_staging(config_dir: Path) -> Path:
     staging = config_dir / STAGING
     shutil.rmtree(staging, ignore_errors=True)
@@ -323,6 +332,7 @@ async def write_config(record: SetupRecord, *, config_dir: Path, env_path: Path,
     added: list[str] = []
     try:
         _check_fields(record, config_dir, build_values, environ)
+        _refuse_linked_project(record, config_dir)
         added = _add_build_values(env_path, build_values, environ)
         record.build_env_added = added
         staging = _make_staging(config_dir)

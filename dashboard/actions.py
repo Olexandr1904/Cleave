@@ -25,6 +25,17 @@ logger = logging.getLogger(__name__)
 TERMINAL_STATES = {Stage.DONE, Stage.ARCHIVED}
 
 
+
+def _ensure_msg_ids(c: dict) -> list[int]:
+    """Lazy migration: old entries had 'msg_id', new ones have 'msg_ids'. Mutates c in place and returns the list."""
+    if "msg_ids" in c:
+        return c["msg_ids"]
+    if "msg_id" in c:
+        c["msg_ids"] = [c.pop("msg_id")]
+        return c["msg_ids"]
+    c["msg_ids"] = []
+    return c["msg_ids"]
+
 def _find_workspace(
     orchestrator: Any,
     ticket_id: str,
@@ -179,7 +190,6 @@ def build_action_routes(
             what = lambda: tr("Won't fix on {file_line}: {reason}", file_line=file_line, reason=reason)  # noqa: E731
         else:
             what = lambda: tr("re-investigate {file_line}: {hint}", file_line=file_line, hint=text[:200])  # noqa: E731
-        from integrations.telegram.command_handler import _ensure_msg_ids
         msg_ids = _ensure_msg_ids(c)
         await _announce(ws, what, msg_ids[-1] if msg_ids else _reply_to(ws))
         return JSONResponse({"status": "ok", "stored": d.stored, "remaining": d.remaining,

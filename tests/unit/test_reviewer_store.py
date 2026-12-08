@@ -24,7 +24,39 @@ def store(tmp_path):
 
 def test_migrations_applied(tmp_path):
     conn = connect(tmp_path / "r.db")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS) == 9
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS) == 10
+
+
+def _tables(conn):
+    return {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'index')")}
+
+
+def test_the_comparisons_table_is_gone(tmp_path):
+    conn = connect(tmp_path / "r.db")
+    assert not {"comparisons", "comparisons_ticket", "comparisons_run"} & _tables(conn)
+
+
+def test_a_database_from_before_keeps_its_runs_and_loses_its_comparisons(tmp_path):
+    """A reviewer.db at version 9, with a comparison, a skill run, a skip and a To do row: the new migration drops
+    the comparison only."""
+    import sqlite3
+    path = tmp_path / "r.db"
+    old = sqlite3.connect(path)
+    for statement in MIGRATIONS[:9]:
+        old.executescript(statement)
+    old.execute("PRAGMA user_version = 9")
+    old.execute("INSERT INTO comparisons VALUES ('cmp:1', 'acme/app', 'ACME-1', 'r1', 'closed', 0, 't', 't', '{}')")
+    old.execute("INSERT INTO skill_runs (id, scope, ticket_id, state, created_at, updated_at, data) "
+                "VALUES ('r1', 'acme/app', 'ACME-1', 'pr_open', 't', 't', '{\"standalone\": false}')")
+    old.execute("INSERT INTO skill_skips VALUES ('acme/app', 'ACME-2', 'worked by the staged flow', 't')")
+    old.execute("INSERT INTO assigned_tickets VALUES ('acme', 'ACME-3', 0, '{}')")
+    old.commit()
+    old.close()
+    conn = connect(path)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+    assert "comparisons" not in _tables(conn)
+    for table in ("skill_runs", "skill_skips", "assigned_tickets"):
+        assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone() == (1,)
 
 def test_board_roundtrip_and_replace(store):
     store.replace_board("acme/app", {1712: row(), 1720: row(1720)})

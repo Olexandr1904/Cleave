@@ -27,18 +27,8 @@ TEXTS: dict[str, str] = {
     "Queued {n} ticket(s) for analysis: {tickets}": "Поставив у чергу на аналіз, тікетів: {n} — {tickets}",
     "Could not queue:": "Не вдалося поставити в чергу:",
     "No tickets were queued.": "Жодного тікета не поставлено в чергу.",
-    "{ticket_id} is {state} now: nothing was done.": "{ticket_id} зараз у стані {state}: нічого не зроблено.",
     "Several tickets end in {number}: {keys}. Send the full key.":
         "На {number} закінчуються кілька тікетів: {keys}. Надішліть повний ключ.",
-    "Unknown stage '{stage}'. Valid stages: {valid}": "Невідомий етап '{stage}'. Допустимі етапи: {valid}",
-    "Empty input — nothing to resume with.": "Порожня відповідь — нема з чим продовжувати.",
-    "Hint limit reached (3/3) for @{author} on {file_line}. "
-    "Reply \"fix\" or \"won't fix: <reason>\" to close this comment.":
-        "Ліміт підказок вичерпано (3/3) для коментаря @{author} у {file_line}. "
-        "Відповідайте \"fix\" або \"won't fix: <reason>\", щоб закрити цей коментар.",
-    "No workspace awaiting approval for {ticket_id}.": "Для {ticket_id} немає воркспейсу, що чекає на схвалення.",
-    "No workspace in PR_REVIEW for {ticket_id}.": "Для {ticket_id} немає воркспейсу в PR_REVIEW.",
-    "Comment not found.": "Коментар не знайдено.",
     # integrations/telegram/switch_commands.py
     '"{repo}" exists in several projects: {scopes} — use project/repo':
         '"{repo}" є в кількох проєктах: {scopes} — вкажіть project/repo',
@@ -59,7 +49,6 @@ TEXTS: dict[str, str] = {
     "Mode: {mode}": "Режим: {mode}",
     "Uptime: {duration}": "Працює: {duration}",
     "Last Jira poll: {duration} ago": "Останнє опитування Jira: {duration} тому",
-    "Stage: {stage}": "Етап: {stage}",
     "Skill runs": "Запуски skill",
     "Waiting for you ({n}):": "Чекають на вас ({n}):",
     "Working ({n}): {keys}": "Працюють ({n}): {keys}",
@@ -101,16 +90,6 @@ TEXTS: dict[str, str] = {
     "✅ {label}: working again.": "✅ {label}: знову працює.",
     "⏳ The claude login on the host expires {when}. {fix}": "⏳ Вхід у claude на хості спливає {when}. {fix}",
     # orchestrator/ticket_announce.py, dashboard/actions.py
-    "Dashboard: {what}": "Дашборд: {what}",
-    "approved → {state}": "схвалено → {state}",
-    "rejected → {state}": "відхилено → {state}",
-    "retry from {state}": "повтор з {state}",
-    "skipped → {state}": "пропущено → {state}",
-    "answer: «{text}»": "відповідь: «{text}»",
-    "reviewed": "переглянуто",
-    "Fix on {file_line}": "Виправити в {file_line}",
-    "Won't fix on {file_line}: {reason}": "Не виправляти в {file_line}: {reason}",
-    "re-investigate {file_line}: {hint}": "дослідити ще раз {file_line}: {hint}",
 }
 
 NOUNS: dict[str, tuple[str, str, str]] = {

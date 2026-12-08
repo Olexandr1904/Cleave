@@ -11,30 +11,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCANNED_DIRS = ("config", "dashboard", "health", "integrations", "orchestrator", "workspace")
 
-GOING_PACKAGES = ("orchestrator.pipeline", "workspace")
+GOING_PACKAGES = ("workspace",)
 
-GOING_MODULES = {
-    *(
-        f"orchestrator.{name}"
-        for name in (
-            "orchestrator", "runtime", "agent_runtime", "tool_sandbox", "pr_creation", "ticket_sync", "ingest",
-            "escalation", "escalation_view", "approval_gate", "stage_verifier", "agent_failure_summarizer",
-            "comment_classifier", "resolution_report", "safeguards", "git_ops", "constants", "workflow_router",
-            "ticket_actions", "notify", "tg_format", "ticket_announce", "gradle_remediation", "tg_uk.pipeline",
-        )
-    ),
-    "dashboard.actions",
-    "integrations.telegram.handlers.approval",
-}
+# What is left of the staged flow: the agents' runtime the project wizard's setup agent still runs in, until the
+# rebase onto the wizard's own session removes it with them.
+GOING_MODULES = {"orchestrator.agent_runtime", "orchestrator.tool_sandbox", "orchestrator.git_ops"}
 
 STILL_REACHED = {
     # The project wizard's setup agent: the agents' runtime and a workspace, until the wizard leaves them.
     "main": {"workspace.workspace", "orchestrator.agent_runtime"},
-    # The staged pipeline's Ukrainian texts, loaded with the rest of the catalogue.
-    "orchestrator.tg_uk": {"orchestrator.tg_uk.pipeline"},
 }
 
-# main builds no Orchestrator now: a member read on a name "orchestrator" would bring it back.
 STAGED_MEMBERS: set[str] = set()
 
 

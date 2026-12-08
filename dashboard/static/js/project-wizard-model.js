@@ -193,6 +193,7 @@ function row(setup, [key, label, kind]) {
 // The draft screen's groups, in order; with the repo's own two skills only the facts its YAML takes and the issue
 // types. A group with no row is left out.
 export function draftGroups(setup) {
+  if (!setup) return [];
   const keep = setup.both_own ? key => BOTH_OWN_KEYS.includes(key) : () => true;
   const groups = [];
   for (const [title, note, rows] of GROUPS) {
@@ -223,6 +224,7 @@ export function progressLine(setup) {
     case 'drafting': return 'A session is reading the repo…';
     case 'clone_failed': return `The clone failed: ${setup.error}`;
     case 'draft_failed': return `The draft failed: ${setup.error}`;
+    case 'review': return setup.error || '';      // a write that failed, or one a restart cut
     default: return '';
   }
 }

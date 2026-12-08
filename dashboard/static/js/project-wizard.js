@@ -1,41 +1,88 @@
-import { createProject, validateStep } from './api.js';
+// project-wizard.js — the "New Project" wizard on the skill flow: the form (steps 1–4), Clone and draft, the draft
+// screen, Done and the restart. The model (project-wizard-model.js) holds the logic; this module draws it and answers
+// every press beside its button. Values from the server and the operator reach the page as text nodes or through esc.
 
-const stepDefs = [
-  { id: 'identity', title: 'Project' },
-  { id: 'tracker',  title: 'Tracker' },
-  { id: 'vcs',      title: 'Repository' },
-  { id: 'extras',   title: 'Notifications' },
-  { id: 'review',   title: 'Review' },
-];
+import { esc } from './helpers.js';
+import {
+  validateStep, loadSetup, startSetup, retrySetup, redraftSetup, saveSetupFields, uploadSetupFile,
+  loadSetupPreview, writeSetup, discardSetup, closeSetup, restartDaemon, loadDaemonStarted,
+} from './api.js';
+import * as M from './project-wizard-model.js';
+
+const POLL_MS = 3000;
+const SAVE_MS = 600;
+const NOT_REACHED = 'The dashboard could not reach the daemon.';
+const REDRAFT_ASK = 'Draft again? The edits on this screen are dropped.';
+const DISCARD_ASK = 'Discard this setup? The clone and the tokens written for it are removed.';
+const TIMEOUT_LINE = 'The daemon has not answered for two minutes. Look at cleave-error.log on the host.';
+
+const freshChecks = () => ({ tracker: false, repo: false, telegram: false });
 
 const state = {
-  step: 0,
-  data: {
-    identity: {},
-    tracker: {
-      provider: 'jira',
-      jira: {
-        statuses: { todo: 'To Do', in_progress: 'In Progress', in_review: 'In Review', done: 'Done' },
-        trigger_labels: [], ignore_labels: [],
-      },
-      trello: {
-        trigger_labels: [], ignore_labels: [],
-        lists: { todo: '', in_progress: '', in_review: '', done: '' },
-        _detected_lists: [],
-      },
-    },
-    vcs: { provider: 'github', github: { default_branch: 'develop', branch_prefix: 'feature', merge_method: 'squash' }, gitlab: {} },
-    quality: { lint: {hard_gate: true}, test: {hard_gate: true}, build: {hard_gate: true} },
-    extras: { protected_files: [] },
-  },
-  errors: {},
-  running: null,
-  validated: { tracker: false, vcs: false, telegram: false },
+  form: M.emptyForm(),
+  step: 'project',
+  errors: {},              // the form's field errors: {path: text}
+  refusal: '',             // the line above the footer's button
+  checked: freshChecks(),
+  repoCheck: null,         // {ok, text, hint} of the forge check
+  skillCheck: null,        // the skills step's answer
+  labelNote: null,         // {label, text}: the tracker label's note, shown once before Next goes on
+  projectIdTyped: false,
+  projects: [],
+  globals: null,           // telegram-globals
+  globalLanguage: 'en',
+  setup: null,
+  fields: null,            // the draft's fields as edited on the screen
+  savePending: false,
+  preview: null,           // {environment, files} | {error}
+  buildValues: {},
+  writeErrors: {},         // a refused write's fields, by the model's keys
+  topLine: '',             // the draft screen's refusal line
+  uploadNotes: {},         // path -> the answer to its last upload
+  doneLine: '',
+  closed: false,           // the Done screen's close was sent
 };
 
 let els;
+let pollTimer = null;
+let saveTimer = null;
 
-export function openWizard() {
+// --- small DOM helpers: strings become text nodes ---
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') node.className = v;
+    else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+    else if (k in node && k !== 'list') node[k] = v;
+    else node.setAttribute(k, v === true ? '' : v);
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+const line = (cls, text) => el('div', { class: cls }, text);
+const refusal = r => (r.status === 0 ? NOT_REACHED : M.refusalText(r.status, r.body));
+const scopeOf = setup => `${setup.project_id}/${setup.repo_id}`;
+
+// A button whose press is under way is disabled, so a second press sends nothing.
+async function pressing(button, work) {
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    await work();
+  } finally {
+    button.disabled = false;
+  }
+}
+
+// --- opening, closing, drawing ---
+
+export async function openWizard() {
   els = {
     modal: document.getElementById('project-wizard-modal'),
     steps: document.getElementById('wizard-steps'),
@@ -46,161 +93,231 @@ export function openWizard() {
   };
   els.modal.classList.remove('hidden');
   els.back.onclick = onBack;
-  els.next.onclick = onNext;
+  els.next.onclick = () => pressing(els.next, onNext);
   els.close.onclick = closeWizard;
-  state.step = 0;
+  els.steps.textContent = '';
+  els.back.style.display = 'none';
+  els.next.style.display = 'none';
+  els.body.replaceChildren(line('state-msg', 'Loading…'));
+  const r = await loadSetup();
+  if (r.status !== 200) {
+    els.body.replaceChildren(line('check-fail', refusal(r)));
+    return;
+  }
+  state.projects = r.body.projects || [];
+  state.closed = false;
+  state.doneLine = '';
+  state.globals = null;          // global.yaml may have changed since
+  if (r.body.setup) {
+    setSetup(r.body.setup);
+    state.step = M.stepOf(r.body.setup);
+  } else if (state.setup) {
+    resetForm();          // the setup this page knew ended elsewhere
+  } else if (['draft', 'done'].includes(state.step)) {
+    state.step = 'project';
+  }
   render();
 }
 
 function closeWizard() {
+  stopPoll();
+  if (state.savePending) flushSave();
+  if (state.step === 'done' && state.setup && !state.closed) closeSetup();   // closing Done closes the setup
   els.modal.classList.add('hidden');
 }
 
-function render() {
-  renderSteps();
-  const def = stepDefs[state.step];
-  const renderer = renderers[def.id];
-  els.body.innerHTML = '';
-  renderer(els.body);
-  if (state.errors._check) {
-    const msg = document.createElement('div');
-    msg.className = 'check-gate-msg';
-    msg.textContent = state.errors._check;
-    els.body.appendChild(msg);
-  }
-  // Enter key: focus next input, or click Next if last
-  const inputs = [...els.body.querySelectorAll('input:not([type=checkbox]), select')];
-  inputs.forEach((inp, i) => {
-    inp.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'Enter') return;
-      ev.preventDefault();
-      if (i < inputs.length - 1) inputs[i + 1].focus();
-      else els.next.click();
-    });
+function resetForm() {
+  stopPoll();
+  Object.assign(state, {
+    form: M.emptyForm(), step: 'project', errors: {}, refusal: '', checked: freshChecks(), repoCheck: null,
+    skillCheck: null, labelNote: null, projectIdTyped: false, setup: null, fields: null, savePending: false,
+    preview: null, buildValues: {}, writeErrors: {}, topLine: '', uploadNotes: {}, doneLine: '', closed: false,
   });
-  els.back.disabled = state.step === 0;
-  els.next.textContent = state.step === stepDefs.length - 1 ? 'Create project' : 'Next';
 }
 
-function renderSteps() {
-  els.steps.innerHTML = '';
-  stepDefs.forEach((def, i) => {
-    const el = document.createElement('span');
-    el.className = 'step' + (i === state.step ? ' active' : i < state.step ? ' done' : '');
-    el.textContent = `${i + 1}. ${def.title}`;
-    els.steps.appendChild(el);
-  });
+function shownSteps() {
+  if (state.setup) return M.stepsFor(state.setup.mode).filter(s => s.id === 'draft' || s.id === 'done');
+  return M.stepsFor(state.form.mode);
+}
+
+function render() {
+  const steps = shownSteps();
+  const at = steps.findIndex(s => s.id === state.step);
+  els.steps.replaceChildren(...steps.map((s, i) =>
+    el('span', { class: 'step' + (i === at ? ' active' : i < at ? ' done' : '') }, `${i + 1}. ${s.title}`)));
+  els.body.replaceChildren();
+  const form = !['draft', 'done'].includes(state.step);
+  els.back.style.display = form ? '' : 'none';
+  els.back.disabled = at <= 0;
+  els.next.style.display = form || state.step === 'done' ? '' : 'none';
+  els.next.disabled = false;
+  if (form) {
+    els.next.textContent = state.step === M.lastFormStep(state.form.mode) ? 'Clone and draft' : 'Next';
+    RENDER[state.step](els.body);
+    shownErrorsLeft(els.body);
+    if (state.refusal) els.body.append(line('check-gate-msg', state.refusal));
+    enterMovesOn();
+  } else if (state.step === 'draft') {
+    renderDraft(els.body);
+  } else {
+    els.next.textContent = 'Close';
+    renderDone(els.body);
+  }
+}
+
+// Enter: the next field, or Next on the last one (as before).
+function enterMovesOn() {
+  const inputs = [...els.body.querySelectorAll('input:not([type=checkbox]):not([type=radio]), select')];
+  inputs.forEach((input, i) => input.addEventListener('keydown', ev => {
+    if (ev.key !== 'Enter') return;
+    ev.preventDefault();
+    if (i < inputs.length - 1) inputs[i + 1].focus();
+    else els.next.click();
+  }));
+}
+
+// A field error the step drew under no field is still shown, at the step's end.
+function shownErrorsLeft(body) {
+  const drawn = new Set([...body.querySelectorAll('[data-error-path]')].map(n => n.dataset.errorPath));
+  const left = Object.entries(state.errors).filter(([path]) => M.fieldErrors({ fields: { [path]: '' } })[state.step]
+    && !drawn.has(path));
+  for (const [path, text] of left) body.append(line('check-fail', `${path}: ${text}`));
+}
+
+function errorSpan(path) {
+  return state.errors[path] ? el('span', { class: 'error', 'data-error-path': path }, state.errors[path]) : null;
+}
+
+// One labelled field of the form, its hint and its error under it.
+function field(label, input, path, hint) {
+  return el('div', { class: 'form-field' }, el('label', {}, label), input,
+    hint ? el('small', { class: 'hint' }, hint) : null, path ? errorSpan(path) : null);
+}
+
+function textInput(value, onInput, attrs = {}) {
+  return el('input', { value: value || '', oninput: ev => onInput(ev.target.value), ...attrs });
 }
 
 function onBack() {
-  if (state.step > 0) {
-    state.step -= 1;
+  const steps = shownSteps();
+  const at = steps.findIndex(s => s.id === state.step);
+  if (at > 0) {
+    state.step = steps[at - 1].id;
+    state.refusal = '';
     render();
   }
+}
+
+function goNext() {
+  const steps = shownSteps();
+  state.step = steps[steps.findIndex(s => s.id === state.step) + 1].id;
+  state.refusal = '';
+  render();
 }
 
 async function onNext() {
-  const def = stepDefs[state.step];
-  const validator = validators[def.id];
-  const errors = validator(state.data[def.id]);
-  if (Object.keys(errors).length > 0) {
-    state.errors = errors;
-    render();
-    return;
-  }
-  // Block steps that require live validation
-  if (def.id === 'tracker' && !state.validated.tracker) {
-    state.errors = { _check: 'Click "Check connection" and fix any errors before proceeding' };
-    render();
-    return;
-  }
-  if (def.id === 'tracker' && state.data.tracker.provider === 'trello') {
-    const lists = state.data.tracker.trello.lists;
-    if (!lists.todo || !lists.in_progress || !lists.in_review || !lists.done) {
-      state.errors = { _check: 'Pick a Trello list for each status before proceeding' };
-      render();
-      return;
-    }
-  }
-  if (def.id === 'vcs' && !state.validated.vcs) {
-    state.errors = { _check: 'Click "Check repository access" before proceeding' };
-    render();
-    return;
-  }
-  if (def.id === 'extras' && !state.validated.telegram) {
-    state.errors = { _check: 'Click "Test Telegram" before proceeding' };
-    render();
-    return;
-  }
-  state.errors = {};
-  if (state.step === stepDefs.length - 1) {
-    await submit();
+  if (state.step === 'done') return closeDone();
+  state.refusal = '';
+  const passed = await STEP_CHECKS[state.step]();
+  if (!passed) return render();
+  if (state.step === M.lastFormStep(state.form.mode)) return cloneAndDraft();
+  goNext();
+}
+
+// --- Project ---
+
+const slugify = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 63);
+
+function renderProject(body) {
+  const f = state.form;
+  const id = f.identity;
+  const modeRadio = (value, text, disabled) => el('label', { class: 'wizard-choice' },
+    el('input', { type: 'radio', name: 'wizard-mode', value, checked: f.mode === value, disabled,
+      onchange: () => {
+        f.mode = value;
+        id.project_id = value === 'add_repo' ? (state.projects[0]?.id || '') : '';
+        id.display_name = '';
+        state.projectIdTyped = false;
+        f.vcs.token_from_repo = '';
+        state.checked = freshChecks();
+        state.repoCheck = state.skillCheck = null;
+        state.errors = {};
+        render();
+      } }), ` ${text}`);
+  body.append(el('h3', {}, 'Project'),
+    el('div', { class: 'form-field' }, modeRadio('new_project', 'A new project'),
+      modeRadio('add_repo', 'A repo in a project that exists', !state.projects.length), errorSpan('mode')));
+  if (f.mode === 'new_project') {
+    const idInput = textInput(id.project_id, v => { id.project_id = v; state.projectIdTyped = true; },
+      { placeholder: 'acme' });
+    body.append(
+      field('Project name', textInput(id.display_name, v => {
+        id.display_name = v;
+        if (!state.projectIdTyped) idInput.value = id.project_id = slugify(v);
+      }, { placeholder: 'e.g. Acme Corp' }), 'identity.display_name'),
+      field('Project id', idInput, 'identity.project_id', 'Lower case letters, digits and dashes'));
   } else {
-    state.step += 1;
-    render();
+    if (!id.project_id && state.projects.length) id.project_id = state.projects[0].id;
+    const select = el('select', { onchange: ev => {
+      id.project_id = ev.target.value;
+      f.vcs.token_from_repo = '';
+      state.checked.repo = false;
+    } }, state.projects.map(p => el('option', { value: p.id, selected: p.id === id.project_id },
+      `${p.name} (${p.id})`)));
+    body.append(field('Project', select, 'identity.project_id'));
   }
+  body.append(
+    field('Repo id', textInput(id.repo_id, v => { id.repo_id = v; }, { placeholder: 'app' }), 'identity.repo_id'),
+    field('Repo name', textInput(id.repo_display_name, v => { id.repo_display_name = v; }, { placeholder: 'App' }),
+      'identity.repo_display_name'));
 }
 
-const SLUG_RE = /^[a-z][a-z0-9-]{0,62}$/;
-
-function mountChipInput(container, values, onChange) {
-  const wrap = document.createElement('div');
-  wrap.className = 'chip-input';
-  const renderChips = () => {
-    wrap.innerHTML = '';
-    values.forEach((v, idx) => {
-      const chip = document.createElement('span');
-      chip.className = 'chip';
-      chip.innerHTML = `${v}<button type="button">×</button>`;
-      chip.querySelector('button').onclick = () => {
-        values.splice(idx, 1);
-        renderChips();
-        onChange(values);
-      };
-      wrap.appendChild(chip);
-    });
-    const input = document.createElement('input');
-    input.placeholder = 'Add label…';
-    input.onkeydown = (ev) => {
-      if ((ev.key === 'Enter' || ev.key === ',') && input.value.trim()) {
-        ev.preventDefault();
-        values.push(input.value.trim());
-        onChange(values);
-        renderChips();
-      } else if (ev.key === 'Backspace' && !input.value && values.length) {
-        values.pop();
-        onChange(values);
-        renderChips();
-      }
-    };
-    wrap.appendChild(input);
-    input.focus();
-  };
-  renderChips();
-  container.appendChild(wrap);
+async function checkProject() {
+  const r = await validateStep('identity', M.buildPayload(state.form));
+  state.errors = r.errors || {};
+  if (!r.ok && !r.errors) state.refusal = r.error || 'The check failed.';
+  return Boolean(r.ok);
 }
 
-function renderJiraFields(container, d, e) {
+// --- Tracker (the fields and the live check as before) ---
+
+function failLine(r, fallback) {
+  const c = (r.checks || [])[0] || {};
+  return `<span class="check-fail">${esc(c.reason || r.error || fallback)}</span>`
+    + (c.fix_hint ? `<br><small class="hint">${esc(c.fix_hint)}</small>` : '');
+}
+
+function errorsUnder(prefix) {
+  return Object.fromEntries(Object.entries(state.errors).filter(([p]) => p.startsWith(prefix))
+    .map(([p, text]) => [p.slice(prefix.length), text]));
+}
+
+const errHtml = (e, key, prefix) =>
+  (e[key] ? `<span class="error" data-error-path="${esc(prefix + key)}">${esc(e[key])}</span>` : '');
+
+function renderJiraFields(container, d) {
+  const e = errorsUnder('tracker.jira.');
+  const p = 'tracker.jira.';
   const urlClean = (v) => { const m = v.match(/^(https?:\/\/[^/]+)/); return m ? m[1] : v; };
   container.innerHTML = `
     <h4>Jira</h4>
     <div class="form-field">
       <label>Jira URL</label>
-      <input id="f-jira-url" value="${d.url || ''}" placeholder="https://yourteam.atlassian.net" />
+      <input id="f-jira-url" value="${esc(d.url)}" placeholder="https://yourteam.atlassian.net" />
       <small class="hint">Just the base URL — board/project path is stripped automatically</small>
-      ${e.url ? `<span class="error">${e.url}</span>` : ''}
+      ${errHtml(e, 'url', p)}
     </div>
-    <div class="form-field"><label>Project key</label><input id="f-jira-key" value="${d.project_key || ''}" placeholder="e.g. PROJ, ACME" />${e.project_key ? `<span class="error">${e.project_key}</span>` : ''}</div>
-    <div class="form-field"><label>Email</label><input id="f-jira-email" value="${d.email || ''}" placeholder="your-bot@company.com" /></div>
-    <div class="form-field"><label>API token</label><input type="password" id="f-jira-token" value="${d.token || ''}" placeholder="From id.atlassian.com/manage/api-tokens" />${e.token ? `<span class="error">${e.token}</span>` : ''}</div>
+    <div class="form-field"><label>Project key</label><input id="f-jira-key" value="${esc(d.project_key)}" placeholder="e.g. PROJ, ACME" />${errHtml(e, 'project_key', p)}</div>
+    <div class="form-field"><label>Email</label><input id="f-jira-email" value="${esc(d.email)}" placeholder="your-bot@company.com" />${errHtml(e, 'email', p)}</div>
+    <div class="form-field"><label>API token</label><input type="password" id="f-jira-token" value="${esc(d.token)}" placeholder="From id.atlassian.com/manage/api-tokens" />${errHtml(e, 'token', p)}</div>
     <div class="form-field">
       <label>Trigger labels <small class="hint">comma-separated — ticket must have ALL of these</small></label>
-      <input id="f-jira-labels" value="${(d.trigger_labels || []).join(', ')}" placeholder="ai-pipeline, your-repo-label" />
-      ${e.trigger_labels ? `<span class="error">${e.trigger_labels}</span>` : ''}
+      <input id="f-jira-labels" value="${esc((d.trigger_labels || []).join(', '))}" placeholder="ai-pipeline" />
+      ${errHtml(e, 'trigger_labels', p)}
     </div>
     <div class="form-field">
       <label>Ignore labels <small class="hint">comma-separated — tickets with any of these are skipped</small></label>
-      <input id="f-jira-ignore" value="${(d.ignore_labels || []).join(', ')}" placeholder="on-hold, manual-only" />
+      <input id="f-jira-ignore" value="${esc((d.ignore_labels || []).join(', '))}" placeholder="on-hold, manual-only" />
     </div>
     <div class="form-field">
       <button id="f-jira-check" class="btn-check" type="button">Check Jira connection</button>
@@ -214,38 +331,29 @@ function renderJiraFields(container, d, e) {
   container.querySelector('#f-jira-token').oninput = (ev) => d.token = ev.target.value;
   container.querySelector('#f-jira-labels').oninput = (ev) => d.trigger_labels = ev.target.value.split(',').map(s => s.trim()).filter(Boolean);
   container.querySelector('#f-jira-ignore').oninput = (ev) => d.ignore_labels = ev.target.value.split(',').map(s => s.trim()).filter(Boolean);
-  const jiraInvalidate = () => { state.validated.tracker = false; };
   for (const id of ['#f-jira-url', '#f-jira-key', '#f-jira-email', '#f-jira-token']) {
-    const el = container.querySelector(id);
-    if (el) el.addEventListener('input', jiraInvalidate);
+    container.querySelector(id).addEventListener('input', () => { state.checked.tracker = false; });
   }
-  container.querySelector('#f-jira-check').onclick = async () => {
-    const btn = container.querySelector('#f-jira-check');
-    const res_el = container.querySelector('#f-jira-check-result');
-    btn.disabled = true; btn.textContent = 'Checking…';
-    res_el.innerHTML = '';
-    const r = await validateStep('jira', {
-      url: d.url, email: d.email, token: d.token, project_key: d.project_key,
-    });
-    btn.disabled = false; btn.textContent = 'Check Jira connection';
-    if (r.ok) {
-      state.validated.tracker = true;
-      res_el.innerHTML = '<span class="check-pass">Connected — credentials valid</span>';
-    } else {
-      state.validated.tracker = false;
-      const c = (r.checks || [])[0] || {};
-      res_el.innerHTML = `<span class="check-fail">${escapeHtml(c.reason || r.error || 'Check failed')}</span>`
-        + (c.fix_hint ? `<br><small class="hint">${escapeHtml(c.fix_hint)}</small>` : '');
-    }
-  };
+  const btn = container.querySelector('#f-jira-check');
+  btn.onclick = () => pressing(btn, async () => {
+    const resEl = container.querySelector('#f-jira-check-result');
+    btn.textContent = 'Checking…';
+    resEl.innerHTML = '';
+    const r = await validateStep('jira', { url: d.url, email: d.email, token: d.token, project_key: d.project_key });
+    btn.textContent = 'Check Jira connection';
+    state.checked.tracker = Boolean(r.ok);
+    resEl.innerHTML = r.ok ? '<span class="check-pass">Connected — credentials valid</span>' : failLine(r, 'Check failed');
+  });
 }
 
-function renderTrelloFields(container, d, e) {
+function renderTrelloFields(container, d) {
+  const e = errorsUnder('tracker.trello.');
+  const p = 'tracker.trello.';
   const renderColumnPicker = () => {
     if (!d._detected_lists.length) return '';
-    const opt = (id, name, selected) => `<option value="${id}" ${selected === id ? 'selected' : ''}>${escapeHtml(name)}</option>`;
+    const opt = (id, name, selected) => `<option value="${esc(id)}" ${selected === id ? 'selected' : ''}>${esc(name)}</option>`;
     const blank = `<option value="">— pick —</option>`;
-    const render_one = (statusKey, label) => `
+    const renderOne = (statusKey, label) => `
       <div class="form-field">
         <label>${label}</label>
         <select id="f-trello-list-${statusKey}">
@@ -253,14 +361,15 @@ function renderTrelloFields(container, d, e) {
           ${d._detected_lists.map(l => opt(l.id, l.name, d.lists[statusKey])).join('')}
         </select>
         ${d.lists[statusKey] ? '<small class="check-pass">auto-detected</small>' : '<small class="hint">please pick</small>'}
+        ${errHtml(e, `lists.${statusKey}`, p)}
       </div>
     `;
     return `
       <h4>Columns → Cleave statuses</h4>
-      ${render_one('todo', 'Todo')}
-      ${render_one('in_progress', 'In Progress')}
-      ${render_one('in_review', 'In Review')}
-      ${render_one('done', 'Done')}
+      ${renderOne('todo', 'Todo')}
+      ${renderOne('in_progress', 'In Progress')}
+      ${renderOne('in_review', 'In Review')}
+      ${renderOne('done', 'Done')}
     `;
   };
 
@@ -268,26 +377,29 @@ function renderTrelloFields(container, d, e) {
     <h4>Trello</h4>
     <div class="form-field">
       <label>API key</label>
-      <input id="f-trello-key" type="password" value="${d.api_key || ''}" placeholder="From trello.com/app-key" />
+      <input id="f-trello-key" type="password" value="${esc(d.api_key)}" placeholder="From trello.com/app-key" />
       <small class="hint"><a href="https://trello.com/app-key" target="_blank" rel="noopener">Get your API key</a></small>
-      ${e.api_key ? `<span class="error">${e.api_key}</span>` : ''}
+      ${errHtml(e, 'api_key', p)}
     </div>
     <div class="form-field">
       <label>Token</label>
-      <input id="f-trello-token" type="password" value="${d.token || ''}" placeholder="Generated from the API key page" />
+      <input id="f-trello-token" type="password" value="${esc(d.token)}" placeholder="Generated from the API key page" />
+      ${errHtml(e, 'token', p)}
     </div>
     <div class="form-field">
       <label>Board URL or short ID</label>
-      <input id="f-trello-board" value="${d.board_id || ''}" placeholder="https://trello.com/b/abc123/my-board" />
+      <input id="f-trello-board" value="${esc(d.board_id)}" placeholder="https://trello.com/b/abc123/my-board" />
       <small class="hint">URL or just the short ID (after /b/)</small>
+      ${errHtml(e, 'board_id', p)}
     </div>
     <div class="form-field">
       <label>Trigger labels <small class="hint">comma-separated</small></label>
-      <input id="f-trello-labels" value="${(d.trigger_labels || []).join(', ')}" placeholder="ai-pipeline" />
+      <input id="f-trello-labels" value="${esc((d.trigger_labels || []).join(', '))}" placeholder="ai-pipeline" />
+      ${errHtml(e, 'trigger_labels', p)}
     </div>
     <div class="form-field">
       <label>Ignore labels <small class="hint">comma-separated, optional</small></label>
-      <input id="f-trello-ignore" value="${(d.ignore_labels || []).join(', ')}" placeholder="wip, blocked" />
+      <input id="f-trello-ignore" value="${esc((d.ignore_labels || []).join(', '))}" placeholder="wip, blocked" />
     </div>
     <div class="form-field">
       <button id="f-trello-check" class="btn-check" type="button">Validate & fetch columns</button>
@@ -297,10 +409,10 @@ function renderTrelloFields(container, d, e) {
   `;
 
   const invalidate = () => {
-    state.validated.tracker = false;
+    state.checked.tracker = false;
     d._detected_lists = [];
     d.lists = { todo: '', in_progress: '', in_review: '', done: '' };
-    render();
+    container.querySelector('#f-trello-cols').innerHTML = '';
   };
   container.querySelector('#f-trello-key').oninput = (ev) => { d.api_key = ev.target.value; invalidate(); };
   container.querySelector('#f-trello-token').oninput = (ev) => { d.token = ev.target.value; invalidate(); };
@@ -318,560 +430,746 @@ function renderTrelloFields(container, d, e) {
     if (sel) sel.onchange = (ev) => { d.lists[k] = ev.target.value; render(); };
   }
 
-  container.querySelector('#f-trello-check').onclick = async () => {
-    const btn = container.querySelector('#f-trello-check');
-    const res_el = container.querySelector('#f-trello-check-result');
-    btn.disabled = true; btn.textContent = 'Checking…';
-    res_el.innerHTML = '';
-    const r = await validateStep('trello', {
-      api_key: d.api_key, token: d.token, board_id: d.board_id,
-    });
-    btn.disabled = false; btn.textContent = 'Validate & fetch columns';
+  const btn = container.querySelector('#f-trello-check');
+  btn.onclick = () => pressing(btn, async () => {
+    const resEl = container.querySelector('#f-trello-check-result');
+    btn.textContent = 'Checking…';
+    resEl.innerHTML = '';
+    const r = await validateStep('trello', { api_key: d.api_key, token: d.token, board_id: d.board_id });
+    btn.textContent = 'Validate & fetch columns';
     if (r.ok) {
-      state.validated.tracker = true;
+      state.checked.tracker = true;
       d._detected_lists = r.lists || [];
       const { autodetectStatusMapping } = await import('./trello-autodetect.js');
       const mapping = autodetectStatusMapping(d._detected_lists);
       d.lists = {
-        todo: mapping.todo || '',
-        in_progress: mapping.in_progress || '',
-        in_review: mapping.in_review || '',
-        done: mapping.done || '',
+        todo: mapping.todo || '', in_progress: mapping.in_progress || '',
+        in_review: mapping.in_review || '', done: mapping.done || '',
       };
-      res_el.innerHTML = `<span class="check-pass">Connected — ${d._detected_lists.length} lists fetched, ${Object.values(d.lists).filter(Boolean).length} auto-detected</span>`;
       render();
+      els.body.querySelector('#f-trello-check-result').innerHTML = `<span class="check-pass">Connected — ${d._detected_lists.length} lists fetched, ${Object.values(d.lists).filter(Boolean).length} auto-detected</span>`;
     } else {
-      state.validated.tracker = false;
-      const c = (r.checks || [])[0] || {};
-      res_el.innerHTML = `<span class="check-fail">${escapeHtml(c.reason || r.error || 'Check failed')}</span>`
-        + (c.fix_hint ? `<br><small class="hint">${escapeHtml(c.fix_hint)}</small>` : '');
+      state.checked.tracker = false;
+      resEl.innerHTML = failLine(r, 'Check failed');
     }
-  };
+  });
 }
 
-const renderers = {
-  identity(body) {
-    const d = state.data.identity;
-    const e = state.errors;
-    const slugify = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 63);
-    body.innerHTML = `
-      <h3>Project</h3>
-      <div class="form-field">
-        <label>Project name</label>
-        <input id="f-display-name" value="${d.display_name || ''}" placeholder="e.g. Acme Corp, Globex Inc" autofocus />
-        ${e.display_name ? `<span class="error">${e.display_name}</span>` : ''}
-      </div>
-    `;
-    body.querySelector('#f-display-name').oninput = (ev) => {
-      d.display_name = ev.target.value;
-      d.project_id = slugify(ev.target.value);
-    };
-  },
-  tracker(body) {
-    const d = state.data.tracker;
-    const e = state.errors;
-    body.innerHTML = `
-      <h3>Tracker</h3>
-      <div class="form-field">
-        <label>Provider</label>
-        <label style="margin-right: 1em;"><input type="radio" name="tracker-provider" value="jira"   ${d.provider === 'jira' ? 'checked' : ''}/> Jira</label>
-        <label><input type="radio" name="tracker-provider" value="trello" ${d.provider === 'trello' ? 'checked' : ''}/> Trello</label>
-      </div>
-      <div id="tracker-fields"></div>
-    `;
-    body.querySelectorAll('input[name=tracker-provider]').forEach((el) => {
-      el.onchange = (ev) => {
-        d.provider = ev.target.value;
-        state.validated.tracker = false;
+function renderTracker(body) {
+  const d = state.form.tracker;
+  const radio = (value, text) => el('label', { class: 'wizard-choice' },
+    el('input', { type: 'radio', name: 'tracker-provider', value, checked: d.provider === value, onchange: () => {
+      d.provider = value;
+      state.checked.tracker = false;
+      render();
+    } }), ` ${text}`);
+  const fields = el('div', { id: 'tracker-fields' });
+  body.append(el('h3', {}, 'Tracker'), el('div', { class: 'form-field' }, el('label', {}, 'Provider'),
+    el('div', {}, radio('jira', 'Jira'), radio('trello', 'Trello'))), fields);
+  if (d.provider === 'jira') renderJiraFields(fields, d.jira);
+  else renderTrelloFields(fields, d.trello);
+}
+
+async function checkTracker() {
+  const d = state.form.tracker;
+  if (!state.checked.tracker) {
+    state.refusal = d.provider === 'jira' ? 'Click "Check Jira connection" and fix any errors before going on.'
+      : 'Click "Validate & fetch columns" and fix any errors before going on.';
+    return false;
+  }
+  if (d.provider === 'trello' && Object.values(d.trello.lists).some(v => !v)) {
+    state.refusal = 'Pick a Trello list for each status before going on.';
+    return false;
+  }
+  return true;
+}
+
+// --- Repository ---
+
+function invalidateRepo() {
+  state.checked.repo = false;
+  state.repoCheck = null;
+  state.skillCheck = null;
+  const result = els.body.querySelector('#f-vcs-check-result');
+  if (result) result.replaceChildren();
+}
+
+// The project's repos whose token an added repo may borrow: the same forge.
+function lenders() {
+  const f = state.form;
+  if (f.mode !== 'add_repo') return [];
+  const project = state.projects.find(p => p.id === f.identity.project_id);
+  return (project?.repos || []).filter(r => r.provider === f.vcs.provider);
+}
+
+function forgeData() {
+  const v = state.form.vcs;
+  const where = v.provider === 'gitlab'
+    ? { url: v.gitlab.url, project_path: v.gitlab.project_path }
+    : { owner: v.github.owner, repo: v.github.repo };
+  const token = state.form.mode === 'add_repo' && v.token_from_repo
+    ? { token_from: { project_id: state.form.identity.project_id, repo_id: v.token_from_repo } }
+    : { token: v.token };
+  return { provider: v.provider, ...where, ...token };
+}
+
+function renderRepo(body) {
+  const f = state.form;
+  const v = f.vcs;
+  const changed = setter => value => { setter(value); invalidateRepo(); };
+  const providerRadio = (value, text) => el('label', { class: 'wizard-choice' },
+    el('input', { type: 'radio', name: 'vcs-provider', value, checked: v.provider === value, onchange: () => {
+      v.provider = value;
+      v.token_from_repo = '';
+      if (value === 'gitlab' && !v.gitlab.url) v.gitlab.url = 'https://gitlab.com';
+      invalidateRepo();
+      render();
+    } }), ` ${text}`);
+  body.append(el('h3', {}, 'Repository'), el('div', { class: 'form-field' }, el('label', {}, 'Forge'),
+    el('div', {}, providerRadio('github', 'GitHub'), providerRadio('gitlab', 'GitLab')), errorSpan('vcs.provider')));
+  if (v.provider === 'gitlab') {
+    body.append(
+      field('GitLab URL', textInput(v.gitlab.url, changed(x => { v.gitlab.url = x; }),
+        { placeholder: 'https://gitlab.com' }), 'vcs.gitlab.url'),
+      field('Project path', textInput(v.gitlab.project_path, changed(x => { v.gitlab.project_path = x; }),
+        { placeholder: 'acme/app' }), 'vcs.gitlab.project_path'));
+  } else {
+    body.append(
+      field('Owner', textInput(v.github.owner, changed(x => { v.github.owner = x; }), { placeholder: 'acme' }),
+        'vcs.github.owner'),
+      field('Repo', textInput(v.github.repo, changed(x => { v.github.repo = x; }), { placeholder: 'app' }),
+        'vcs.github.repo'));
+  }
+  const tokenInput = textInput(v.token, changed(x => { v.token = x; }),
+    { type: 'password', placeholder: v.provider === 'github' ? 'ghp_…' : 'glpat-…', autocomplete: 'off' });
+  const borrowable = lenders();
+  if (borrowable.length) {
+    const choice = (value, text) => el('label', { class: 'wizard-choice wizard-choice-row' },
+      el('input', { type: 'radio', name: 'vcs-token', value, checked: v.token_from_repo === value, onchange: () => {
+        v.token_from_repo = value;
+        invalidateRepo();
         render();
-      };
-    });
-    const fields = body.querySelector('#tracker-fields');
-    if (d.provider === 'jira') renderJiraFields(fields, d.jira, e);
-    else renderTrelloFields(fields, d.trello, e);
-  },
-  vcs(body) {
-    const d = state.data.vcs;
-    const e = state.errors;
+      } }), ' ', text);
+    body.append(el('div', { class: 'form-field' }, el('label', {}, 'Token'),
+      choice('', 'A new token'),
+      borrowable.map(r => choice(r.id, el('span', {}, 'the token of repo ', el('code', {}, r.id),
+        r.token_var ? el('small', { class: 'hint' }, ` (${r.token_var})`) : null))),
+      v.token_from_repo ? null : tokenInput, errorSpan('vcs.token'), errorSpan('vcs.token_from_repo')));
+  } else {
+    body.append(field('Token', tokenInput, 'vcs.token'));
+  }
+  const branchInput = textInput(v.default_branch, x => { v.default_branch = x; }, { id: 'f-vcs-branch',
+    placeholder: 'main' });
+  body.append(field('Default branch', branchInput, 'vcs.default_branch',
+    'Filled from the forge by the check when it is empty'));
+  const checkBtn = el('button', { class: 'btn-check', type: 'button' }, 'Check repository access');
+  checkBtn.onclick = () => pressing(checkBtn, async () => {
+    checkBtn.textContent = 'Checking…';
+    await checkForge();
+    checkBtn.textContent = 'Check repository access';
+    render();
+  });
+  body.append(el('div', { class: 'form-field' }, checkBtn, el('div', { id: 'f-vcs-check-result' }, repoCheckLines())));
+  const label = textInput(v.tracker_label, x => { v.tracker_label = x; },
+    { placeholder: f.identity.repo_id || 'the repo id' });
+  const note = state.labelNote && state.labelNote.label === (v.tracker_label || f.identity.repo_id)
+    ? el('small', { class: 'wizard-note' }, state.labelNote.text) : null;
+  body.append(el('div', { class: 'form-field' }, el('label', {}, 'Tracker label'), label,
+    el('small', { class: 'hint' }, 'The label that routes a ticket to this repo. Default: the repo id.'),
+    errorSpan('vcs.tracker_label'), note));
+}
 
-    const parseRepoUrl = (url) => {
-      url = url.trim().replace(/\.git$/, '').replace(/\/$/, '');
-      const ghMatch = url.match(/github\.com[/:]([^/]+)\/([^/]+)/);
-      if (ghMatch) return { provider: 'github', owner: ghMatch[1], repo: ghMatch[2] };
-      const glMatch = url.match(/^(https?:\/\/[^/]+)\/(.+?)(?:\/)?$/);
-      if (glMatch && !url.includes('github.com')) return { provider: 'gitlab', url: glMatch[1], path: glMatch[2] };
-      return null;
-    };
-
-    const currentUrl = d.provider === 'github' && d.github.owner
-      ? `https://github.com/${d.github.owner}/${d.github.repo || ''}`
-      : d.provider === 'gitlab' && d.gitlab.url && d.gitlab.project_id
-        ? `${d.gitlab.url}/${d.gitlab.project_id}`
-        : '';
-
-    const detected = d.provider === 'github' && d.github.owner
-      ? `<span class="hint">GitHub — ${d.github.owner}/${d.github.repo || '?'}</span>`
-      : d.provider === 'gitlab' && d.gitlab.project_id
-        ? `<span class="hint">GitLab — ${d.gitlab.project_id}</span>`
-        : '';
-
-    const githubFields = `
-      <div class="form-field"><label>Token (PAT with repo scope)</label><input type="password" id="f-gh-token" value="${d.github.token || ''}" placeholder="ghp_..." />${e.token ? `<span class="error">${e.token}</span>` : ''}</div>
-      <details class="advanced-toggle"><summary>Advanced settings</summary>
-        <div class="form-field"><label>Default branch</label><input id="f-gh-branch" value="${d.github.default_branch}" placeholder="develop" /></div>
-        <div class="form-field"><label>Branch prefix</label><input id="f-gh-prefix" value="${d.github.branch_prefix}" placeholder="feature" /></div>
-        <div class="form-field"><label>Merge method</label>
-          <select id="f-gh-merge">
-            <option value="squash" ${d.github.merge_method === 'squash' ? 'selected' : ''}>squash</option>
-            <option value="merge" ${d.github.merge_method === 'merge' ? 'selected' : ''}>merge</option>
-            <option value="rebase" ${d.github.merge_method === 'rebase' ? 'selected' : ''}>rebase</option>
-          </select>
-        </div>
-      </details>
-    `;
-    const gitlabFields = `
-      <div class="form-field"><label>Token</label><input type="password" id="f-gl-token" value="${d.gitlab.token || ''}" />${e.token ? `<span class="error">${e.token}</span>` : ''}</div>
-      <details class="advanced-toggle"><summary>Advanced settings</summary>
-        <div class="form-field"><label>Default branch</label><input id="f-gl-branch" value="${d.gitlab.default_branch || 'develop'}" /></div>
-        <div class="form-field"><label>Branch prefix</label><input id="f-gl-prefix" value="${d.gitlab.branch_prefix || 'feature'}" /></div>
-      </details>
-    `;
-    const providerFields = d.provider === 'github' ? githubFields : d.provider === 'gitlab' ? gitlabFields : '';
-
-    body.innerHTML = `
-      <h3>Repository</h3>
-      <div class="form-field">
-        <label>Repository URL</label>
-        <input id="f-repo-url" value="${currentUrl}" placeholder="https://github.com/owner/repo" />
-        ${detected}
-        ${e.repo_url ? `<span class="error">${e.repo_url}</span>` : ''}
-      </div>
-      <div id="vcs-provider-fields">${providerFields}</div>
-      ${d.provider ? `<div class="form-field">
-        <button id="f-vcs-check" class="btn-check" type="button">Check repository access</button>
-        <div id="f-vcs-check-result"></div>
-      </div>` : ''}
-    `;
-
-    body.querySelector('#f-repo-url').oninput = (ev) => {
-      const parsed = parseRepoUrl(ev.target.value);
-      if (parsed) {
-        d.provider = parsed.provider;
-        const id = state.data.identity;
-        if (parsed.provider === 'github') {
-          d.github.owner = parsed.owner;
-          d.github.repo = parsed.repo;
-          id.repo_id = id.repo_id || parsed.repo;
-          id.repo_display_name = id.repo_display_name || parsed.repo;
-        } else {
-          d.gitlab.url = parsed.url;
-          d.gitlab.project_id = parsed.path;
-          const slug = parsed.path.split('/').pop();
-          id.repo_id = id.repo_id || slug;
-          id.repo_display_name = id.repo_display_name || slug;
-        }
-        renderers.vcs(body);
-        body.querySelector('#f-repo-url').value = ev.target.value;
-      }
-    };
-
-    if (d.provider === 'github') {
-      body.querySelector('#f-gh-token').oninput = (ev) => d.github.token = ev.target.value;
-      body.querySelector('#f-gh-branch').oninput = (ev) => d.github.default_branch = ev.target.value;
-      body.querySelector('#f-gh-prefix').oninput = (ev) => d.github.branch_prefix = ev.target.value;
-      body.querySelector('#f-gh-merge').onchange = (ev) => d.github.merge_method = ev.target.value;
-    } else if (d.provider === 'gitlab') {
-      body.querySelector('#f-gl-token').oninput = (ev) => d.gitlab.token = ev.target.value;
-      body.querySelector('#f-gl-branch').oninput = (ev) => d.gitlab.default_branch = ev.target.value;
-      body.querySelector('#f-gl-prefix').oninput = (ev) => d.gitlab.branch_prefix = ev.target.value;
+function repoCheckLines() {
+  const out = [];
+  const c = state.repoCheck;
+  if (c) {
+    out.push(line(c.ok ? 'check-pass' : 'check-fail', c.text));
+    if (c.hint) out.push(el('small', { class: 'hint' }, c.hint));
+  }
+  const s = state.skillCheck;
+  if (s) {
+    out.push(line('wizard-line', s.line));
+    if (s.outcome === 'some' || s.outcome === 'failed') {
+      const sk = state.form.skills;
+      out.push(line('wizard-note', s.contract),
+        field('Skill for bugs', textInput(sk.bug_skill, x => { sk.bug_skill = x; }), 'skills.bug_skill'),
+        field('Skill for tasks', textInput(sk.task_skill, x => { sk.task_skill = x; }), 'skills.task_skill'));
     }
-    const vcsCheckBtn = body.querySelector('#f-vcs-check');
-    if (vcsCheckBtn) {
-      vcsCheckBtn.onclick = async () => {
-        const res_el = body.querySelector('#f-vcs-check-result');
-        vcsCheckBtn.disabled = true; vcsCheckBtn.textContent = 'Checking…';
-        res_el.innerHTML = '';
-        const checkData = d.provider === 'github'
-          ? { provider: 'github', token: d.github.token, owner: d.github.owner, repo: d.github.repo }
-          : { provider: 'gitlab', token: d.gitlab.token, project_id: d.gitlab.project_id, url: d.gitlab.url };
-        const r = await validateStep('vcs', checkData);
-        vcsCheckBtn.disabled = false; vcsCheckBtn.textContent = 'Check repository access';
-        if (r.ok) {
-          state.validated.vcs = true;
-          res_el.innerHTML = '<span class="check-pass">Repository accessible — credentials valid</span>';
-        } else {
-          state.validated.vcs = false;
-          const c = (r.checks || [])[0] || {};
-          res_el.innerHTML = `<span class="check-fail">${escapeHtml(c.reason || r.error || 'Check failed')}</span>`
-            + (c.fix_hint ? `<br><small class="hint">${escapeHtml(c.fix_hint)}</small>` : '');
-        }
-      };
-    }
-  },
-  quality(body) {
-    const d = state.data.quality;
-    const row = (key, label) => `
-      <div class="form-field">
-        <label>${label} command</label>
-        <input id="f-q-${key}-cmd" value="${d[key].command || ''}" placeholder="optional" />
-        <label><input type="checkbox" id="f-q-${key}-gate" ${d[key].hard_gate ? 'checked' : ''}/> Hard gate</label>
-      </div>
-    `;
-    body.innerHTML = `
-      <h3>Quality gates</h3>
-      <p class="hint">Commands the pipeline runs after code changes to verify quality. Leave blank to skip a gate. "Hard gate" means the pipeline stops if the command fails.</p>
-      ${row('lint', 'Lint')}${row('test', 'Test')}${row('build', 'Build')}`;
-    for (const key of ['lint', 'test', 'build']) {
-      body.querySelector(`#f-q-${key}-cmd`).oninput = (ev) => d[key].command = ev.target.value;
-      body.querySelector(`#f-q-${key}-gate`).onchange = (ev) => d[key].hard_gate = ev.target.checked;
-    }
-  },
-  async extras(body) {
-    const d = state.data.extras;
-    const e = state.errors;
-    let hasGlobal = false;
-    try { const r = await (await fetch('/api/projects/telegram-globals')).json(); hasGlobal = r.has_global; } catch {}
-    // The global Telegram language: the project follows it unless another one is picked here.
-    let globalLanguage = 'en';
-    try { globalLanguage = (await (await fetch('/api/settings/telegram-language')).json()).global || 'en'; } catch {}
-    state._globalLanguage = globalLanguage;
-    const language = d.telegram_language || globalLanguage;
-    const tgRequired = !hasGlobal;
-    state._tgRequired = tgRequired;
-    const tgHint = hasGlobal
-      ? 'Global Telegram bot configured — leave blank to use it.'
-      : 'No global Telegram config. Enter bot token and chat ID.';
-    body.innerHTML = `
-      <h3>Notifications</h3>
-      <p class="hint">${tgHint}</p>
-      <div class="form-field">
-        <label>Telegram bot token ${tgRequired ? '' : '<small class="hint">optional</small>'}</label>
-        <input type="password" id="f-ex-tg-token" value="${d.telegram_bot_token || ''}" placeholder="From @BotFather" />
-        ${e.telegram_bot_token ? `<span class="error">${e.telegram_bot_token}</span>` : ''}
-      </div>
-      <div class="form-field">
-        <label>Telegram chat ID ${tgRequired ? '' : '<small class="hint">optional</small>'}</label>
-        <input id="f-ex-tg-chat" value="${d.telegram_chat_id || ''}" placeholder="From @userinfobot" />
-        ${e.telegram_chat_id ? `<span class="error">${e.telegram_chat_id}</span>` : ''}
-      </div>
-      <div class="form-field">
-        <label>Telegram language</label>
-        <select id="f-ex-tg-language">
-          <option value="en"${language === 'en' ? ' selected' : ''}>English</option>
-          <option value="uk"${language === 'uk' ? ' selected' : ''}>Українська</option>
-        </select>
-        <small class="hint">The language the bot writes in Telegram for this project; left as it is, the project follows the global setting. GitHub stays in English. Changeable later in Settings.</small>
-      </div>
-      <div class="form-field">
-        <button id="f-tg-check" class="btn-check" type="button">Test Telegram</button>
-        <div id="f-tg-check-result"></div>
-      </div>
-    `;
-    body.querySelector('#f-ex-tg-token').oninput = (ev) => { d.telegram_bot_token = ev.target.value || null; state.validated.telegram = false; };
-    body.querySelector('#f-ex-tg-chat').oninput = (ev) => { d.telegram_chat_id = ev.target.value || null; state.validated.telegram = false; };
-    body.querySelector('#f-ex-tg-language').onchange = (ev) => {
-      d.telegram_language = ev.target.value === globalLanguage ? null : ev.target.value;
-    };
-    body.querySelector('#f-tg-check').onclick = async () => {
-      const btn = body.querySelector('#f-tg-check');
-      const res_el = body.querySelector('#f-tg-check-result');
-      btn.disabled = true; btn.textContent = 'Sending…';
-      res_el.innerHTML = '';
-      const r = await validateStep('telegram', { token: d.telegram_bot_token || '', chat_id: d.telegram_chat_id || '' });
-      btn.disabled = false; btn.textContent = 'Test Telegram';
-      if (r.ok) {
-        state.validated.telegram = true;
-        res_el.innerHTML = '<span class="check-pass">Message sent — check your Telegram</span>';
-      } else {
-        state.validated.telegram = false;
-        const c = (r.checks || [])[0] || {};
-        res_el.innerHTML = `<span class="check-fail">${escapeHtml(c.reason || r.error || 'Failed')}</span>`
-          + (c.fix_hint ? `<br><small class="hint">${escapeHtml(c.fix_hint)}</small>` : '');
-      }
-    };
-  },
-  review(body) {
-    const d = state.data;
-    const prefix = (d.identity.project_id || '').toUpperCase().replace(/-/g, '_');
-    const env = (name) => `<code>${prefix}_${name}</code>`;
-    const vp = d.vcs.provider;
-    const repo = vp === 'github'
-      ? `${d.vcs.github.owner}/${d.vcs.github.repo}`
-      : d.vcs.gitlab.project_id || '';
-    const tg = d.extras.telegram_bot_token
-      ? 'Project-specific bot configured'
-      : 'Using global bot from .env';
-    body.innerHTML = `
-      <h3>Review before creating</h3>
-      <table class="review-table">
-        <tr><th colspan="2">Project</th></tr>
-        <tr><td>Name</td><td><strong>${escapeHtml(d.identity.display_name)}</strong> <small class="hint">(${d.identity.project_id})</small></td></tr>
-        <tr><td>Repository</td><td>${escapeHtml(d.identity.repo_display_name || d.identity.repo_id || '—')} <small class="hint">(${d.identity.repo_id || '—'})</small></td></tr>
-        <tr><th colspan="2">Tracker (${escapeHtml(d.tracker.provider)})</th></tr>
-        ${d.tracker.provider === 'jira' ? `
-        <tr><td>URL</td><td>${escapeHtml(d.tracker.jira.url || '—')}</td></tr>
-        <tr><td>Project</td><td>${escapeHtml(d.tracker.jira.project_key || '—')}</td></tr>
-        <tr><td>Email</td><td>${escapeHtml(d.tracker.jira.email || '—')}</td></tr>
-        <tr><td>Labels</td><td>${(d.tracker.jira.trigger_labels || []).map(l => `<span class="review-label">${escapeHtml(l)}</span>`).join(' ')}</td></tr>
-        <tr><td>Token</td><td>•••• → ${env('JIRA_TOKEN')}</td></tr>
-        ` : `
-        <tr><td>Board ID</td><td>${escapeHtml(d.tracker.trello.board_id || '—')}</td></tr>
-        <tr><td>Labels</td><td>${(d.tracker.trello.trigger_labels || []).map(l => `<span class="review-label">${escapeHtml(l)}</span>`).join(' ')}</td></tr>
-        <tr><td>API key</td><td>•••• → ${env('TRELLO_KEY')}</td></tr>
-        <tr><td>Token</td><td>•••• → ${env('TRELLO_TOKEN')}</td></tr>
-        `}
-        <tr><th colspan="2">Repository (${vp})</th></tr>
-        <tr><td>Repo</td><td>${escapeHtml(repo)}</td></tr>
-        <tr><td>Branch</td><td>${escapeHtml(vp === 'github' ? d.vcs.github.default_branch : d.vcs.gitlab.default_branch || 'develop')}</td></tr>
-        <tr><td>Token</td><td>•••• → ${env(vp === 'github' ? 'GITHUB_TOKEN' : 'GITLAB_TOKEN')}</td></tr>
-        <tr><th colspan="2">Notifications</th></tr>
-        <tr><td>Telegram</td><td>${tg}</td></tr>
-        <tr><td>Language</td><td>${d.extras.telegram_language
-          ? (d.extras.telegram_language === 'uk' ? 'Українська' : 'English')
-          : `${(state._globalLanguage || 'en') === 'uk' ? 'Українська' : 'English'} <small class="hint">(the global setting)</small>`}</td></tr>
-      </table>
-      <p class="hint" style="margin-top:12px;">Quality gates and advanced settings can be configured later in the project YAML.</p>
-    `;
-  },
-};
+  }
+  return out;
+}
 
-const validators = {
-  identity(d) {
-    const errors = {};
-    if (!d.display_name) errors.display_name = 'required';
-    return errors;
-  },
-  tracker(d) {
-    const errors = {};
-    if (d.provider === 'jira') {
-      const j = d.jira;
-      if (!j.url) errors.url = 'required';
-      if (!j.project_key) errors.project_key = 'required';
-      if (!j.token) errors.token = 'required';
-      if (!j.trigger_labels || j.trigger_labels.length === 0) errors.trigger_labels = 'at least one label required';
-    } else if (d.provider === 'trello') {
-      const t = d.trello;
-      if (!t.api_key) errors.api_key = 'required';
-      if (!t.token) errors.token = 'required';
-      if (!t.board_id) errors.board_id = 'required';
-    }
-    return errors;
-  },
-  vcs(d) {
-    const errors = {};
-    if (!d.provider) { errors.repo_url = 'Paste a GitHub or GitLab repo URL'; return errors; }
-    if (d.provider === 'github') {
-      if (!d.github.owner || !d.github.repo) errors.repo_url = 'Could not parse owner/repo from URL';
-      if (!d.github.token) errors.token = 'required';
-    } else {
-      if (!d.gitlab.url || !d.gitlab.project_id) errors.repo_url = 'Could not parse GitLab project from URL';
-      if (!d.gitlab.token) errors.token = 'required';
-    }
-    return errors;
-  },
-  quality() { return {}; },
-  extras(d) {
-    const errors = {};
-    if (state._tgRequired) {
-      const ex = state.data.extras;
-      if (!ex.telegram_bot_token) errors.telegram_bot_token = 'required — no global Telegram config';
-      if (!ex.telegram_chat_id) errors.telegram_chat_id = 'required — no global Telegram config';
-    }
-    return errors;
-  },
-  review() { return {}; },
-};
-
-async function submit() {
-  const payload = buildPayload();
-  els.body.innerHTML = '<div class="status-panel"><p>Submitting…</p></div>';
-  els.back.style.display = 'none';
-  els.next.style.display = 'none';
-  const { status, body } = await createProject(payload);
-  if (status !== 202) {
-    renderSubmitError(status, body);
-    els.back.style.display = '';
-    els.next.style.display = '';
-    els.next.disabled = false;
+// The forge's check, then the look for the repo's own skills.
+async function checkForge() {
+  const v = state.form.vcs;
+  const data = forgeData();
+  state.skillCheck = null;
+  const r = await validateStep('vcs', data);
+  if (!r.ok) {
+    const c = (r.checks || [])[0] || {};
+    state.checked.repo = false;
+    state.repoCheck = { ok: false, text: c.reason || r.error || 'Check failed', hint: c.fix_hint || '' };
     return;
   }
-  state.running = body;
-  pollStatus();
-}
-
-function buildPayload() {
-  const d = state.data;
-  const vcs = { provider: d.vcs.provider };
-  if (d.vcs.provider === 'github') vcs.github = { ...d.vcs.github };
-  else vcs.gitlab = { ...d.vcs.gitlab };
-  const tracker = { provider: d.tracker.provider };
-  if (d.tracker.provider === 'jira') {
-    tracker.jira = { ...d.tracker.jira, trigger_labels: [...d.tracker.jira.trigger_labels], ignore_labels: [...d.tracker.jira.ignore_labels] };
-  } else {
-    const { _detected_lists, ...trelloOut } = d.tracker.trello;
-    tracker.trello = { ...trelloOut, trigger_labels: [...d.tracker.trello.trigger_labels], ignore_labels: [...d.tracker.trello.ignore_labels] };
+  if (r.default_branch && !v.default_branch) v.default_branch = r.default_branch;
+  state.repoCheck = { ok: true, text: 'Repository accessible — credentials valid' };
+  const s = await validateStep('skills', { ...data, default_branch: v.default_branch });
+  if (!s.outcome) {
+    state.checked.repo = false;
+    state.repoCheck = { ok: false, text: s.error || 'Could not look for the repo\'s own skills.' };
+    return;
   }
-  return {
-    identity: { ...d.identity },
-    tracker,
-    vcs,
-    quality: { ...d.quality },
-    extras: { ...d.extras, protected_files: [...d.extras.protected_files] },
-  };
+  if (s.outcome === 'none') Object.assign(state.form.skills, M.emptyForm().skills);
+  state.skillCheck = s;
+  state.checked.repo = true;
 }
 
-async function renderFailure(entry) {
-  let report = '';
+async function checkRepo() {
+  if (!state.checked.repo) {
+    state.refusal = 'Click "Check repository access" and fix any errors before going on.';
+    return false;
+  }
+  const f = state.form;
+  if (!f.vcs.tracker_label) f.vcs.tracker_label = f.identity.repo_id;
+  const r = await validateStep('repo_label', M.buildPayload(f));
+  state.errors = r.errors || {};
+  if (!r.ok) {
+    if (!r.errors) state.refusal = r.error || 'The check failed.';
+    return false;
+  }
+  // The note does not block, but the operator sees it once before the wizard goes on.
+  if (r.note && !(state.labelNote && state.labelNote.label === f.vcs.tracker_label && state.labelNote.text === r.note)) {
+    state.labelNote = { label: f.vcs.tracker_label, text: r.note };
+    return false;
+  }
+  return true;
+}
+
+// --- Notifications (the fields and the test as before; the globals decide what is optional) ---
+
+async function renderTelegram(body) {
+  const d = state.form.telegram;
+  if (!state.globals) {
+    body.append(line('state-msg', 'Loading…'));
+    const answer = await fetch('/api/projects/telegram-globals').then(r => r.json()).catch(() => null);
+    state.globals = answer || { has_bot: false, has_chat: false, has_global: false };
+    try {
+      state.globalLanguage = (await (await fetch('/api/settings/telegram-language')).json()).global || 'en';
+    } catch { /* English */ }
+    if (state.step === 'telegram') render();
+    return;
+  }
+  const g = state.globals;
+  const language = d.language || state.globalLanguage;
+  const optional = '<small class="hint">optional</small>';
+  const hint = g.has_bot && g.has_chat ? 'Global Telegram bot and chat configured — leave blank to use them.'
+    : g.has_bot ? 'Global Telegram bot configured; no global chat: enter a chat ID.'
+      : g.has_chat ? 'Global Telegram chat configured; no global bot: enter a bot token.'
+        : 'No global Telegram config. Enter bot token and chat ID.';
+  const box = el('div');
+  box.innerHTML = `
+    <h3>Notifications</h3>
+    <p class="hint">${esc(hint)}</p>
+    <div class="form-field">
+      <label>Telegram bot token ${g.has_bot ? optional : ''}</label>
+      <input type="password" id="f-ex-tg-token" value="${esc(d.bot_token)}" placeholder="From @BotFather" />
+      ${errHtml(state.errors, 'telegram.bot_token', '')}
+    </div>
+    <div class="form-field">
+      <label>Telegram chat ID ${g.has_chat ? optional : ''}</label>
+      <input id="f-ex-tg-chat" value="${esc(d.chat_id)}" placeholder="From @userinfobot" />
+      ${errHtml(state.errors, 'telegram.chat_id', '')}
+    </div>
+    <div class="form-field">
+      <label>Telegram language</label>
+      <select id="f-ex-tg-language">
+        <option value="en"${language === 'en' ? ' selected' : ''}>English</option>
+        <option value="uk"${language === 'uk' ? ' selected' : ''}>Українська</option>
+      </select>
+      <small class="hint">The language the bot writes in Telegram for this project; left as it is, the project follows the global setting. GitHub stays in English. Changeable later in Settings.</small>
+      ${errHtml(state.errors, 'telegram.language', '')}
+    </div>
+    <div class="form-field">
+      <button id="f-tg-check" class="btn-check" type="button">Test Telegram</button>
+      <div id="f-tg-check-result"></div>
+    </div>
+  `;
+  body.append(...box.childNodes);
+  body.querySelector('#f-ex-tg-token').oninput = (ev) => { d.bot_token = ev.target.value; state.checked.telegram = false; };
+  body.querySelector('#f-ex-tg-chat').oninput = (ev) => { d.chat_id = ev.target.value; state.checked.telegram = false; };
+  body.querySelector('#f-ex-tg-language').onchange = (ev) => {
+    d.language = ev.target.value === state.globalLanguage ? '' : ev.target.value;
+  };
+  const btn = body.querySelector('#f-tg-check');
+  btn.onclick = () => pressing(btn, async () => {
+    const resEl = body.querySelector('#f-tg-check-result');
+    btn.textContent = 'Sending…';
+    resEl.innerHTML = '';
+    const r = await validateStep('telegram', { token: d.bot_token || '', chat_id: d.chat_id || '' });
+    btn.textContent = 'Test Telegram';
+    state.checked.telegram = Boolean(r.ok);
+    resEl.innerHTML = r.ok ? '<span class="check-pass">Message sent — check your Telegram</span>' : failLine(r, 'Failed');
+  });
+}
+
+async function checkTelegram() {
+  const d = state.form.telegram;
+  const g = state.globals || {};
+  state.errors = {};
+  if (!g.has_bot && !d.bot_token) state.errors['telegram.bot_token'] = 'required — no global Telegram bot';
+  if (!g.has_chat && !d.chat_id) state.errors['telegram.chat_id'] = 'required — no global Telegram chat';
+  if (Object.keys(state.errors).length) return false;
+  if (!state.checked.telegram) {
+    state.refusal = 'Click "Test Telegram" before going on.';
+    return false;
+  }
+  return true;
+}
+
+const RENDER = { project: renderProject, tracker: renderTracker, repo: renderRepo, telegram: renderTelegram };
+const STEP_CHECKS = { project: checkProject, tracker: checkTracker, repo: checkRepo, telegram: checkTelegram };
+
+// --- Clone and draft ---
+
+async function cloneAndDraft() {
+  const r = await startSetup(M.buildPayload(state.form));
+  if (r.status === 202) {
+    resetForm();                 // the tokens leave the page's memory
+    setSetup(r.body.setup);
+    state.step = 'draft';
+    return render();
+  }
+  state.refusal = refusal(r);
+  if (r.body?.error === 'validation_failed') {
+    const byStep = M.fieldErrors(r.body);
+    state.errors = Object.assign({}, ...Object.values(byStep));
+    const first = M.stepsFor(state.form.mode).find(s => byStep[s.id]);
+    if (first && !['draft', 'done'].includes(first.id)) state.step = first.id;
+  }
+  render();
+}
+
+// --- the setup as the page knows it, and the poll ---
+
+function setSetup(setup) {
+  const before = state.setup?.state;
+  state.setup = setup;
+  if (!setup) return stopPoll();
+  if (setup.state === 'review' && (before !== 'review' || !state.fields)) {
+    state.fields = structuredClone(setup.fields || {});
+    state.writeErrors = {};
+    state.preview = null;
+    loadPreview();
+  }
+  if (setup.state === 'cloning' || setup.state === 'drafting') startPoll();
+  else stopPoll();
+}
+
+function startPoll() {
+  if (pollTimer) return;
+  pollTimer = setTimeout(pollOnce, POLL_MS);
+}
+
+function stopPoll() {
+  clearTimeout(pollTimer);
+  pollTimer = null;
+}
+
+async function pollOnce() {
+  const r = await loadSetup();
+  pollTimer = null;
+  if (els.modal.classList.contains('hidden')) return;
+  if (r.status !== 200) return startPoll();        // not reached: try again at the next tick
+  const before = state.setup?.state;
+  if (!r.body.setup) {          // discarded in another tab
+    resetForm();
+    return render();
+  }
+  setSetup(r.body.setup);
+  if (r.body.setup.state !== before) {
+    state.step = M.stepOf(r.body.setup);
+    render();
+  }
+}
+
+// --- Draft ---
+
+// The view with the screen's edits: rows added on the screen are files not yet in the checkout.
+function localView() {
+  const s = state.setup;
+  const f = state.fields || {};
+  const files = (f.required_files || []).map(item => {
+    const known = (s.files || []).find(x => x.path === item.path);
+    return { path: item.path, why: item.why, present: Boolean(known?.present), uploaded: known?.uploaded || null };
+  });
+  const variables = (f.build_env || []).map(name =>
+    ({ name, set: Boolean((s.variables || []).find(x => x.name === name)?.set) }));
+  return { ...s, fields: f, files, variables };
+}
+
+function scheduleSave() {
+  state.savePending = true;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flushSave, SAVE_MS);
+  updateDraftControls();
+}
+
+// Saves the edits now; false when the server refused them (the line says why). Saves run one after another, so the
+// last edit is the one the server keeps.
+let saving = Promise.resolve(true);
+function flushSave() {
+  clearTimeout(saveTimer);
+  saving = saving.then(saveNow);
+  return saving;
+}
+
+async function saveNow() {
+  if (!state.savePending || !state.fields) return true;
+  state.savePending = false;
+  const r = await saveSetupFields(state.fields);
+  if (r.status !== 200) {
+    state.savePending = true;
+    showTopLine(`Not saved: ${refusal(r)}`);
+    return false;
+  }
+  state.setup = r.body.setup;
+  showTopLine('');
+  updateDraftControls();
+  loadPreview();
+  return true;
+}
+
+async function loadPreview() {
+  const r = await loadSetupPreview();
+  state.preview = r.status === 200 ? r.body : { error: refusal(r) };
+  const box = els?.body.querySelector('#wizard-preview');
+  if (box) box.replaceChildren(...previewNodes());
+}
+
+function previewNodes() {
+  const p = state.preview;
+  if (!p) return [line('hint', 'Loading the preview…')];
+  if (p.error) return [line('check-fail', p.error)];
+  return [
+    p.environment ? el('pre', { class: 'wizard-preview' }, p.environment) : null,
+    el('div', { class: 'wizard-label' }, 'The files the write makes'),
+    el('ul', { class: 'wizard-list' }, (p.files || []).map(name => el('li', {}, el('code', {}, name)))),
+  ];
+}
+
+function showTopLine(text) {
+  state.topLine = text;
+  const node = els.body.querySelector('#wizard-top-line');
+  if (node) {
+    node.textContent = text;
+    node.hidden = !text;
+  }
+}
+
+function updateDraftControls() {
+  const write = els.body.querySelector('#wizard-write');
+  if (write && !write.dataset.busy) write.disabled = !M.canWrite(localView());
+  const missing = els.body.querySelector('#wizard-missing');
+  if (missing) missing.replaceChildren(missingLine(localView()) || '');
+}
+
+function missingLine(view) {
+  const n = view.files.filter(f => !f.present).length;
+  return n ? `${n} file(s) a build needs are not in the checkout yet: a run stops on a missing file.` : null;
+}
+
+function writeError(key) {
+  return state.writeErrors[key] ? el('span', { class: 'error' }, state.writeErrors[key]) : null;
+}
+
+const sourceLine = source => (source ? el('small', { class: 'hint wizard-source' }, source) : null);
+
+// A press answered beside its button: [button, its line].
+function action(text, cls, work) {
+  const out = el('span', { class: 'wizard-answer' });
+  const button = el('button', { class: cls, type: 'button' }, text);
+  button.onclick = () => pressing(button, async () => {
+    out.textContent = '';
+    const answer = await work();
+    if (answer) out.textContent = answer;
+  });
+  return [button, out];
+}
+
+function renderDraft(body) {
+  const s = state.setup;
+  if (s.state !== 'review') {
+    body.append(el('h3', {}, 'Draft'));
+    const failed = s.state === 'clone_failed' || s.state === 'draft_failed';
+    body.append(line(failed ? 'check-fail' : 'wizard-progress', M.progressLine(s)));
+    if (!failed) body.append(line('hint', 'The clone of a large repo and the session that reads it take minutes.'));
+    const buttons = el('div', { class: 'wizard-actions' });
+    if (failed) buttons.append(...action('Try again', 'btn-primary', tryAgain));
+    buttons.append(...action('Discard', 'btn-secondary', discard));
+    body.append(buttons);
+    return;
+  }
+  const view = localView();
+  const top = el('div', { id: 'wizard-top-line', class: 'check-gate-msg' }, state.topLine);
+  top.hidden = !state.topLine;
+  // A write that failed, or one a restart cut, says so at the top; a refused press of this screen under it.
+  body.append(el('h3', {}, `Draft — ${scopeOf(s)}`),
+    M.progressLine(s) ? line('check-gate-msg', M.progressLine(s)) : null, top);
+  const keyed = new Set();
+  for (const group of M.draftGroups(view)) {
+    const section = el('section', { class: 'wizard-group' }, el('h4', {}, group.title),
+      group.note ? el('p', { class: 'hint' }, group.note) : null);
+    for (const row of group.rows) {
+      keyed.add(row.key);
+      section.append(renderRow(row, keyed));
+    }
+    body.append(section);
+  }
+  const left = Object.entries(state.writeErrors).filter(([key]) => !keyed.has(key));
+  for (const [key, text] of left) body.append(line('check-fail', `${key}: ${text}`));
+  body.append(el('section', { class: 'wizard-group' }, el('h4', {}, 'Preview'),
+    el('div', { id: 'wizard-preview' }, previewNodes())));
+  const [writeBtn, writeOut] = action('Write config', 'btn-primary', writeConfig);
+  writeBtn.id = 'wizard-write';
+  writeBtn.disabled = !M.canWrite(view);
+  body.append(el('div', { id: 'wizard-missing', class: 'wizard-note' }, missingLine(view)),
+    el('div', { class: 'wizard-actions' }, ...action('Draft again', 'btn-secondary', draftAgain),
+      ...action('Discard', 'btn-secondary', discard), writeBtn, writeOut));
+}
+
+function renderRow(row, keyed) {
+  const f = state.fields;
+  const box = el('div', { class: 'form-field wizard-row' }, el('label', {}, row.label));
+  if (row.kind === 'text' || row.kind === 'area') {
+    const attrs = { value: row.value, oninput: ev => { f[row.key] = ev.target.value; scheduleSave(); } };
+    box.append(row.kind === 'area' ? el('textarea', { rows: 3, ...attrs }) : el('input', attrs));
+  } else if (row.key === 'open') {
+    box.append(row.value.length ? el('ul', { class: 'wizard-list' }, row.value.map(item => el('li', {}, item.value)))
+      : line('hint', 'Nothing.'));
+  } else if (row.kind === 'list') {
+    row.value.forEach((item, i) => {
+      keyed.add(item.key);
+      box.append(el('div', { class: 'wizard-item' },
+        el('div', { class: 'wizard-item-line' },
+          el('input', { value: item.value, oninput: ev => { f[row.key][i] = ev.target.value; scheduleSave(); } }),
+          removeButton(row.key, i)),
+        sourceLine(item.source), writeError(item.key)));
+    });
+    box.append(addButton('+ Add', () => { (f[row.key] ||= []).push(''); }));
+  } else if (row.kind === 'files') {
+    row.value.forEach((item, i) => { keyed.add(item.key); box.append(fileItem(item, i)); });
+    box.append(addButton('+ Add a file', () => { (f.required_files ||= []).push({ path: '', why: '' }); }));
+  } else if (row.kind === 'variables') {
+    row.value.forEach((item, i) => { keyed.add(item.key); box.append(variableItem(item, i)); });
+    box.append(addButton('+ Add a variable', () => { (f.build_env ||= []).push(''); }));
+  }
+  box.append(sourceLine(row.source), writeError(row.key));
+  return box;
+}
+
+// A row added or removed is saved at once and the screen drawn again.
+function structural(change) {
+  change();
+  state.savePending = true;
+  flushSave();
+  render();
+}
+
+function addButton(text, change) {
+  return el('button', { class: 'btn-secondary wizard-add', type: 'button', onclick: () => structural(change) }, text);
+}
+
+function removeButton(key, index) {
+  return el('button', { class: 'icon-btn', type: 'button', title: 'Remove', 'aria-label': 'Remove',
+    onclick: () => structural(() => { state.fields[key].splice(index, 1); }) }, '×');
+}
+
+function fileItem(item, i) {
+  const entry = state.fields.required_files[i];
+  return el('div', { class: 'wizard-item' },
+    el('div', { class: 'wizard-item-line' },
+      el('input', { value: item.path, placeholder: 'path in the repo', oninput: ev => {
+        entry.path = ev.target.value; scheduleSave();
+      } }),
+      removeButton('required_files', i)),
+    el('input', { value: item.why, placeholder: 'why a build needs it', oninput: ev => {
+      entry.why = ev.target.value; scheduleSave();
+    } }),
+    el('div', { class: 'wizard-item-line' },
+      el('span', { class: item.present ? 'check-pass' : 'check-fail' },
+        item.present ? 'in the checkout' : 'not in the checkout'),
+      item.uploaded ? el('small', { class: 'hint' }, ` uploaded, ${item.uploaded.size} bytes`) : null),
+    uploadControl(item.path), sourceLine(item.source), writeError(item.key));
+}
+
+function variableItem(item, i) {
+  const list = state.fields.build_env;
+  return el('div', { class: 'wizard-item' },
+    el('div', { class: 'wizard-item-line' },
+      el('input', { value: item.name, placeholder: 'NAME', oninput: ev => { list[i] = ev.target.value; scheduleSave(); } }),
+      removeButton('build_env', i)),
+    item.set ? el('small', { class: 'check-pass' }, 'set in the daemon\'s environment')
+      : el('input', { type: 'password', autocomplete: 'off', placeholder: 'its value, written to .env',
+        value: state.buildValues[item.name] || '',
+        oninput: ev => { state.buildValues[list[i]] = ev.target.value; } }),
+    sourceLine(item.source), writeError(item.key));
+}
+
+// A file input for one listed path; the answer stays on the row.
+function uploadControl(path) {
+  const note = el('span', { class: 'wizard-answer' }, state.uploadNotes[path] || '');
+  const input = el('input', { type: 'file', disabled: !path });
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file || input.disabled) return;
+    input.disabled = true;
+    note.textContent = 'Uploading…';
+    if (state.step === 'draft' && !(await flushSave())) {
+      note.textContent = 'Not uploaded: the edits could not be saved first.';
+      input.disabled = false;
+      return;
+    }
+    const r = await uploadSetupFile(path, file);
+    if (r.status === 200) {
+      state.uploadNotes[path] = `Uploaded ${file.name}.`;
+      state.setup = r.body.setup;
+      render();
+    } else {
+      state.uploadNotes[path] = refusal(r);
+      note.textContent = state.uploadNotes[path];
+      input.value = '';
+      input.disabled = false;
+    }
+  };
+  return el('div', { class: 'wizard-item-line' }, input, note);
+}
+
+async function tryAgain() {
+  const r = await retrySetup();
+  if (r.status !== 202) return refusal(r);
+  setSetup(r.body.setup);
+  render();
+}
+
+async function draftAgain() {
+  if (!window.confirm(REDRAFT_ASK)) return '';
+  if (!(await flushSave())) return 'The edits could not be saved: see the line at the top.';
+  const r = await redraftSetup();
+  if (r.status !== 202) return refusal(r);
+  state.fields = null;
+  state.topLine = '';
+  setSetup(r.body.setup);
+  render();
+}
+
+async function discard() {
+  if (!window.confirm(DISCARD_ASK)) return '';
+  await flushSave();
+  const r = await discardSetup();
+  if (r.status !== 200) return refusal(r);
+  resetForm();
+  render();
+}
+
+async function writeConfig() {
+  const write = els.body.querySelector('#wizard-write');
+  write.dataset.busy = '1';
   try {
-    const res = await fetch(`/api/workspaces/${encodeURIComponent(entry.ticket_id)}/report/project-setup-output.md`);
-    report = await res.text();
-  } catch {}
-  // Extract fix hints from agent output (lines starting with digits or "Fix hint")
-  const hints = report.split('\n')
-    .filter(l => /^\d+\.\s|^-\s\*\*FAIL|fix hint/i.test(l.trim()))
-    .map(l => `<li>${escapeHtml(l.trim().replace(/^\d+\.\s*/, ''))}</li>`)
-    .join('');
-  els.body.innerHTML = `
-    <div class="status-panel failed">
-      <h3>Setup failed</h3>
-      ${hints ? `<div style="text-align:left;margin-bottom:12px;"><strong>What to fix:</strong><ul>${hints}</ul></div>` : ''}
-      <details style="text-align:left;margin-bottom:12px;">
-        <summary>Full agent report</summary>
-        <pre style="white-space:pre-wrap;max-height:300px;overflow:auto;font-size:12px;">${escapeHtml(report)}</pre>
-      </details>
-      <p class="hint">Fix the issues above, then click retry. Secrets are cleared — you'll re-enter tokens.</p>
-      <button id="retry-btn" class="btn-primary">Edit & retry</button>
-    </div>
-  `;
-  document.getElementById('retry-btn').onclick = () => {
-    state.data.tracker.jira.token = '';
-    state.data.tracker.trello.token = '';
-    if (state.data.vcs.provider === 'github') state.data.vcs.github.token = '';
-    else state.data.vcs.gitlab.token = '';
-    state.data.extras.telegram_bot_token = null;
-    state.running = null;
-    state.step = 0;
-    els.next.style.display = '';
-    els.back.style.display = '';
-    els.next.disabled = false;
-    render();
-  };
-}
-
-async function renderSuccess() {
-  const d = state.data;
-  const pid = d.identity.project_id;
-  const vcs = d.vcs.provider === 'github'
-    ? `${d.vcs.github.owner}/${d.vcs.github.repo}`
-    : d.vcs.gitlab.project_id;
-
-  let mode = 'unknown';
-  try { const r = await (await fetch('/api/daemon/status')).json(); mode = r.mode; } catch {}
-
-  const modeMsg = mode === 'manual'
-    ? `<div class="mode-notice warning">
-        <strong>Daemon is in manual mode.</strong> Tickets won't be fetched automatically.
-        Switch to auto mode to start processing:
-        <button id="success-switch-auto" class="btn-check" style="margin-left:8px;">Switch to auto</button>
-       </div>`
-    : `<div class="mode-notice ok">Daemon is in auto mode — tickets will be fetched on the next poll cycle.</div>`;
-
-  els.body.innerHTML = `
-    <div class="status-panel success">
-      <h3>Project created</h3>
-      <ul style="text-align:left;">
-        <li><strong>${d.identity.display_name}</strong> (${pid})</li>
-        <li>Tracker: ${d.tracker.provider === 'jira' ? `Jira: ${d.tracker.jira.project_key} — ${d.tracker.jira.trigger_labels.join(', ')}` : `Trello board: ${d.tracker.trello.board_id || '—'}`}</li>
-        <li>VCS: ${d.vcs.provider} — ${vcs}</li>
-      </ul>
-      ${modeMsg}
-      <div style="display:flex;gap:8px;justify-content:center;margin-top:16px;">
-        <button id="success-close" class="btn-primary">Go to board</button>
-      </div>
-    </div>
-  `;
-  document.getElementById('success-close').onclick = () => { closeWizard(); };
-  const switchBtn = document.getElementById('success-switch-auto');
-  if (switchBtn) {
-    switchBtn.onclick = async () => {
-      await fetch('/api/daemon/mode', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({mode:'auto'}) });
-      switchBtn.textContent = 'Switched to auto';
-      switchBtn.disabled = true;
-    };
-  }
-  els.back.style.display = 'none';
-  els.next.style.display = 'none';
-}
-
-function renderSubmitError(status, body) {
-  els.body.innerHTML = `
-    <div class="status-panel failed">
-      <h3>Error ${status}</h3>
-      <pre>${escapeHtml(JSON.stringify(body, null, 2))}</pre>
-      <button id="back-to-form" class="btn-primary">Back to form</button>
-    </div>
-  `;
-  document.getElementById('back-to-form').onclick = () => {
-    state.step = 0;
-    els.next.disabled = false;
-    render();
-  };
-}
-
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  }[c]));
-}
-
-async function pollStatus() {
-  const { workspace } = state.running;
-  els.body.innerHTML = `
-    <div class="status-panel">
-      <h3>Setting up…</h3>
-      <div>
-        <span class="status-step" id="st-validating">VALIDATING</span>
-        <span class="status-step" id="st-writing">WRITING</span>
-        <span class="status-step" id="st-done">DONE</span>
-      </div>
-      <p id="st-message"></p>
-    </div>
-  `;
-  const project = workspace.split('/')[0];
-  let poll;
-  const tick = async () => {
-    const res = await fetch(`/api/workspaces?project_id=${project}`);
-    const body = await res.json();
-    const entry = (body.workspaces || []).find(
-      (w) => w.workspace_root && w.workspace_root.endsWith('/setup')
-        && w.company_id === project,
-    );
-    if (!entry) return;
-    const st = entry.current_state;
-    const active = (id, on) => {
-      const el = document.getElementById(id);
-      if (el) el.classList.toggle('active', on);
-    };
-    const done = (id, on) => {
-      const el = document.getElementById(id);
-      if (el) el.classList.toggle('done', on);
-    };
-    if (st === 'VALIDATING') { active('st-validating', true); }
-    if (st === 'WRITING') { done('st-validating', true); active('st-writing', true); }
-    if (st === 'SETUP_DONE') {
-      done('st-validating', true); done('st-writing', true); done('st-done', true);
-      clearInterval(poll);
-      renderSuccess();
+    if (!(await flushSave())) return 'The edits could not be saved: see the line at the top.';
+    const values = Object.fromEntries(M.buildValuesNeeded(localView())
+      .filter(name => state.buildValues[name]).map(name => [name, state.buildValues[name]]));
+    const r = await writeSetup(values);
+    if (r.status === 200) {
+      state.buildValues = {};
+      state.writeErrors = {};
+      state.topLine = '';
+      setSetup(r.body.setup);
+      state.step = 'done';
+      render();
       window.dispatchEvent(new CustomEvent('cleave:projects-changed'));
+      return '';
     }
-    if (st === 'SETUP_FAILED') {
-      clearInterval(poll);
-      await renderFailure(entry);
-    }
-  };
-  poll = setInterval(tick, 2000);
-  tick();
+    state.topLine = refusal(r);
+    state.writeErrors = r.body?.fields || {};
+    render();
+    return '';
+  } finally {
+    delete write.dataset.busy;
+  }
 }
 
-// Expose for Task 17+ module additions.
-export const _internal = { state, stepDefs, renderers, validators };
+// --- Done ---
+
+function renderDone(body) {
+  const s = state.setup;
+  const list = items => el('ul', { class: 'wizard-list' }, items.map(x => el('li', {}, el('code', {}, x))));
+  // A file uploaded here stays listed with its answer.
+  const missing = (s.files || []).filter(f => !f.present || state.uploadNotes[f.path]);
+  body.append(el('h3', { class: 'check-pass' }, `Written — ${scopeOf(s)}`),
+    el('div', { class: 'wizard-label' }, 'Files written'), list(s.files_written || []),
+    el('div', { class: 'wizard-label' }, 'Variables added to .env'),
+    (s.env_added || []).length ? list(s.env_added) : line('hint', 'None.'),
+    el('div', { class: 'wizard-label' }, 'The checkout'), el('div', {}, el('code', {}, s.checkout)));
+  if (missing.length && !state.closed) {
+    body.append(el('div', { class: 'wizard-label' }, 'Files a build needs, not in the checkout yet'),
+      ...missing.map(f => el('div', { class: 'wizard-item' }, el('code', {}, f.path),
+        f.why ? el('small', { class: 'hint' }, ` ${f.why}`) : null, uploadControl(f.path))));
+  }
+  body.append(el('div', { class: 'wizard-label' }, 'Left on the host'),
+    el('ul', { class: 'wizard-list' }, (s.left_on_host || []).map(x => el('li', {}, x))));
+  const restart = el('div', { class: 'wizard-restart' });
+  mountRestart(restart, async (started, out) => {
+    out.replaceChildren(line('check-pass', M.servedLine(started, scopeOf(s))));
+    if (state.closed) return;
+    const r = await closeSetup();
+    if (r.status === 200) state.closed = true;
+    else out.append(line('check-fail', refusal(r)));
+  });
+  body.append(restart);
+  if (state.doneLine) body.append(line('check-gate-msg', state.doneLine));
+}
+
+async function closeDone() {
+  if (!state.closed) {
+    const r = await closeSetup();
+    if (r.status !== 200 && r.body?.error !== 'no_setup') {
+      state.doneLine = refusal(r);
+      return render();
+    }
+  }
+  resetForm();
+  els.modal.classList.add('hidden');
+}
+
+// --- the restart: on the Done screen and in Settings ---
+
+// A Restart daemon button with its line under it. After a 202 the page asks GET /api/daemon/started every 3 s
+// (a failed request is "not back yet") until a later start time answers, then hands it to `onBack(started, out)`.
+export function mountRestart(container, onBack) {
+  const button = el('button', { class: 'btn-primary', type: 'button' }, 'Restart daemon');
+  const out = el('div', { class: 'wizard-restart-out' });
+  button.onclick = () => pressing(button, async () => {
+    out.replaceChildren();
+    const before = await loadDaemonStarted();
+    if (before.status !== 200) return out.replaceChildren(line('check-fail', refusal(before)));
+    const r = await restartDaemon();
+    if (r.status !== 202) {
+      if (r.body?.error === 'live') {
+        return out.replaceChildren(line('check-fail', 'Not restarted: still live:'),
+          el('ul', { class: 'wizard-list' }, (r.body.live || []).map(x => el('li', {}, x))));
+      }
+      return out.replaceChildren(line('check-fail', refusal(r)));
+    }
+    out.replaceChildren(line('wizard-progress', 'Restarting: waiting for the daemon to answer again…'));
+    const startedAt = before.body.started_at;
+    const t0 = Date.now();
+    for (;;) {
+      await new Promise(resolve => setTimeout(resolve, POLL_MS));
+      const s = await loadDaemonStarted();
+      const outcome = M.restartOutcome(startedAt, s.status === 200 ? s.body : null, Date.now() - t0);
+      if (outcome === 'back') return onBack(s.body, out);
+      if (outcome === 'timeout') return out.replaceChildren(line('check-fail', TIMEOUT_LINE));
+    }
+  });
+  container.append(button, out);
+}

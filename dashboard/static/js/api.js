@@ -74,14 +74,47 @@ export async function validateStep(step, data) {
   return res.json().catch(() => ({ ok: false, error: 'Invalid response from server' }));
 }
 
-export async function createProject(payload) {
-  const res = await fetch('/api/projects/create', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(payload),
-  });
-  const body = await res.json().catch(() => ({}));
+// The wizard's setup and the restart: every helper answers {status, body}; body is null when the answer is not JSON,
+// and status 0 when the request did not reach the server. The page shows a refusal beside the button pressed.
+async function call(url, method = 'GET', body) {
+  const init = { method };
+  if (body !== undefined) {
+    init.headers = { 'Content-Type': 'application/json' };
+    init.body = JSON.stringify(body);
+  }
+  return answer(url, init);
+}
+
+async function answer(url, init) {
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch {
+    return { status: 0, body: null };
+  }
+  const text = await res.text().catch(() => '');
+  let body = null;
+  try {
+    body = JSON.parse(text);
+  } catch { /* not JSON */ }
   return { status: res.status, body };
+}
+
+export const loadSetup = () => call('/api/projects/setup');
+export const startSetup = payload => call('/api/projects/setup', 'POST', payload);
+export const retrySetup = () => call('/api/projects/setup/retry', 'POST', {});
+export const redraftSetup = () => call('/api/projects/setup/redraft', 'POST', {});
+export const saveSetupFields = fields => call('/api/projects/setup/fields', 'PUT', { fields });
+export const loadSetupPreview = () => call('/api/projects/setup/preview');
+export const writeSetup = buildValues => call('/api/projects/setup/write', 'POST', { build_values: buildValues });
+export const discardSetup = () => call('/api/projects/setup/discard', 'POST', {});
+export const closeSetup = () => call('/api/projects/setup/close', 'POST', {});
+export const restartDaemon = () => call('/api/daemon/restart', 'POST', {});
+export const loadDaemonStarted = () => call('/api/daemon/started');
+
+// The file is the raw body: the server takes no multipart form.
+export function uploadSetupFile(path, file) {
+  return answer(`/api/projects/setup/upload?path=${encodeURIComponent(path)}`, { method: 'PUT', body: file });
 }
 
 export async function loadSwitches() {

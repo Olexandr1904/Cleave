@@ -1,6 +1,7 @@
-// settings.js — Settings view (model picker, Telegram language, quiet hours)
+// settings.js — Settings view (model picker, Telegram language, quiet hours, the daemon's restart)
 
 import { esc } from './helpers.js';
+import { mountRestart } from './project-wizard.js';
 
 let baseline = null;
 
@@ -30,10 +31,12 @@ export async function renderSettings() {
         </div>
         <div id="settings-language" class="settings-language"></div>
         <div id="settings-quiet" class="settings-quiet"></div>
+        <div id="settings-daemon" class="settings-daemon"></div>
       </section>
     `;
     renderLanguage(document.getElementById('settings-language'));
     renderQuietHours(document.getElementById('settings-quiet'));
+    renderDaemon(document.getElementById('settings-daemon'));
 
     const select = document.getElementById('settings-model');
     const save = document.getElementById('settings-save');
@@ -187,6 +190,20 @@ async function renderQuietHours(el) {
   } catch (e) {
     el.innerHTML = `<div class="state-msg" style="color:#f85149;">Quiet hours: ${esc(String(e))}</div>`;
   }
+}
+
+// Restart daemon: the same call, refusals and waiting lines as the wizard's Done screen.
+function renderDaemon(el) {
+  el.innerHTML = `
+    <h2 class="settings-section-title">Daemon</h2>
+    <p class="settings-help">Starts the daemon again, so that a repo set up since its start is served. Refused while anything is live, while the config would not load, or when nothing would start the daemon again.</p>
+  `;
+  const row = document.createElement('div');
+  row.className = 'settings-restart';
+  el.append(row);
+  mountRestart(row, (started, out) => {
+    out.textContent = 'The daemon is back.';
+  });
 }
 
 function setPill(el, text, cls) {

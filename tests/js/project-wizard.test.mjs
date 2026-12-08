@@ -363,3 +363,82 @@ test('no model function returns markup for hostile text', () => {
     assert.ok(!all.includes('&lt;') && !all.includes('&quot;'), 'nothing is escaped: the page escapes');
   }
 });
+
+test('draftGroups: no setup gives no groups', () => {
+  assert.deepEqual(W.draftGroups(null), []);
+});
+
+test('progressLine: a review with an error shows the error', () => {
+  const cut = 'the write was cut by a restart: press Write config again';
+  assert.equal(W.progressLine(setup({ state: 'review', error: cut })), cut);
+  assert.equal(W.progressLine(setup({ state: 'review', error: '' })), '');
+});
+
+// The api.js helpers of the wizard and the restart, over a stubbed fetch.
+const API = await import('../../dashboard/static/js/api.js');
+
+function stubFetch(status, text) {
+  const calls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method || 'GET', headers: init.headers || {}, body: init.body });
+    return new Response(text, { status });
+  };
+  return calls;
+}
+
+const HELPERS = [
+  ['loadSetup', [], 'GET', '/api/projects/setup', undefined],
+  ['startSetup', [{ mode: 'new_project' }], 'POST', '/api/projects/setup', { mode: 'new_project' }],
+  ['retrySetup', [], 'POST', '/api/projects/setup/retry', {}],
+  ['redraftSetup', [], 'POST', '/api/projects/setup/redraft', {}],
+  ['saveSetupFields', [{ owns: 'the app' }], 'PUT', '/api/projects/setup/fields', { fields: { owns: 'the app' } }],
+  ['loadSetupPreview', [], 'GET', '/api/projects/setup/preview', undefined],
+  ['writeSetup', [{ NPM_TOKEN: 'x y' }], 'POST', '/api/projects/setup/write', { build_values: { NPM_TOKEN: 'x y' } }],
+  ['discardSetup', [], 'POST', '/api/projects/setup/discard', {}],
+  ['closeSetup', [], 'POST', '/api/projects/setup/close', {}],
+  ['restartDaemon', [], 'POST', '/api/daemon/restart', {}],
+  ['loadDaemonStarted', [], 'GET', '/api/daemon/started', undefined],
+];
+
+for (const [name, args, method, url, body] of HELPERS) {
+  test(`api.${name}: ${method} ${url}, answers {status, body}`, async () => {
+    const calls = stubFetch(409, JSON.stringify({ error: 'busy' }));
+    const answer = await API[name](...args);
+    assert.deepEqual(answer, { status: 409, body: { error: 'busy' } });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, url);
+    assert.equal(calls[0].method, method);
+    if (body === undefined) {
+      assert.equal(calls[0].body, undefined);
+    } else {
+      assert.deepEqual(JSON.parse(calls[0].body), body);
+      assert.equal(calls[0].headers['Content-Type'], 'application/json');
+    }
+  });
+}
+
+test('api.uploadSetupFile: PUT with the path in the query and the file as the raw body', async () => {
+  const calls = stubFetch(200, JSON.stringify({ setup: { state: 'review' } }));
+  const blob = new Blob(['sdk.dir=/x']);
+  const answer = await API.uploadSetupFile('app/local.properties', blob);
+  assert.deepEqual(answer, { status: 200, body: { setup: { state: 'review' } } });
+  assert.equal(calls[0].url, '/api/projects/setup/upload?path=app%2Flocal.properties');
+  assert.equal(calls[0].method, 'PUT');
+  assert.equal(calls[0].body, blob);
+});
+
+test('api helpers: a body that is not JSON is answered with its status and a null body', async () => {
+  stubFetch(500, 'Internal Server Error');
+  assert.deepEqual(await API.restartDaemon(), { status: 500, body: null });
+  stubFetch(413, '');
+  assert.deepEqual(await API.uploadSetupFile('a', new Blob(['x'])), { status: 413, body: null });
+});
+
+test('api helpers: a request that does not reach the server is status 0', async () => {
+  globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  assert.deepEqual(await API.loadDaemonStarted(), { status: 0, body: null });
+});
+
+test('api: createProject is gone', () => {
+  assert.equal(API.createProject, undefined);
+});

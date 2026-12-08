@@ -427,6 +427,20 @@ async def test_a_drafted_command_with_a_hidden_variable_reference_is_never_writt
     assert sorted(p.name for p in rig.config.iterdir()) == ["global.yaml"] and rig.fakes.checks == 0
 
 
+async def test_a_write_never_names_a_variable_the_daemon_has_as_one_it_adds(svc, rig, monkeypatch):
+    await in_review(svc)
+    named: list[list[str]] = []
+
+    async def cut(record, **kwargs):          # the restart comes while the write runs
+        named.append(svc.store.get("acme", "app").build_env_added)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(service_module, "write_config", cut)
+    with pytest.raises(asyncio.CancelledError):
+        await svc.write({"JAVA_HOME": "/other", "APP_KEY": "k1"})
+    assert named == [["APP_KEY"]]
+
+
 async def test_two_writes_at_once_the_second_is_refused(svc, rig):
     await in_review(svc)
     rig.fakes.check_gate = asyncio.Event()

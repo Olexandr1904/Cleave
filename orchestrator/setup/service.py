@@ -414,9 +414,10 @@ class SetupService:
         record = self._active(("review",))   # refused while a write holds the lock: never queued
         async with self._write_lock:
             # The record names the variables this write is about to add, so that recover() can take them back
-            # after a restart cuts the write; never a name .env already held.
+            # after a restart cuts the write; never a name .env or the daemon's environment already held.
             existing = read_existing_vars(self._env_path)
-            record.build_env_added = [name for name in build_values if name not in existing]
+            record.build_env_added = [name for name in build_values
+                                      if name not in existing and name not in self._environ]
             self.store.save(record)
             try:
                 files = await write_config(

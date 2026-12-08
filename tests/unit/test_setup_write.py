@@ -404,6 +404,29 @@ async def test_an_environment_file_already_there_is_named(config_with_project, e
     assert exc.value.file == str(live)
 
 
+@pytest.mark.parametrize("name", ["app.yaml", "app.environment.md"])
+async def test_a_repo_file_that_appeared_during_the_check_is_not_written_over(config_with_project, env, name):
+    live = config_with_project / "projects" / "acme" / "repos" / name
+    others = [p for p in live.parent.iterdir()]
+
+    async def appears(staging: Path) -> dict:
+        live.write_text("written by hand\n", encoding="utf-8")
+        return {"success": True}
+
+    with pytest.raises(WriteFailed) as exc:
+        await _write(_add_repo_record(), config_with_project, env, check=appears)
+    assert exc.value.file == str(live)
+    assert live.read_text(encoding="utf-8") == "written by hand\n"
+    assert sorted(live.parent.iterdir()) == sorted([*others, live])
+
+
+def test_the_tracker_host_has_no_user_and_keeps_its_port(config):
+    record = _new_project_record()
+    record.answers["tracker"]["jira"]["url"] = "https://user:secret@tracker.example.com:8443/x"
+    preview = environment_preview(record, config, TEMPLATE)
+    assert "Jira at tracker.example.com:8443" in preview and "secret" not in preview
+
+
 async def test_a_new_project_that_appeared_during_the_check_is_not_written_over(config, env):
     async def appears(staging: Path) -> dict:
         (config / "projects" / "acme").mkdir(parents=True)

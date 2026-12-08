@@ -12,8 +12,8 @@
 ## Directory Layout
 
 ```
-/home/admin0/tot/              Development (git repo, edit here)
-/home/admin0/cleave-prod/      Production (separate clone, pinned to tag)
+~/cleave/                      Development (git repo, edit here)
+~/cleave-prod/                 Production (separate clone, pinned to tag)
 /var/log/cleave/               Daemon logs
 ```
 
@@ -22,7 +22,7 @@
 From your dev directory:
 
 ```bash
-cd /home/admin0/tot
+cd ~/cleave
 
 # Tag a release
 git tag v0.1.0
@@ -32,7 +32,7 @@ git push origin master --tags
 ./scripts/deploy.sh --init v0.1.0
 
 # Fill in API keys
-nano /home/admin0/cleave-prod/.env
+nano ~/cleave-prod/.env
 
 # Start the service
 sudo systemctl start cleave
@@ -41,7 +41,7 @@ sudo systemctl start cleave
 ## Deploying a New Version
 
 ```bash
-cd /home/admin0/tot
+cd ~/cleave
 
 # Bump version in pyproject.toml, commit, tag
 git tag v0.2.0
@@ -302,7 +302,7 @@ On a GitLab repo, the same holds for its host: no `glab` login for the host user
 ## Dry-Run Testing (Development)
 
 ```bash
-cd /home/admin0/tot
+cd ~/cleave
 source .venv/bin/activate
 source .env
 python main.py --config config-live --dry-run

@@ -987,7 +987,7 @@ def test_the_restarts_shutdown_stops_each_loop_that_takes_work_then_the_daemon(t
     monkeypatch.setattr(uvicorn, "Server", NoServer)
     _, built, _ = _run_main(tmp_path, monkeypatch, flow="skill", dashboard=True)
 
-    assert set(seen["before"]) == {"Skill runs", "Ticket scan", "Assigned poll", "Comparisons"}
+    assert set(seen["before"]) == {"Skill runs", "Ticket scan", "Assigned poll"}
     assert not any(seen["before"].values()) and all(seen["after"].values())
     assert built["loop"].shutdown_event.is_set()
     assert handed["live"]() == []

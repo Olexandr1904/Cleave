@@ -2,7 +2,7 @@
 
 Every command, switch command, free-text intent, inline button, and reply pattern Cleave's Telegram bot understands.
 
-This doc is a user-facing reference. For the implementation/spec, see [docs/features/telegram-notifications.md](features/telegram-notifications.md).
+This doc is a user-facing reference. A skill run's messages, replies and buttons are in [docs/skill-flow.md](skill-flow.md#telegram).
 
 ---
 
@@ -13,7 +13,7 @@ Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env`.
 - **Bot token:** create a bot via [@BotFather](https://t.me/BotFather)
 - **Chat id:** message [@userinfobot](https://t.me/userinfobot) for a personal chat id; for a group, add the bot to the group and use the negative group id
 
-The bot polls (no webhooks) and starts automatically when the daemon starts. If `TELEGRAM_BOT_TOKEN` is empty, Telegram is disabled and Cleave escalates only via the dashboard.
+The bot polls (no webhooks) and starts automatically when the daemon starts. If `TELEGRAM_BOT_TOKEN` is empty, Telegram is disabled, and so is the skill flow (`Skill flow: off (no Telegram)…` at start): a run nobody could be told about is never made.
 
 ## Allowlist
 
@@ -24,7 +24,7 @@ The bot ignores messages from chat ids that aren't on its allowlist. The allowli
 
 If the allowlist ends up empty for any reason, the bot is locked down (fail-safe) — it accepts no messages until at least one chat id is configured. New projects added through the dashboard wizard extend the allowlist live.
 
-Replies to [reviewer messages](#replying-to-reviewer-messages) and taps on its **Yes** / **No** buttons are read only in these chats too, and never in any chat when none is configured. `reviewer.telegram_chat_id` in `global.yaml` is not added to the allowlist: set it to one of the chats above. When it is none of them (or none is configured), replies to reviewer messages there are ignored: they reach neither the reviewer nor the ticket pipeline, and get no answer. The daemon says so at startup (and logs a warning), and leaves `, posting from Telegram` off its `Reviewer:` line:
+Replies to [reviewer messages](#replying-to-reviewer-messages) and taps on its **Yes** / **No** buttons are read only in these chats too, and never in any chat when none is configured. `reviewer.telegram_chat_id` in `global.yaml` is not added to the allowlist: set it to one of the chats above. When it is none of them (or none is configured), replies to reviewer messages there are ignored: they reach neither the reviewer nor the intent parser, and get no answer. The daemon says so at startup (and logs a warning), and leaves `, posting from Telegram` off its `Reviewer:` line:
 
 ```
   Reviewer: replies are ignored — reviewer.telegram_chat_id is not an allowed chat
@@ -52,17 +52,17 @@ A project without `telegram.language` follows `telegram.language` in `global.yam
 | Free-text and switch commands (`status`, `tickets start`, …) | the language of the projects whose `default_chat_id` is that chat when they agree, else `global.yaml`'s |
 | Credential lines (no project) | `global.yaml`'s |
 
-**What is translated:** everything the bot sends, including what models wrote. Cleave's own texts (notifications, hints, errors, button labels) come from a hand-written Ukrainian catalogue (`orchestrator/tg_uk/`). Text a model wrote — finding titles and Telegram lines, the suggested event's reason, why a candidate was dropped, drafted re-check replies, the `text N` text, edit and draft results, escalation reasons and agent output, the comment classifier's assessment, a [skill run](skill-flow.md)'s relayed text, an error's detail — is translated when the message is sent: one `claude -p` turn on `haiku` per message (no tools, the reviewer sessions' scrubbed environment, on the claude.ai login), 60 s at most. Code spans and blocks, links, paths and `file:line` anchors, `#N`, ticket keys, SHAs and @-mentions are masked before the model sees the text and put back after; a text whose masks or numbers do not come back intact is shown as written, and so is everything in the message when the turn fails or times out: a translation never holds back or loses a message. An English project never makes the call. A review or re-check message is translated once, before its first part goes out, and kept with the job's run (a skill run's message, with the skill run): a resend sends exactly the same parts, even after the project's language changed.
+**What is translated:** everything the bot sends, including what models wrote. Cleave's own texts (notifications, hints, errors, button labels) come from a hand-written Ukrainian catalogue (`orchestrator/tg_uk/`). Text a model wrote — finding titles and Telegram lines, the suggested event's reason, why a candidate was dropped, drafted re-check replies, the `text N` text, edit and draft results, a [skill run](skill-flow.md)'s relayed text, an error's detail — is translated when the message is sent: one `claude -p` turn on `haiku` per message (no tools, the reviewer sessions' scrubbed environment, on the claude.ai login), 60 s at most. Code spans and blocks, links, paths and `file:line` anchors, `#N`, ticket keys, SHAs and @-mentions are masked before the model sees the text and put back after; a text whose masks or numbers do not come back intact is shown as written, and so is everything in the message when the turn fails or times out: a translation never holds back or loses a message. An English project never makes the call. A review or re-check message is translated once, before its first part goes out, and kept with the job's run (a skill run's message, with the skill run): a resend sends exactly the same parts, even after the project's language changed.
 
 **What stays as it is:**
 
-- **Commands.** Hints quote them in the grammar's words (`"post 1 2 4 approve"`, `"edit 2: …"`, `"review again"`, `"skip"`, `"retry ACME-12 from dev"`, `fix`, `won't fix: <reason>`), and every reply works as before, in English or with the Russian/Ukrainian synonyms.
+- **Commands.** Hints quote them in the grammar's words (`"post 1 2 4 approve"`, `"edit 2: …"`, `"review again"`, `"skip"`, `fix`), and every reply works as before, in English or with the Russian/Ukrainian synonyms.
 - **GitHub.** Reviews and replies are posted in English, from the job copy's report and replies plan, which never hold a translation; edit and draft sessions still write English whatever language your instruction is in. In Ukrainian, `text N` and edit/draft results end with `(На GitHub піде англійський текст.)`.
-- **What people wrote:** PR and ticket titles, quoted review comments, branch names, your own words (an edit instruction, a won't-fix reason).
-- **Names Cleave and GitHub use:** stage and state ids (`DEV`, `PR_REVIEW`, `superseded`), events (`REQUEST_CHANGES`), `Summary`, repo and project ids.
-- **Everything outside Telegram:** the dashboard, stored job reasons and workspace errors, events and logs.
+- **What people wrote:** PR and ticket titles, quoted review comments, branch names, your own words (an edit instruction, a reply to a skill run).
+- **Names Cleave and GitHub use:** state ids (`pr_open`, `superseded`), events (`REQUEST_CHANGES`), `Summary`, repo and project ids.
+- **Everything outside Telegram:** the dashboard, stored job and run reasons, events and logs.
 
-The cost: haiku turns of a few hundred to a few thousand tokens, only for messages that hold model text (a review message, an escalation, a `text N`), on the claude.ai subscription's usage like the reviewer's sessions.
+The cost: haiku turns of a few hundred to a few thousand tokens, only for messages that hold model text (a review message, a skill run's message, a `text N`), on the claude.ai subscription's usage like the reviewer's sessions.
 
 ---
 
@@ -76,19 +76,18 @@ Change the window or switch it off in the dashboard (**Settings → Quiet hours*
 
 ## Switch commands
 
-Fixed commands pause and resume the ticket pipeline and reviewer mode, show the status and retry a ticket. They are not replies, and they run before the LLM intent parser (allowlisted chats only):
+Fixed commands pause and resume the tickets and reviewer mode, and show the status. They are not replies, and they run before the LLM intent parser (allowlisted chats only):
 
 | Command | Effect |
 |---|---|
-| `tickets pause` / `tickets start` | Pause / resume the ticket pipeline globally |
+| `tickets pause` / `tickets start` | Pause / resume the tickets globally: while paused, no ticket is taken and no queued [skill run](skill-flow.md#how-a-run-goes) starts (a run already working goes on until it parks) |
 | `reviews pause` / `reviews start` | Pause / resume reviews globally |
 | any of the above + a repo id, e.g. `tickets pause app` or `reviews start acme/app` | Same, for one repo (`repo` or `project/repo`) |
-| `status`, `/status` | The switch block (tickets and reviews, global and per repo), then the pipeline summary (see [The status summary](#the-status-summary)) |
-| `status ACME-12`, `/status 12` | The ticket's detail: stage, branch, Jira URL, PR URL, iteration counts, what blocked it; for a ticket with no staged workspace, its [skill run](skill-flow.md#status) that has not ended |
-| `retry ACME-12`, `/retry 12` | Re-run a BLOCKED, FAILED or DEFERRED ticket from the furthest stage its reports show it reached (back to the judge that blocked it) |
-| `retry ACME-12 from <stage>` | Re-run it from that stage: `analysis`, `plan_review`, `dev`, `scope_check` (or `scope check`), `code_review`, `qa`, `push` (or `pushed`) |
+| `status`, `/status` | The switch block (tickets and reviews, global and per repo), then the status summary (see [The status summary](#the-status-summary)) |
+| `status ACME-12`, `/status 12` | The ticket's newest [skill run](skill-flow.md#status) that has not ended; `No skill run found for ACME-12.` when it has none |
+| `retry ACME-12`, `retry ACME-12 from <stage>` | Gone with the old pipeline: answered `This command was for the old pipeline and is gone; use the ticket's own message.` A skill run is continued by **Approve** or a reply on its own message |
 
-These answer at once: no model turn and no `⚙️ Processing...` line. A ticket key may be typed in any case or as its number alone (`12` names `ACME-12` when it is the only active ticket ending in `-12`; when several do, the bot lists them and does nothing). For the number alone a [skill run](skill-flow.md#status) with a PR open is not counted, since such a run never ends; its full key still finds it. A slash command may carry the bot's name (`/status@CleaveBot`). Any other wording (`what's stuck?`, `resume ACME-12`) goes to the [intent parser](#free-text-commands).
+These answer at once: no model turn and no `⚙️ Processing...` line. A ticket key may be typed in any case or as its number alone (`12` names `ACME-12` when it is the only ticket with a run ending in `-12`; when several do, the bot lists them and does nothing). For the number alone a [skill run](skill-flow.md#status) with a PR open is not counted, since such a run never ends; its full key still finds it. A slash command may carry the bot's name (`/status@CleaveBot`). Any other wording (`what's stuck?`, `resume ACME-12`) goes to the [intent parser](#free-text-commands).
 
 Commands are case-insensitive. Russian/Ukrainian words are accepted as input synonyms: `тикеты` / `тікети` for `tickets`; `ревью` / `рев'ю` (ASCII or typographic apostrophe) for `reviews`; `пауза` for `pause`; `старт` for `start`; `статус` for `status`. Replies are in the chat's [language](#language) whichever spelling you use.
 
@@ -110,37 +109,19 @@ With no repos it shows `· no repos` for tickets and `· no repos with reviews` 
 
 While tickets are paused, `analyze` refuses the ticket and names the command that resumes it: `ACME-1: tickets are paused globally — send "tickets start"`, or `ACME-1: tickets are paused for acme/app — send "tickets start acme/app"` when only that repo is paused.
 
-The switches are stored in `~/CleaveData/reviewer/reviewer.db` and survive restarts. **First start after upgrading:** the database is created with **tickets paused** and reviews running, so the ticket pipeline picks up nothing until you send `tickets start` (or click the `Tickets: paused ⏸` pill on the Board to switch it to running).
+The switches are stored in `~/CleaveData/reviewer/reviewer.db` and survive restarts. **First start after upgrading:** the database is created with **tickets paused** and reviews running, so Cleave takes no ticket until you send `tickets start` (or click the `Tickets: paused ⏸` pill on the dashboard's Tickets view to switch it to running).
 
 ### The status summary
 
-After the mode, uptime and last poll, each active ticket (a failed one included) is one line, and a ticket that stopped says why and what Cleave waits for:
+The summary has the mode, the uptime and `Last Jira poll`, when a tracker last answered the [label scan](skill-flow.md#when-a-ticket-is-taken). Then comes a block of the [skill runs](skill-flow.md): those that wait for you, a line each with what it waits on (`a question`, `stopped: <reason>`, `stopped by the skill`, `interrupted by a restart`, `no change: <outcome>`), and those that work, by key on one line. A run with a PR is not counted. No block when no run waits or works; `Skill runs: not read (<error>)` when the runs cannot be read.
 
 ```
-Active (4):
-  ACME-1 — blocked at Code Check
-     The plan forbids config/baseline.xml.
-     Waits for: your reply to its message, or a button below
-  ACME-2 — deferred at QA
-     Retries by itself at 13:10 UTC
-  ACME-3 — awaiting approval after Plan Review
-     Waits for: Approve or Reject on its message
-  ACME-4 — Code Review (iteration 1/2)
-```
+Cleave Status
 
-The line under a blocked ticket is the first line of its escalation's question (or of its error); under a failed or deferred one, its error. Each BLOCKED, FAILED or DEFERRED ticket gets a row of buttons under the summary, and under its `status <key>` detail:
+Mode: manual
+Uptime: 2h 5m
+Last Jira poll: 3m ago
 
-| Button | Effect |
-|---|---|
-| **Retry ACME-1** | Back to the stage it stopped at, with fresh attempts there and after, as the `retry` reply to its escalation |
-| **From stage…** | Answers with the stages as buttons; a stage tapped is `retry ACME-1 from <stage>` |
-| **Skip** | Past the stage it stopped at, to the next one, as the `skip` reply to its escalation |
-
-A tap on a ticket that runs again (or cannot go there from where it is) answers `ACME-1 is DEV now: nothing was done.`
-
-On a daemon with the [skill flow](skill-flow.md), the summary ends with a block of the skill runs: those that wait for you, a line each with what it waits on (`a question`, `stopped: <reason>`, `stopped by the skill`, `interrupted by a restart`, `no change: <outcome>`), and those that work, by key on one line. A run with a PR is not counted. No block when no run waits or works; `Skill runs: not read (<error>)` when the runs cannot be read.
-
-```
 Skill runs
 Waiting for you (2):
   ACME-1 — a question
@@ -148,7 +129,7 @@ Waiting for you (2):
 Working (1): ACME-3
 ```
 
-`status ACME-5` for a ticket with no staged workspace answers for its newest run that has not ended, with no buttons:
+`status ACME-5` answers for the ticket's newest run that has not ended, with no buttons (`No skill run found for ACME-5.` when it has none):
 
 ```
 ACME-5 — Add the login page
@@ -164,24 +145,18 @@ A `stopped` or `interrupted` run has one more line under its wait, the step **Ap
 
 ## Free-text commands
 
-The bot does not require slash prefixes. Free-text messages are classified by Claude using full pipeline context (mode, awaiting approvals, active workspaces, blocked workspaces, deferred workspaces) — so "yes" resolves the one pending approval if there's only one, "the bug is X" gets routed as `provide_input` if a workspace is BLOCKED, etc.
+The bot does not require slash prefixes. Free-text messages are classified by Claude, told the mode and how many skill runs wait for you and how many work.
 
 Recognized intents (from `integrations/telegram/intent_parser.py`):
 
 | Intent | Trigger phrases | Effect |
 |---|---|---|
-| `status` | `what's running`, `pipeline status` (`status` and `/status` are [fixed commands](#switch-commands)) | The switch block first, then [the status summary](#the-status-summary) |
-| `status` (drill-down) | `status of TICKET-123` | Per-workspace detail: stage, branch, Jira URL, PR URL, iteration counts |
-| `analyze` | `analyze TICKET-1, TICKET-2`, `pick up TICKET-1` | Validate tickets against Jira and take them: a workspace for a ticket of a repo on `staged` or `both` (used in manual mode), a skill run and no workspace for one of a repo on `ticket_flow: skill` ([skill-flow.md](skill-flow.md#taking-a-ticket-by-hand)) |
-| `approve` | `approve`, `approve TICKET-1`, `yes` (when one approval pending) | Resolve an AWAITING_APPROVAL gate to its happy-path next state |
-| `reject` | `reject`, `reject TICKET-1`, `no` (when one approval pending) | Stop a workspace at the gate |
-| `set_mode` | `/auto`, `/manual`, `auto mode`, `manual mode` | Switch pipeline mode |
-| `retry` | `resume TICKET-1` (`retry TICKET-1 [from <stage>]` is a [fixed command](#switch-commands)) | Re-run a BLOCKED, FAILED, or DEFERRED ticket from `previous_state` (or the named stage) |
-| `provide_input` | Free text replying to a BLOCKED escalation, e.g. "the bug is X", "yes both screens" | Stored on `state.human_input_reply`, fed to the agent on resume |
-| `reviewed` | `reviewed`, `review done`, `review complete` | Mark a PR_REVIEW workspace as reviewed and advance to DONE |
-| `unanswered` | `/unanswered`, `/repeat`, `what's pending`, `which comments are open` | List PR review comments still waiting on your decision |
+| `status` | `what's running`, `what's stuck?` (`status` and `/status` are [fixed commands](#switch-commands)) | The switch block first, then [the status summary](#the-status-summary) |
+| `status` (drill-down) | `status of TICKET-123` | The ticket's newest skill run, as `status TICKET-123` |
+| `analyze` | `analyze TICKET-1, TICKET-2`, `pick up TICKET-1` | Look the tickets up and take them: each gets a skill run ([skill-flow.md](skill-flow.md#taking-a-ticket-by-hand)) |
+| `set_mode` | `/auto`, `/manual`, `auto mode`, `manual mode` | Switch the mode (see [Manual vs auto mode](#manual-vs-auto-mode)) |
 
-A typed `reject` at a plan review sends the plan back to analysis, as the **Reject** button does: `Rejected ACME-123. Back to ANALYSIS.`
+`approve`, `reject`, `retry`, `provide_input`, `reviewed` and `unanswered` were commands of the old pipeline. A message that asks for one of them (`approve ACME-1`, `resume ACME-1`, `/unanswered`) is answered `This command was for the old pipeline and is gone; use the ticket's own message.`: a skill run is answered by a reply to its own message, or by its buttons.
 
 Unrecognized text gets a fallback reply listing what the bot can do. If intent classification itself errors out (network/timeout), the bot says so and asks you to retry.
 
@@ -193,13 +168,7 @@ For messages that expect discrete choices, Cleave attaches inline keyboard butto
 
 | Button label | Where it appears | Callback action |
 |---|---|---|
-| **Approve** / **Reject** | AWAITING_APPROVAL gates (manual mode) | `approve:<ticket>` / `reject:<ticket>` |
-| **Review Complete** | PR_REVIEW notifications, in a repo where reviewer mode is off (you've finished reviewing the PR) | `reviewed:<ticket>` |
-| **Fix** / **Won't Fix** | PR review comment escalations (per comment) | `pr_fix:<key>` / `pr_wontfix:<key>` |
-| **Retry Now** / **Retry** | DEFERRED notifications of a transient error (not a usage limit: that one retries only after the limit resets, on its own) and FAILED notifications | `retry:<ticket>` — back to the stage it stopped at, with fresh attempts there and after |
-| **Retry ACME-1** / **From stage…** / **Skip** | [The status summary](#the-status-summary) and a ticket's `status <key>` detail, per BLOCKED, FAILED or DEFERRED ticket | `retry:<ticket>` / `retry_pick:<ticket>` (answered with `retry_from:<ticket>:<stage>` buttons) / `skip:<ticket>` |
-| **🧹 Clear cache & retry** | FAILED notifications whose error matches the AAPT2 corruption signature | `clear_gradle:<ticket>` — stops that gradle home's own daemons, wipes `<gradle_home>/caches/*/transforms` then retries. Needs `GRADLE_USER_HOME` set (Cleave's own, in `.env`): the shared `~/.gradle` is never cleared |
-| **Show N unanswered** | PR_REVIEW summary when comments are pending your decision | `unanswered:<ticket>` |
+| **Approve** / **Drop** | A [skill run](skill-flow.md#replies-and-buttons)'s message that waits for you (after Approve or a reply, **Drop** alone while the run can still be dropped) | `sk_ok:<run>` / `sk_drop:<run>` |
 | **Yes** / **No** | The reviewer's echo of a reply it understood through the model (see [replies the grammar does not know](#replies-the-grammar-does-not-know)), and of **Push anyway…** | `rv_ok:<id>` / `rv_no:<id>` |
 | **Push + reply all** · **Diff** | A threads message of your own PR whose fix Cleave may push: pushing and replying is one move (without replies, and on a findings message: **Push** · **Diff**; replying `push` still pushes alone) | `rv_pushpost:<job>` / `rv_push:<job>` / `rv_diff:<job>` — the same as replying `push and post`, `push`, `diff` |
 | **Push anyway + reply all…** / **Push anyway…** · **Diff** | A threads or findings message whose fix touches protected files | `rv_pushx:<job>` — echoes `Push the fix with protected files (<paths>) to #1712, then post every drafted reply?` (or `… to #1712?`) with **Yes** / **No**; Yes runs `push and post anyway` (or `push anyway`) |
@@ -208,7 +177,7 @@ For messages that expect discrete choices, Cleave attaches inline keyboard butto
 
 Only the buttons of what can run are shown. A tap on a reviewer button runs nothing unless the tapped message is that job's own message.
 
-A **Retry** or **Retry Now** tap on a ticket that is no longer BLOCKED, FAILED or DEFERRED (it runs again already, say) is refused: `ACME-1 is DEV now: nothing was done.`
+A tap on a button of the old pipeline's messages (Approve or Reject at a gate, Retry, Fix, Review Complete, …) is answered `This button was for the old pipeline and is gone; nothing was done.`
 
 **Push anyway…** while the repo's forge token is failing is refused at once, without the Yes / No question: `The forge token is failing (see the dashboard): nothing posted.`
 
@@ -216,7 +185,7 @@ A fix message's buttons follow the job's state. After any action on the job, fro
 
 ### Actions from the dashboard
 
-The [dashboard](dashboard.md) can do what Telegram does: answer a blocked ticket, retry it (from its stage or a chosen one), skip it, decide a PR comment (fix, won't fix, re-investigate), mark a PR reviewed, and push, post or send a command on a reviewer job. Each one runs through the same code as the Telegram answer, so the outcome is the same.
+The [dashboard](dashboard.md) can do what Telegram does: Approve, Drop or a reply on a skill run's card (and Close, the dashboard's own), and push, post or send a command on a reviewer job. Each one runs through the same code as the Telegram answer, so the outcome is the same.
 
 So that this chat stays the full record, an action taken from the dashboard is announced here, in the project's Telegram language, as a line of the log of the job's [live message](#live-messages) or as a reply to the message it acted on (a skill run's press: a line only, below):
 
@@ -224,75 +193,42 @@ So that this chat stays the full record, an action taken from the dashboard is a
 🖥 Dashboard: push — done
 ```
 
-- A reviewer command is a line of the log of the job's message when that is live and the announcement is one line of at most 200 characters (`again: …` and `edit 2: …` repeat your text, which may not be), its outcome word linking the commit or review that landed: `— 13:04 🖥 Dashboard: push — done`. Otherwise it replies to the job's message, the link after it. A PR comment decision replies to that comment's escalation message; any other ticket action to the ticket's escalation message, else to a message with the ticket header. A push or post adds the commit or review link
+- A reviewer command is a line of the log of the job's message when that is live and the announcement is one line of at most 200 characters (`again: …` and `edit 2: …` repeat your text, which may not be), its outcome word linking the commit or review that landed: `— 13:04 🖥 Dashboard: push — done`. Otherwise it replies to the job's message, the link after it. A push or post adds the commit or review link
 - The line is short; the full outcome text is shown in the dashboard
 - A refusal (nothing was done) and a read-only command (`text`, `diff`) are not announced
 - If this announcement cannot be sent, the dashboard action is still done and the failure is logged
 - A [skill run](skill-flow.md#the-runs-card-on-the-dashboard)'s press (**Approve**, **Drop**, **Reply**, **Close** on its card in the Tickets view) that did something is a line of the log of the run's live message, in the run's language: `🖥 Dashboard: Approve — Approved — the session goes on.` It has no fallback reply: when the run has no live message, or the line is over 200 characters, nothing is sent and the daemon log says `Skill run <id>: the dashboard's line is not in its live message`
 - The dashboard only answers the host itself and the Tailscale ranges by default; see `dashboard.allowed_networks` in [dashboard.md](dashboard.md#starting-and-reaching-it)
 
-Escalation messages that need a free-text answer (BLOCKED on requirements, ambiguity, etc.) deliberately don't carry buttons — the answer text is what's needed, not a yes/no.
-
 ---
 
-## Replies and unblock flow
+## Replies
 
-A reply to a reviewer message goes to the reviewer before any of the below (see [replying to reviewer messages](#replying-to-reviewer-messages)).
+A reply (Telegram's "Reply to", not a new message) is read in this order:
 
-When Cleave escalates a BLOCKED workspace, the message you receive in Telegram is a *thread anchor*: replying to it (Telegram's "Reply to" feature, not a new message) feeds your reply back to the agent.
-
-- The reply text is stored on `state.human_input_reply` and appended to `meta/human-input.md`, together with the message it answers (`In reply to:`), so a short answer such as `yes` keeps its meaning. Every agent of the ticket then gets your replies as the **Operator Replies** section of its instructions, apart from the ticket text.
-- The workspace transitions out of BLOCKED back to its `previous_state` and the orchestrator wakes immediately.
-- The stage it goes back to, and every stage after it, gets a fresh attempt budget: a stage that was blocked by its attempt cap (`stuck after 2/2 attempts`) runs again. The stages before it keep their counts. `retry TICKET-1 from <stage>` and the dashboard's Retry follow the same rule.
-- A stage that judges earlier work (plan review, scope check, code review, QA) and rejects it on its last allowed attempt blocks the ticket right there, and that rejection is the message (`rejected 2 of 2 times`). Nothing runs after the verdict, so what you read is the current state of the work. Your reply, or `retry`, then sends the work to the stage that fixes it (the BA for a rejected plan, dev for the rest) and only after that back to the judge; `skip` accepts the work as it is; `retry TICKET-1 from <stage>` runs the stage you name, the judge included.
-- If you reply with `retry`, the workspace re-enters its `previous_state` without adding context — useful when the agent just needs another shot.
-- If you reply with `skip`, the workspace is advanced to the next stage (e.g. ANALYSIS → DEV) without re-running the blocked stage — useful when you want to move past a stuck agent rather than give it another shot.
-
-**Allowing a lint or CI configuration change.** Agents never change lint or CI/CD configuration files on their own, and nothing in a ticket can allow it. When a ticket cannot be done without such a file, the BA asks you, naming the files. A reply that allows it — naming the file (`yes, you may edit .github/workflows/release.yml`), or a plain `yes` to a question that names it — opens that file for this ticket: the BA puts it in the plan marked `(operator-authorized)`, dev changes it as the plan says, and scope-guard accepts it and names it in its certificate. The permission covers the files you named and nothing else, and `arch-rules.md` stays closed. If you decline, the plan carries the edits for a human to apply.
-
-You can also give the permission later, in a reply to any escalation of the ticket — for example when QA finds that a lint baseline is out of date. The plan is then already approved and does not list the file, or lists it as not to be touched. The permission stands without it: dev makes the change your reply and the message it answers describe, and scope-guard measures the diff against those.
-
-The PR_REVIEW notification message (the one with the Review Complete button; sent only in a repo where reviewer mode is off) is also a reply anchor. Replying to it with any text signals that you have finished reviewing and the pipeline should fetch PR comments. This is equivalent to tapping the Review Complete button.
-
-For PR review escalations specifically, replies are classified into three buckets by `_classify_reply` in `integrations/telegram/command_handler.py`:
-
-- **Fix** (exact match required, no trailing reason) → recorded as FIX, dev-agent re-engages.
-  Tokens: `fix it`, `fix`, `yes`, plus typo-tolerant variants `fxi`, `fifx`, `fixx`, `fx`, `fi`.
-- **Won't-fix** (token at start, optional `:` or whitespace + reason) → recorded as WON'T FIX, posted as a GitHub reply.
-  Tokens: `won't fix`, `wont fix`, `do not fix`, `don't fix`, `dont fix`, `not fix`, `no fix`.
-  Examples: `won't fix`, `won't fix: out of scope for this ticket`, `dont fix already handled upstream`.
-- **Anything else** → routed to a re-investigation flow (treated as a hint, not a decision).
-
-The exact-match rule for fix tokens is deliberate — a bare `yes` is FIX, but `yes please fix the import` is re-investigation, since the operator is providing context rather than a clean decision.
-
-Both decision paths echo the recognized decision back, including the matched token, e.g. `✓ Recognized as FIX (matched: 'yes'). Dev-agent will re-engage on Frag.kt:96.`
+- A reply to a [skill run](skill-flow.md#replies-and-buttons)'s message goes to its run: your answer to the session, or **Approve** when it is one OK word.
+- A reply to a reviewer message goes to the reviewer (see [replying to reviewer messages](#replying-to-reviewer-messages)).
+- A reply to an old comparison message is answered `Comparisons with the staged flow are gone; nothing was done.`
+- Any other reply, one to a message of the old pipeline (an escalation, a PR-comment message) included, is read as a new message, by the intent parser.
 
 ---
 
 ## Per-message project tagging
 
-Every outgoing message is prefixed with `[PROJECT/REPO]` so you can tell which project a notification is for when multiple projects share a chat. Per-project chat routing is supported — set `telegram.default_chat_id` on `project.yaml` to send that project's notifications to a different chat than the global one.
+Reviewer messages start with `[project/repo]`, and a skill run's with its ticket key and skill (`ACME-1 · skill run (fix-this)`), so you can tell which project a message is for when several projects share a chat. Per-project chat routing is supported — set `telegram.default_chat_id` on `project.yaml` to send that project's skill-run messages to a different chat than the global one. Reviewer messages go to the [reviewer chat](#reviewer-lines).
 
 ---
 
 ## Notification types
 
-Cleave sends Telegram notifications in these situations:
+Cleave sends Telegram messages in these situations:
 
-- **Daemon started / stopped** (informational)
-- **Heartbeat** (daily, configurable via `global.yaml` → `heartbeat`)
-- **Workspace created** (manual-mode `analyze` confirmation)
-- **AWAITING_APPROVAL gate** (with Approve/Reject buttons)
-- **BLOCKED — agent question** (free-text reply expected)
-- **BLOCKED — verification failure** (e.g. dev-agent ran but never committed)
-- **DEFERRED** — real quota exhausted, agent hit max-turns, transient agent failure (with the actual error head), a session past its wall clock, or a hard quality gate that timed out (`gate `tests` could not run (timed out): …`). The last two retry after 30 minutes, as on a host slowed by other builds, and count as one: running out of time a second time in a row at a stage, either way, fails the ticket (a session) or blocks it (a gate). A gate that could not run for any other reason (a task the build tool does not know, out of memory) blocks at once: its command is yours to fix
-- **PR opened** (informational, with PR link)
-- **PR_REVIEW pending** (only in a repo where reviewer mode is off; with Review Complete + Show N unanswered buttons)
-- **PR review comments** (per-comment Fix / Won't Fix buttons)
-- **FAILED** (with Retry button, plus 🧹 Clear cache & retry on AAPT2 errors)
-- **Workspace done**
+- **A skill run's messages** — its questions and stops, the result note, the PR, a failure, a deferral (see [skill-flow.md](skill-flow.md#messages))
+- **Reviewer lines** and the review, re-check, threads and findings messages (below)
+- **Credential lines** — a credential that changes state, and the `claude` login's expiry (see the [credential strip](dashboard.md#credential-strip))
+- **Answers** to your commands, replies and taps
 
-A typing indicator is shown while the intent parser thinks, so you can tell the bot is listening.
+While the intent parser reads a free-text message, a `⚙️ Processing...` line shows; the answer replaces it.
 
 ### Live messages
 
@@ -358,8 +294,7 @@ When a PR leaves the board, the reviewer reads its state on GitHub. A PR closed 
 
 **Never live.** These are ordinary messages, sent as before, and nothing replaces or edits them:
 
-- the staged flow's messages and their answers, and the command answers (`/status`, the switch commands);
-- the comparison's messages;
+- the command answers (`/status`, the switch commands);
 - a skill run's result note (`Cleave publishes it now …`), its `worktree left at` line and its `deferred until` line;
 - a skill run's PR message that leaves tracker writes to you (`PR opened, tracker writes left to you`, also when a restart cut them): the reviewer's first message for the PR would otherwise delete the only notice of writes only you can make;
 - the reviewer's other lines: a failed or deferred job, a large PR, a missing process document, the login line, the changed Prepare section, an edit's or a draft's result;
@@ -450,9 +385,9 @@ A long message comes in parts: it is split at line ends into messages of at most
 
 ### Replying to reviewer messages
 
-Every message the reviewer sends — its lines, the review and re-check messages, and its answers — is a reply anchor. Reply to one (Telegram's **Reply**, not a new message) and Cleave acts on the reply, or answers why it does nothing. When the job's message is [live](#live-messages), a post or a push is a line of its log, and so is an answer of one line of at most 200 characters. Every other answer is a reply to the message you replied to and is anchored like it, so you can reply to an answer too; a long one (a posting result with many replies, say) comes in up to 3 parts, each anchored the same way. A reply to a reviewer message is handled first: it never reaches the ticket pipeline's intent parser, its approvals or the escalation replies (there, the review message's own hint `post 1 2 4 approve` would read as an approval). Replies are read in [allowlisted](#allowlist) chats only. When `reviewer.db` cannot be read, a reply that matches no ticket escalation is answered `Reply not handled: the reviewer's store could not be read; nothing was done.` Cleave records each message as an anchor right after it is sent, trying 3 times 0.2 seconds apart. When that still fails, the message is out but a reply to it is not recognised: the daemon log has an error, and the job's notes on the dashboard say `message <id> is not registered; replies to it are not recognised`.
+Every message the reviewer sends — its lines, the review and re-check messages, and its answers — is a reply anchor. Reply to one (Telegram's **Reply**, not a new message) and Cleave acts on the reply, or answers why it does nothing. When the job's message is [live](#live-messages), a post or a push is a line of its log, and so is an answer of one line of at most 200 characters. Every other answer is a reply to the message you replied to and is anchored like it, so you can reply to an answer too; a long one (a posting result with many replies, say) comes in up to 3 parts, each anchored the same way. A reply to a reviewer message never reaches the intent parser (there, the review message's own hint `post 1 2 4 approve` would read as an approval). Replies are read in [allowlisted](#allowlist) chats only. When `reviewer.db` cannot be read, a reply that matches no skill run's message is answered `Reply not handled: the reviewer's store could not be read; nothing was done.` Cleave records each message as an anchor right after it is sent, trying 3 times 0.2 seconds apart. When that still fails, the message is out but a reply to it is not recognised: the daemon log has an error, and the job's notes on the dashboard say `message <id> is not registered; replies to it are not recognised`.
 
-While a repo is in reviewer mode, a reviewer command sent as a new message rather than a reply (or as a reply to a message that is not the reviewer's), in any chat the ticket pipeline reads, runs nothing and never reaches the ticket pipeline either: one that names numbers (`post 1 2 4 approve`, `text 2`, `edit 2: …`), says `all confirmed`, or is any other command of the table below (`post replies 1 3`, `draft 7`, `review again`, `skip`) is answered `Reply to the reviewer's message to act on it; nothing was done.` A bare event without numbers (`approve`, `апрув`, `request changes`) and every ticket command stay the ticket pipeline's, as before. With no repo in reviewer mode, every message goes to the ticket pipeline as before.
+While a repo is in reviewer mode, a reviewer command sent as a new message rather than a reply (or as a reply to a message that is not the reviewer's), in any [allowlisted](#allowlist) chat, runs nothing and never reaches the intent parser either: one that names numbers (`post 1 2 4 approve`, `text 2`, `edit 2: …`), says `all confirmed`, or is any other command of the table below (`post replies 1 3`, `draft 7`, `review again`, `skip`) is answered `Reply to the reviewer's message to act on it; nothing was done.` A bare event without numbers (`approve`, `апрув`, `request changes`) and every other message go to the intent parser. With no repo in reviewer mode, every message goes there.
 
 A reply runs at once only when every word in it is in the table below. Case does not matter, commas separate words, `#2` is `2`, and one final `.` or `!` is dropped. Between the words of a post you may write `comments`, `comment`, `questions`, `question` (accepted synonyms: `коментарии`, `комментарии`, `коменты`, `комменты`, `коментарі`, `коменти`, `вопросы`, `вопрос`, `питання`) and `and`, `also`, `+`, `&` (`и`, `і`, `й`, `та`). Any other reply goes to the [model fallback](#replies-the-grammar-does-not-know), which never runs anything without your **Yes**.
 
@@ -472,7 +407,7 @@ A reply runs at once only when every word in it is in the table below. Case does
 | `post all` (re-check or threads message) | `post replies`, `post replies all`, `post all replies`; `опублікуй всі`, `опубликуй все`, `пости ответы` | Posts every drafted reply not posted at this head yet, as `post replies` with their numbers |
 | `review again` | `re-review`, `rereview`, `ревью заново`, `заново ревью`, `ревью ще раз`, `рев'ю заново` | Queues a review of the PR's current head, as **Review now** does: `Queued a review of #1712 at 26c4929c5.` |
 | `skip` | `пропусти`, `пропусть` | Skips the PR's current head, as **Skip** does: `Skipped #1712 at 26c4929c5: no automatic review of this head.` |
-| `push` (threads or findings message of your own PR) | `commit and push`, `пуш`, `пушь`, `запушь`, `запуш`, `закоммить и запушь` | Commits the job's fix on the PR head the job ran on and pushes it to the PR branch, never forced and only while the branch is still at that head: `Pushed 9c2e41d07 to #1712: <commit url>`. Refused when the head moved, the branch is in a fork or is the base branch, the fix touches `reviewer.process.address_protected` files (`The fix touches protected files (…): Cleave pushes it only on "push anyway". Nothing was done.`), it was pushed already, or a ticket of the pipeline still holds the PR |
+| `push` (threads or findings message of your own PR) | `commit and push`, `пуш`, `пушь`, `запушь`, `запуш`, `закоммить и запушь` | Commits the job's fix on the PR head the job ran on and pushes it to the PR branch, never forced and only while the branch is still at that head: `Pushed 9c2e41d07 to #1712: <commit url>`. Refused when the head moved, the branch is in a fork or is the base branch, the fix touches `reviewer.process.address_protected` files (`The fix touches protected files (…): Cleave pushes it only on "push anyway". Nothing was done.`), or it was pushed already |
 | `push anyway` (threads or findings message) | `пуш все одно`, `запушь все равно` (any push word with `anyway`, `все одно`, `все равно`, `однаково`) | The same push, of a fix that touches protected files too |
 | `push and post` (threads message) | `push + post`, `push and post all`, `запушь и опубликуй все`; add `anyway` for a fix with protected files | Pushes, then, once GitHub shows the pushed commit as the head, posts every drafted reply not posted at the new head. A push that is refused or not seen on GitHub posts nothing |
 | `diff` (threads or findings message) | `patch`, `дифф`, `диф`, `патч` | Sends the fix's patch, in up to 3 parts (cut with a note; the dashboard has all of it) |
@@ -606,7 +541,7 @@ A review of your own PR (**Self-review** or **Review now** on it, see the [Revie
 
 | Answer | When |
 |---|---|
-| `Cannot fix the findings of #1712: <why>. Nothing was done.` | `no address_doc`, `not your PR`, `a ticket workspace holds it`, `held by a comparison`, `no finished self-review at this head` (the newest review at the PR's head is not done or posted) or `no confirmed findings` |
+| `Cannot fix the findings of #1712: <why>. Nothing was done.` | `no address_doc`, `not your PR`, `no finished self-review at this head` (the newest review at the PR's head is not done or posted) or `no confirmed findings` |
 | `This is not the newest self-review of #1712 at its head. Nothing was done.` | A newer review of the same head exists: reply to its message |
 | `A run on #1712 is already queued.` | A fix of the PR (of its threads or of its findings) is queued, running or deferred: one fix of a PR at a time. Fix now and `again` on a threads message refuse a findings fix the same way |
 | `A push or a post of a fix of #1712 is under way; try again when it ends. Nothing was done.` | A `push` (or a post of replies) of a fix of the PR is under way |
@@ -656,10 +591,10 @@ Replies sent while the daemon was down reach it at the start; one older than 15 
 
 ## Manual vs auto mode
 
-Mode is global (set via `global.yaml` → `pipeline.mode` or toggled live with `/auto` / `/manual`).
+Mode is global (set via `global.yaml` → `pipeline.mode`, or toggled live with `/auto` / `/manual` or the dashboard's mode pill). A [skill run](skill-flow.md#configuration) reads it when it is prepared for its first turn:
 
-- **auto** — workspace flows through every stage without gates.
-- **manual** — Cleave waits at one AWAITING_APPROVAL gate: the reviewed plan, before coding starts. A ticket whose QA passed is pushed and its PR opened without a gate; the PR is where you review the code. The gate sends a Telegram message with Approve/Reject buttons. Switching to `auto` mid-flight auto-resumes any AWAITING_APPROVAL workspaces to their happy-path next state.
+- **auto** — the skill runs unattended: Cleave passes it its `unattended` argument, and it decides and records instead of stopping to ask. A question it still asks parks the run for you.
+- **manual** — the skill stays interactive: it may ask, and Cleave's skills stop before code with their plan for your **Approve**; a reader reviews that plan first, unless `skill_flow.plan_review` is off ([Plan review](skill-flow.md#plan-review)).
 
 The `/status` reply always shows the current mode in its header.
 
@@ -670,8 +605,8 @@ The `/status` reply always shows the current mode in its header.
 Every exchange with Telegram is one `INFO` line of the daemon log (`<logging.dir>/cleave-daemon.log`), `TG <in|out> <kind> <JSON>`, with the text whole (a line break in it is `\n`):
 
 ```
-… TG out send {"message_id": 1310, "chat_id": "123456", "buttons": {"Approve": "approve:ACME-123"}, "text": "[acme/app] ACME-123: …"}
-… TG in callback {"message_id": 1310, "chat_id": "123456", "user": "octo", "data": "approve:ACME-123"}
+… TG out send {"message_id": 1310, "chat_id": "123456", "buttons": {"Approve": "sk_ok:3f2a9c1b7d10", "Drop": "sk_drop:3f2a9c1b7d10"}, "text": "ACME-123 · skill run (fix-this) — …"}
+… TG in callback {"message_id": 1310, "chat_id": "123456", "user": "octo", "data": "sk_ok:3f2a9c1b7d10"}
 … TG in message {"message_id": 1311, "chat_id": "123456", "user": "octo", "reply_to": 1310, "sent": "2026-11-20T10:00:00+00:00", "text": "push"}
 ```
 
@@ -695,6 +630,6 @@ sed -En 's/^(.{23}).*: TG (in|out) ([a-z_]+) \{/{"at":"\1","dir":"\2","kind":"\3
 
 ## See also
 
-- [docs/features/telegram-notifications.md](features/telegram-notifications.md) — implementation spec, change log, FRs
+- [docs/skill-flow.md](skill-flow.md#telegram) — a skill run's messages, replies and buttons
 - [docs/labels.md](labels.md) — Jira labels (trigger, ignore, model, repo-routing)
 - [docs/troubleshooting.md](troubleshooting.md) — what to do when notifications don't arrive

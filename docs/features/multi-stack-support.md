@@ -1,24 +1,24 @@
 # Feature: Multi-Stack Support (Pluggable Failure Recovery)
 
-**Status:** Planned
+**Status:** Dropped (2026-12-08)
 **Created:** 2026-04-30
-**Updated:** 2026-04-30
+**Updated:** 2026-12-08
 **Author:** Oleksandr Brazhenko
 
 ## Description
 
 Decouple the orchestrator from Android/Gradle-specific failure recovery so the pipeline can cleanly serve non-Android repos (web, iOS, backend) without dead code, false-firing warnings, or misleading recovery buttons. Extract a `FailureRecoveryPlugin` interface, wrap existing Gradle remediation as the first plugin, and tag each repo with a `project_type` so plugins dispatch correctly.
 
-See [`docs/multi-stack-readiness.md`](../multi-stack-readiness.md) for the full audit that motivated this feature.
+Dropped on 2026-12-08: the staged flow's orchestrator, its Gradle remediation and the files linked below are deleted with the staged flow. The skill flow, the only flow left, runs each repo's own gate commands (`skill_flow.gates`) and has no Gradle-specific recovery. The plan below is kept as it was written, its links to the deleted files taken out.
 
 ## Motivation
 
-Current state (audited 2026-04-30): Cleave is ~85% project-agnostic by design. The remaining 15% is concentrated in one module ([`orchestrator/gradle_remediation.py`](../../orchestrator/gradle_remediation.py)) wired into the orchestrator unconditionally:
+Current state (audited 2026-04-30): Cleave is ~85% project-agnostic by design. The remaining 15% is concentrated in one module (`orchestrator/gradle_remediation.py`) wired into the orchestrator unconditionally:
 
-- [`orchestrator/orchestrator.py:29-34`](../../orchestrator/orchestrator.py#L29-L34) — hard import of Gradle helpers.
-- [`orchestrator/orchestrator.py:854-857`](../../orchestrator/orchestrator.py#L854-L857) — hardcoded `"Android SDK not installed"` / `"JDK not installed"` warning strings appended to QA-pass Telegram messages on substring matches.
-- [`orchestrator/orchestrator.py:999-1016`](../../orchestrator/orchestrator.py#L999-L1016) — every failure inspected for AAPT2 arch mismatch and Gradle cache corruption; offers a `🧹 Clear cache & retry` Telegram button.
-- [`orchestrator/pr_creation.py:41-47`](../../orchestrator/pr_creation.py#L41-L47) — push retry decision uses Gradle-only environmental-failure classifier.
+- `orchestrator/orchestrator.py:29-34` — hard import of Gradle helpers.
+- `orchestrator/orchestrator.py:854-857` — hardcoded `"Android SDK not installed"` / `"JDK not installed"` warning strings appended to QA-pass Telegram messages on substring matches.
+- `orchestrator/orchestrator.py:999-1016` — every failure inspected for AAPT2 arch mismatch and Gradle cache corruption; offers a `🧹 Clear cache & retry` Telegram button.
+- `orchestrator/pr_creation.py:41-47` — push retry decision uses Gradle-only environmental-failure classifier.
 
 For a web/Python/Node repo configured today, this code would either run as dead weight or produce false positives in user-facing Telegram messages.
 
@@ -26,13 +26,13 @@ For a web/Python/Node repo configured today, this code would either run as dead 
 
 - FR1: New module `orchestrator/failure_recovery.py` defines a `FailureRecoveryPlugin` Protocol (or ABC) with at minimum: `project_type: str`, `detect(error_output: str) -> RecoveryAction | None`, `pre_push_environmental(error_output: str) -> bool`.
 - FR2: `RecoveryAction` is a small dataclass: `severity`, `user_message`, optional `button_label`, optional `button_action`.
-- FR3: Existing Gradle code in [`orchestrator/gradle_remediation.py`](../../orchestrator/gradle_remediation.py) is wrapped as `GradleRecoveryPlugin(FailureRecoveryPlugin)` with `project_type = "android-kmp"`. **No logic changes** — the regex patterns, `clear_gradle_transforms()`, and arch-mismatch help text move behind the class boundary unchanged.
+- FR3: Existing Gradle code in `orchestrator/gradle_remediation.py` is wrapped as `GradleRecoveryPlugin(FailureRecoveryPlugin)` with `project_type = "android-kmp"`. **No logic changes** — the regex patterns, `clear_gradle_transforms()`, and arch-mismatch help text move behind the class boundary unchanged.
 - FR4: `RepoInfo` in [`config/schemas.py:252-255`](../../config/schemas.py#L252-L255) gains a `project_type: str = "android-kmp"` field. Default preserves current behavior for existing repos. Allowed values documented (initially: `"android-kmp"`; `"web"`, `"ios"`, `"backend-python"`, `"backend-node"`, `"backend-go"` reserved for later).
-- FR5: Orchestrator constructor ([`orchestrator/orchestrator.py:100-110`](../../orchestrator/orchestrator.py#L100-L110)) accepts `recovery_plugins: list[FailureRecoveryPlugin]` parameter, defaulting to `[GradleRecoveryPlugin()]`. Hard imports at lines 29-34 are replaced with iteration over `self._recovery_plugins`.
+- FR5: Orchestrator constructor (`orchestrator/orchestrator.py:100-110`) accepts `recovery_plugins: list[FailureRecoveryPlugin]` parameter, defaulting to `[GradleRecoveryPlugin()]`. Hard imports at lines 29-34 are replaced with iteration over `self._recovery_plugins`.
 - FR6: At dispatch time, the orchestrator filters plugins by `repo_config.repo.project_type`, so a `web` repo never sees the Gradle classifier and vice versa.
-- FR7: The hardcoded warning strings at [`orchestrator/orchestrator.py:854-857`](../../orchestrator/orchestrator.py#L854-L857) are replaced with a single generic message: `"Build toolchain not found locally — CI on GitHub will be the authoritative gate."` The `"sdk"` / `"java"` substring detection is removed (CI is already authoritative — see [line 872](../../orchestrator/orchestrator.py#L872)).
-- FR8: [`orchestrator/pr_creation.py:41-47`](../../orchestrator/pr_creation.py#L41-L47) routes through the plugin's `pre_push_environmental()` method instead of importing `looks_like_pre_push_hook_environmental_failure` directly.
-- FR9: Existing Android repos behave **identically** before and after — same Telegram messages, same Clear-cache button, same push-retry behavior. Validated by existing tests in [`tests/unit/test_orchestrator_notify_failed.py`](../../tests/unit/test_orchestrator_notify_failed.py) passing unchanged.
+- FR7: The hardcoded warning strings at `orchestrator/orchestrator.py:854-857` are replaced with a single generic message: `"Build toolchain not found locally — CI on GitHub will be the authoritative gate."` The `"sdk"` / `"java"` substring detection is removed (CI is already authoritative — see line 872).
+- FR8: `orchestrator/pr_creation.py:41-47` routes through the plugin's `pre_push_environmental()` method instead of importing `looks_like_pre_push_hook_environmental_failure` directly.
+- FR9: Existing Android repos behave **identically** before and after — same Telegram messages, same Clear-cache button, same push-retry behavior. Validated by existing tests in `tests/unit/test_orchestrator_notify_failed.py` passing unchanged.
 
 ## Non-Requirements (explicitly out of scope)
 
@@ -46,17 +46,17 @@ For a web/Python/Node repo configured today, this code would either run as dead 
 ## Technical Approach
 
 1. Create `orchestrator/failure_recovery.py` with the Protocol and `RecoveryAction` dataclass.
-2. Refactor [`gradle_remediation.py`](../../orchestrator/gradle_remediation.py) — keep all functions; add a thin `GradleRecoveryPlugin` class that delegates to them. No regex or remediation logic changes.
+2. Refactor `gradle_remediation.py` — keep all functions; add a thin `GradleRecoveryPlugin` class that delegates to them. No regex or remediation logic changes.
 3. Modify [`config/schemas.py`](../../config/schemas.py) `RepoInfo` to add `project_type` with sensible default.
-4. Modify [`orchestrator/orchestrator.py`](../../orchestrator/orchestrator.py): replace hard imports with plugin list, replace the two failure-inspection sites (lines 854-857, 999-1016) with iteration over filtered plugins, replace hardcoded warning strings with the generic message.
-5. Modify [`orchestrator/pr_creation.py`](../../orchestrator/pr_creation.py) to call through the plugin interface.
+4. Modify `orchestrator/orchestrator.py`: replace hard imports with plugin list, replace the two failure-inspection sites (lines 854-857, 999-1016) with iteration over filtered plugins, replace hardcoded warning strings with the generic message.
+5. Modify `orchestrator/pr_creation.py` to call through the plugin interface.
 6. Add a unit test that registering zero plugins still produces a working orchestrator (no AttributeErrors, no false warnings, no `🧹 Clear cache` button in Telegram messages).
 
 Estimated scope: ~6 files touched, ~150 LOC moved/added. One focused day of work.
 
 ## Dependencies
 
-- Existing Gradle remediation module ([`orchestrator/gradle_remediation.py`](../../orchestrator/gradle_remediation.py)) — wrapped, not rewritten.
+- Existing Gradle remediation module (`orchestrator/gradle_remediation.py`) — wrapped, not rewritten.
 - Existing config schema ([`config/schemas.py`](../../config/schemas.py)) — additive change to `RepoInfo`.
 - Configuration Cascade — new field flows through the existing 3-level merge unchanged.
 
@@ -75,4 +75,5 @@ Estimated scope: ~6 files touched, ~150 LOC moved/added. One focused day of work
 
 | Date | Description |
 |------|-------------|
-| 2026-04-30 | Initial draft — seeded from `docs/multi-stack-readiness.md` audit |
+| 2026-04-30 | Initial draft — seeded from the multi-stack readiness audit |
+| 2026-12-08 | Dropped: the staged orchestrator it changes is deleted |

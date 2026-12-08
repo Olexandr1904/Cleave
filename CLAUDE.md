@@ -60,12 +60,11 @@ For multi-step tasks, state a brief plan:
 
 Strong success criteria let you loop independently. Weak criteria ("make it work") require constant clarification.
 
-## 5. Pipeline Agent Permissions
+## 5. Claude Code Permissions
 
-Cleave dispatches Claude Code agents via `claude -p` as automated subprocesses.
-These agents need tool access to read/write code, run git, and execute build commands.
-
-**Permission setup:** `.claude/settings.json` pre-approves tools for the pipeline:
+`.claude/settings.json` pre-approves tools for `claude` run in this checkout: a
+person working on Cleave, or `/add-project` (and `/list-projects`,
+`/remove-project`) setting a project up.
 
 - **File access:** Read, Write, Edit, Glob, Grep, LS
 - **Shell:** all Bash commands are allowed (git, gradlew, npm, yarn, python,
@@ -83,14 +82,10 @@ Note: deny rules match by command prefix, so they block `sudo foo` but not a
 compound like `echo x && sudo foo`. This is acceptable for the trusted pipeline,
 not an airtight sandbox.
 
-**How agents get their tools:**
-1. Each agent's `.md` frontmatter lists allowed tools (e.g., `tools: [read_file, write_file, git_operation]`)
-2. `ClaudeCodeAdapter` maps these to Claude Code tool names via `TOOL_MAP` (in `integrations/llm/claude_code_adapter.py`)
-3. The CLI is invoked with `--allowedTools Read,Write,Edit,Bash,Glob,Grep,LS`
-4. `.claude/settings.json` pre-approves these so `claude -p` runs non-interactively
-
-**Adding new agents:** List only the tools the agent needs in its frontmatter.
-Don't give write access to read-only agents (BA, scope-guard, PR-comment-responder).
+The sessions the daemon starts do not rely on this file. A skill-flow session
+runs in the repo's skill checkout and a reviewer session in its job clone, and
+each passes its own `--settings` file with its own deny rules
+(`orchestrator/skillflow/session.py`, `orchestrator/reviewer/session.py`).
 
 ---
 

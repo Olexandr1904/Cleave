@@ -1,6 +1,6 @@
 # Cleave Setup Guide
 
-How to install, configure, and run Cleave — the autonomous AI development pipeline.
+How to install, configure, and run Cleave — the daemon that works tracker tickets with a Claude Code skill session.
 
 ---
 
@@ -9,9 +9,9 @@ How to install, configure, and run Cleave — the autonomous AI development pipe
 | Requirement | Version | Notes |
 |---|---|---|
 | Python | 3.10+ | Runtime for Cleave |
-| Git | 2.x+ | Used for workspace cloning |
+| Git | 2.x+ | The skill checkout, the review clones, commits and pushes |
 | Node.js | 18+ | Required to install Claude Code CLI via npm |
-| JDK | 17+ | Required for Android/Kotlin projects (QA agent runs gradlew) |
+| JDK | 17+ | Required for Android/Kotlin projects (the gates and the session run gradlew) |
 | OS | Ubuntu 22.04+ (production), macOS/Linux (dev) | systemd needed for daemon deployment |
 
 Verify:
@@ -25,9 +25,9 @@ node --version       # 18+
 
 ### JDK (for Android/Kotlin projects)
 
-The QA agent runs `./gradlew` to execute lint, test, and build gates.
-Without a JDK, these commands fail silently and the QA agent can only
-do static analysis.
+Cleave's gates (`skill_flow.gates`, else the repo's `testing.run_command`,
+`linting.run_command` and `build.check_command`) and the skill session run
+`./gradlew`. Without a JDK these commands fail, and so do the gates.
 
 ```bash
 # Ubuntu/Debian
@@ -41,20 +41,21 @@ export JAVA_HOME=$(dirname $(dirname $(readlink -f $(which java))))
 echo "export JAVA_HOME=$JAVA_HOME" >> ~/.bashrc
 ```
 
-Verify: `./gradlew --version` in any Android workspace should print
-the Gradle version without errors.
+Verify: `./gradlew --version` in the repo's skill checkout should print
+the Gradle version without errors. Under launchd the daemon sees only `.env`
+and the plist's variables: put `JAVA_HOME` in `.env` (see
+[deploy/README.md](../deploy/README.md)).
 
 ### Host configuration
 
 Before running the daemon, configure these on the host machine. The
-daemon verifies them at startup and the dashboard shows a health strip
-if anything is broken.
+dashboard's credential strip shows a token or a `claude` login that is
+broken.
 
-**Claude Code permissions** — pipeline agents run as `claude -p` (non-interactive
-subprocess). Without a pre-approved permissions file, Claude Code prompts for
-every file write and the agent stalls. `.claude/settings.json` is committed to
-the repo and pre-approves Read, Write, Edit, git, and common build tools — verify
-it's present:
+**Claude Code permissions** — `.claude/settings.json` is committed to the repo
+and pre-approves Read, Write, Edit, git, and common build tools for `claude` run
+in this checkout (`/add-project`, and the wizard's setup agent). The skill and
+reviewer sessions pass their own settings file. Verify it's present:
 
 ```bash
 ls .claude/settings.json
@@ -63,27 +64,29 @@ ls .claude/settings.json
 If it's missing (e.g. an old clone), the **+ New Project** wizard hangs at the
 file-write stage.
 
-On a **dedicated host where agents run outside the repo directory** (the workspace
-base is elsewhere, e.g. `~/CleaveData`), the same allow-rules must also live in
-the user-level `~/.claude/settings.json`, and the workspace base must be listed
-under `permissions.additionalDirectories` there — otherwise writes into the
-workspace are still blocked.
+On a **dedicated host where the wizard's setup agent runs outside the repo
+directory** (the workspace base is elsewhere, e.g. `~/CleaveData`), the same
+allow-rules must also live in the user-level `~/.claude/settings.json`, and the
+workspace base must be listed under `permissions.additionalDirectories` there —
+otherwise its writes are still blocked.
 
-**Git identity** — the dev-agent commits code on behalf of the operator.
-Git needs a name and email or `git commit` will refuse to run.
+**Git identity** — the skill session commits its change in the skill
+checkout's worktree. Git needs a name and email or `git commit` will refuse to
+run.
 
 ```bash
 git config --global user.name "Your Name"
 git config --global user.email "you@company.com"
 ```
 
-Per-workspace overrides also work (`git config user.email ...` inside
-the workspace dir). The daemon reads the effective value the same way
-`git commit` does.
+Per-checkout overrides also work (`git config user.email ...` inside
+the skill checkout).
 
-**Git remote auth** — if `git push` works from this shell against your
-configured repo, the daemon's push step will too. See the GitHub or
-GitLab integration docs for SSH key and HTTPS credential-helper setup.
+**Git remote auth** — Cleave fetches and pushes with the repo's token from
+`.env`, through its own git calls; it needs no SSH key or credential helper.
+The host user must keep **no** GitHub login of its own (no `gh` login, no
+github.com credential): the session could reach it. See the skill flow's host
+steps in [deploy/README.md](../deploy/README.md#skill-flow-host-prerequisites).
 
 **Jira token** — covered in the project configuration section below.
 
@@ -101,7 +104,7 @@ smoke-testing a new environment.
 
 ## 2. Install Claude Code CLI
 
-Cleave dispatches AI agents via `claude -p` subprocess calls. You need the Claude Code CLI installed globally.
+Cleave runs its skill and review sessions via `claude -p` subprocess calls. You need the Claude Code CLI installed globally.
 
 ```bash
 npm install -g @anthropic-ai/claude-code
@@ -169,12 +172,12 @@ Cleave uses a 3-level YAML config cascade. Lower levels override higher levels; 
 
 ```
 config-live/                     # Your deployment (gitignored)
-  global.yaml                    # Telegram, Claude, workspaces, logging, operator profile
+  global.yaml                    # Telegram, Claude, logging, reviewer
   projects/
     {project-id}/
-      project.yaml               # Jira config, parallelism, defaults
+      project.yaml               # Tracker config, parallelism, defaults
       repos/
-        {repo-id}.yaml           # VCS, CI, git, architecture, linting, testing, build
+        {repo-id}.yaml           # VCS, git, linting, testing, build, skill_flow, reviewer
 ```
 
 A clean, documented template is tracked at `config-live.example/`. Copy it to get started:
@@ -187,14 +190,10 @@ Secrets are referenced as `${ENV_VAR}` in YAML and resolved at load time from `.
 
 ### Running on macOS
 
-Set `os: mac` at the top of `config-live/global.yaml`. This switches the
-dashboard's **Take Control** button to open `Terminal.app` instead of
-`gnome-terminal` (which does not exist on macOS). Also update the default paths
-which point at Linux locations:
+Update the default paths in `config-live/global.yaml`, which point at Linux
+locations:
 
 ```yaml
-os: mac
-
 workspaces:
   base_dir: "~/CleaveData/workspaces"   # any writable directory
 
@@ -211,6 +210,7 @@ for the full install/unload steps.
 1. Rename (or create) `config-live/projects/{your-project-id}/`
 2. Edit `project.yaml` with your Jira config — see `config-live.example/projects/example-project/project.yaml` as a reference
 3. Edit `repos/{your-repo-id}.yaml` with VCS, CI, and quality gate config — see `config-live.example/projects/example-project/repos/example-repo.yaml` as a reference
+4. Give the repo a `skill_flow` section ([docs/skill-flow.md](skill-flow.md#configuration)): a repo without one is loaded (its reviewer works) but Cleave takes none of its tickets. `/add-project`, run in a `claude` session in this checkout, writes the section, the environment file and the repo's YAML for you; then do the host steps in [deploy/README.md](../deploy/README.md#skill-flow-host-prerequisites)
 
 ### Key fields to customize per repo
 
@@ -223,7 +223,8 @@ for the full install/unload steps.
 | `linting.run_command` | Lint command (e.g., `./gradlew detekt`) |
 | `testing.run_command` | Test command (e.g., `./gradlew test`) |
 | `build.check_command` | Build command (e.g., `./gradlew assembleDebug`) |
-| `architecture.protected_files` | Files agents must never modify |
+| `tracker_label` | The label that routes a ticket to this repo (see [docs/labels.md](labels.md)) |
+| `skill_flow` | The skills, the environment file, the notes and worktree directories, the gates (see [docs/skill-flow.md](skill-flow.md#configuration)) |
 
 ### Telegram language
 
@@ -231,7 +232,7 @@ The bot writes in English unless a project sets `telegram.language: uk` in its `
 
 ### Disabling a project or repo
 
-Set `enabled: false` in `project.yaml` or `{repo-id}.yaml` to exclude it from the pipeline.
+Set `enabled: false` in `project.yaml` or `{repo-id}.yaml` to exclude it.
 
 ### Supported providers
 
@@ -257,7 +258,7 @@ Set `enabled: false` in `project.yaml` or `{repo-id}.yaml` to exclude it from th
 
 ### Dry run
 
-Polls Jira and logs what would happen — no side effects (no git push, no PRs, no Jira transitions):
+Loads the config and starts the dashboard and Telegram with the skill flow and reviewer mode off (`Skill flow: off (dry-run)…`, `Reviewer: off (dry-run)`): no ticket is taken, nothing is pushed or written to the tracker. Use it to check that the config loads:
 
 ```bash
 source .env && python main.py --config config-live --dry-run
@@ -282,7 +283,7 @@ pytest
 | `--config PATH` | Yes | Path to config directory containing `global.yaml` and `projects/` |
 | `--project ID` | No | Run only for this project |
 | `--repo ID` | No | Run only for this repo (requires `--project`) |
-| `--dry-run` | No | Log actions without executing agents or side effects |
+| `--dry-run` | No | Start with the skill flow and reviewer mode off: no ticket taken, no side effects |
 
 ### Production deployment
 

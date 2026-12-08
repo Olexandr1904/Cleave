@@ -2,47 +2,43 @@
 
 Autonomous AI-driven software development pipeline.
 
-Cleave is a daemon. Drop a Jira ticket with the right label and Cleave picks it up, an AI writes the code in an isolated workspace, opens a PR, and pings you on Telegram only if it gets stuck. A human reviews and merges the PR — there is no auto-merge.
+Cleave is a daemon. Drop a Jira ticket with the right label and Cleave picks it up, a Claude Code session runs a skill on it in the repo's checkout, Cleave opens the PR, and the session's questions come to you on Telegram. A human reviews and merges the PR — there is no auto-merge.
 
 ## What it does
 
 A typical ticket's life:
 
-1. You create a Jira ticket and add the trigger label (default `ai-pipeline`).
-2. The poller picks it up. A workspace appears on the dashboard at [http://localhost:8080](http://localhost:8080).
-3. **BA agent** validates requirements and writes a plan; **Dev agent** implements it on a feature branch.
-4. **Scope-Guard** rejects diffs that drift outside the plan; **QA agent** runs lint, tests, and build.
-5. The branch is pushed, a PR is opened, and the ticket transitions in Jira.
-6. **PR-Comment-Responder** classifies review comments — fixes what it can, escalates what it can't.
-7. Telegram pings you only when the pipeline is genuinely stuck. Reply to the message to unblock.
+1. You create a Jira ticket and add the trigger label (default `ai-pipeline`) and the repo's label.
+2. The label scan takes it: it gets a skill run, shown on the dashboard's Tickets view at [http://localhost:8080](http://localhost:8080), and moves to in progress in Jira.
+3. One `claude` session runs the repo's skill for it (Cleave's own `cleave:fix-this` for bugs and `cleave:implement-this` for tasks, or the repo's own skills).
+4. The session's questions and stops come to you in Telegram; your reply goes back to the same session. In manual mode a separate read-only session reviews the plan of Cleave's skills before you approve it.
+5. Cleave checks the commit, runs the repo's test, lint and build gates (a failing gate goes back to the session), pushes the branch and opens a PR ready for review.
+6. The ticket moves to in review in Jira, with a `PR opened: <url>` comment.
 
-If you never look at Telegram, unambiguous tickets complete the full cycle without human involvement.
+In auto mode the skill runs unattended; a question still waits for you.
 
 ## Features
 
-### Pipeline & agents
-8 BMAD-style prompt-file agents — PM, BA, Dev, Scope-Guard, QA, Fix, PR-Comment-Responder, and Atlas (project setup). Per-agent tool sandbox, per-agent budget caps (rounds / wall-clock / tokens), and per-ticket model selection via Jira label. See [agents/](agents/) and [docs/features/agent-system.md](docs/features/agent-system.md).
-
-### Workspace isolation
-Per-ticket sandbox under `workspaces.base_dir`, no shared state, file-based state machine with atomic writes, BLOCKED / DEFERRED / PAUSED resume support. Auto-cleanup on `max_age_days`; new tickets skipped when disk is low. ([docs](docs/features/workspace-isolation.md))
+### Skill flow
+One `claude` session per ticket runs a skill, Cleave's own or the repo's, in a long-lived checkout of the repo; the session holds no forge, tracker or Telegram token, and Cleave makes every network write itself. Runs are taken by the label scan, by `analyze ACME-1` in Telegram, or from the dashboard's To do column. Per-ticket model selection via Jira label. ([skill flow](docs/skill-flow.md))
 
 ### Integrations
 - **Anthropic Claude** — Claude Max/Pro subscription via the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) (no API key needed) or Anthropic API key — auto-detected.
-- **Jira Cloud** — label-triggered polling with AND semantics, status sync on completion. ([labels reference](docs/labels.md))
-- **GitHub** — branch creation, PR open, review-comment fetch and reply (no auto-merge). ([docs](docs/features/github-integration.md))
-- **Telegram** — escalations, reply-to-unblock, free-text intent classification, inline action buttons. ([commands reference](docs/telegram.md))
+- **Jira Cloud** — label-triggered polling with AND semantics, status moves when a ticket is taken and when its PR opens. ([labels reference](docs/labels.md))
+- **GitHub** — push, PR open, and reviewer mode's reviews and replies (no auto-merge). ([docs](docs/features/github-integration.md))
+- **Telegram** — one live message per ticket and PR, reply-to-answer, free-text intent classification, inline action buttons. ([commands reference](docs/telegram.md))
 
 ### Reviewer mode
 On repos with `reviewer.enabled`, reviews and re-checks of the PRs where it is your turn now run unattended (the repo's own review process, in an isolated Claude Code session on your claude.ai login) and the result comes to Telegram; you post it by replying to the message (`post 1 2 4 approve`). Cleave posts only the numbers you name, through the repo's own poster tool (a dry run first), only at the head that was reviewed, and checks on GitHub afterwards that it landed. ([Telegram](docs/telegram.md#replying-to-reviewer-messages), [dashboard](docs/dashboard.md#reviews-view))
 
 ### Dashboard
-Embedded web UI at [http://localhost:8080](http://localhost:8080) — Board, Reviews (the PRs that involve you on repos with reviewer mode on), Ticket Detail with reports viewer, Event Log, Settings (model picker), credential strip, Tickets switch panel, Take Control, and a **+ New Project** wizard that checks credentials live, clones the repo, drafts its facts for you to correct, writes the skill flow's config and restarts the daemon. ([dashboard reference](docs/dashboard.md))
+Embedded web UI at [http://localhost:8080](http://localhost:8080) — Tickets (the skill runs, their buttons and the To do column, with the tickets switch panel and the credential strip), Reviews (the PRs that involve you on repos with reviewer mode on), Event Log, Settings (model picker, Telegram language, quiet hours), and a **+ New Project** wizard that checks credentials live, clones the repo, drafts its facts for you to correct, writes the skill flow's config and restarts the daemon. ([dashboard reference](docs/dashboard.md))
 
 ### Operations
-Auto / manual mode, approve / reject / retry from dashboard or Telegram, DEFERRED auto-resume on quota or transient errors, stage verifier (catches silent agent failures), project hot-reload (a project added on disk is loaded by the running daemon, its tracker and forge registered; the skill flow serves its repos after a restart). 3-level config cascade — `global.yaml` → `project.yaml` → `repo.yaml`. ([config docs](docs/features/configuration-cascade.md))
+Auto / manual mode, Approve / Drop / a reply from the dashboard or Telegram, a run deferred on a usage limit starts again by itself, running/paused switches for tickets and reviews, project hot-reload (a project added on disk is loaded by the running daemon, its tracker and forge registered; the skill flow serves its repos after a restart). 3-level config cascade — `global.yaml` → `project.yaml` → `repo.yaml`. ([config docs](docs/features/configuration-cascade.md))
 
 ### Planned
-GitLab, Jenkins, multi-stack pluggable failure recovery. See [docs/features/index.md](docs/features/index.md).
+Jenkins. See [docs/features/index.md](docs/features/index.md).
 
 ---
 
@@ -60,7 +56,7 @@ pip install -e ".[dev]"
 cp environment.template .env
 $EDITOR .env
 
-# 3. Verify the Claude Code permissions file is present (required for pipeline agents)
+# 3. Verify the Claude Code permissions file is present (used by /add-project in this checkout)
 ls .claude/settings.json   # must exist — it's committed to the repo
 
 # 4. Start the daemon (auto-detects Claude Code CLI auth or CLAUDE_API_KEY)
@@ -69,9 +65,9 @@ ls .claude/settings.json   # must exist — it's committed to the repo
 
 Then open [http://localhost:8080](http://localhost:8080) → click **+ New Project** → the wizard checks your Jira, GitHub, and Telegram credentials against live APIs, clones the repo, has a read-only `claude` session draft the repo's commands and facts for you to correct, and writes `config-live/projects/<id>/project.yaml` and `repos/<repo>.yaml` (with `repos/<repo>.environment.md` when the repo uses Cleave's skills). The repo is served after a restart: **Restart daemon** on the wizard's last screen does it when launchd or systemd runs the daemon; under `./run.sh`, stop it and start it again. The last screen also lists what is left on the host ([dashboard](docs/dashboard.md#-new-project-wizard), [host prerequisites](deploy/README.md#skill-flow-host-prerequisites)).
 
-**Tickets start paused.** The first daemon start creates `~/CleaveData/reviewer/reviewer.db` with the **tickets** switch paused and reviews running, so the ticket pipeline picks up nothing until you send `tickets start` in Telegram or click the `Tickets: paused ⏸` pill on the Board to switch it to running. The switches survive restarts. ([dashboard](docs/dashboard.md#tickets-switch-panel), [Telegram](docs/telegram.md#switch-commands))
+**Tickets start paused.** The first daemon start creates `~/CleaveData/reviewer/reviewer.db` with the **tickets** switch paused and reviews running, so Cleave takes no ticket until you send `tickets start` in Telegram or click the `Tickets: paused ⏸` pill on the Tickets view to switch it to running. The switches survive restarts. ([dashboard](docs/dashboard.md#tickets-switch-panel), [Telegram](docs/telegram.md#switch-commands))
 
-For a dry run that polls Jira and logs everything it *would* do without writing or pushing:
+For a dry run, which loads the config and starts the dashboard with the skill flow and reviewer mode off (nothing is taken, written or pushed):
 
 ```bash
 source .env && python main.py --config config-live --dry-run
@@ -83,10 +79,10 @@ source .env && python main.py --config config-live --dry-run
 |---|---|---|
 | Python | 3.10+ | Daemon runtime |
 | Node.js | 18+ | Required to install Claude Code CLI via npm |
-| Git | 2.x+ | Used for workspace cloning + commits |
-| JDK | 17+ | Only for Android/Kotlin projects (QA agent runs `./gradlew`) |
+| Git | 2.x+ | The skill checkout, the review clones, commits and pushes |
+| JDK | 17+ | Only for Android/Kotlin projects (the gates and the session run `./gradlew`) |
 
-Cleave runs on **Linux and macOS**. On macOS, set `os: mac` in `config-live/global.yaml` and use the launchd plist in `deploy/` instead of the systemd unit — see [deploy/README.md](deploy/README.md) and [docs/setup-guide.md](docs/setup-guide.md).
+Cleave runs on **Linux and macOS**. On macOS, use the launchd plist in `deploy/` instead of the systemd unit — see [deploy/README.md](deploy/README.md) and [docs/setup-guide.md](docs/setup-guide.md).
 
 ### Required env vars
 
@@ -101,26 +97,20 @@ For the full setup walkthrough including manual YAML editing, see [docs/setup-gu
 
 ---
 
-## Pipeline flow
+## A skill run's states
 
 ```
-NEW
- └─► ANALYSIS (BA)
-      └─► DEV (Developer)
-           └─► SCOPE_CHECK (Scope Guard) ──fail──► DEV
-                └─► QA (QA) ──fail──► DEV
-                     └─► PUSHED ──► PR_REVIEW (PR Comment Responder) ──► DONE ──► ARCHIVED
-
-Any stage can branch to:
-  BLOCKED              escalate to Telegram, resume on reply
-  DEFERRED             quota / transient — auto-resume on a retry window
-  AWAITING_APPROVAL    gated stage (manual mode), resolved by approve/reject
-  MANUAL_CONTROL       human took control via the dashboard
-  PAUSED               ticket paused via dashboard or Telegram
-  FAILED               terminal — retry or archive
+queued ──► running (prepare, session turns, commit) ──► gates ──► pr_open
+              │
+              ├─► waiting       the session asked you; a reply or Approve resumes it
+              ├─► stopped       the skill stopped, or Cleave stopped the run; Approve continues it
+              ├─► interrupted   a restart cut it; Approve continues it
+              ├─► deferred      usage limit or claude login; starts again by itself
+              ├─► no_change     nothing to publish; a reply resumes the session
+              └─► failed / dropped
 ```
 
-Workflow is defined in [`workflows/default-workflow.yaml`](workflows/default-workflow.yaml) and executed by the [orchestrator](docs/features/orchestrator.md).
+The states and what each takes are in [docs/skill-flow.md](docs/skill-flow.md#states).
 
 ---
 
@@ -131,15 +121,13 @@ User-facing references:
 - [Setup guide](docs/setup-guide.md) — full install walkthrough, prerequisites, manual YAML config
 - [Dashboard](docs/dashboard.md) — every view and button
 - [Telegram bot](docs/telegram.md) — every command, free-text intent, inline button
+- [Skill flow](docs/skill-flow.md) — how a ticket is taken, worked and published
 - [Jira labels](docs/labels.md) — trigger, ignore, model selection, repo routing
 - [Troubleshooting](docs/troubleshooting.md) — diagnostics + the "ask an AI" tip
-- [Production deployment](deploy/README.md) — systemd, log rotation, rollback
+- [Production deployment](deploy/README.md) — systemd, launchd, the skill flow's host steps, rollback
 
 Implementer/spec docs:
 
-- [Architecture v2](docs/architecture-v2.md)
-- [Agent contracts](docs/agent-contracts.md)
-- [Implementation plan](docs/implementation-plan-v2.md)
-- [Architecture decisions](docs/decisions/2026-04-08-architecture-decisions.md)
+- [Project reference](docs/README.md) — the architecture in one read
 - [Feature tracker](docs/features/index.md) — every shipped and planned feature, by area
 - [Contributing](CONTRIBUTING.md)

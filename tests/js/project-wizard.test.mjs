@@ -495,3 +495,9 @@ test('el: a hostile string is a text node, never markup', () => {
   assert.ok(node.childNodes[0] instanceof FakeText);
   assert.equal(node.childNodes[0].text, HOSTILE[0]);
 });
+
+test('unsetVariablesLine: a row whose name is still empty is not counted', () => {
+  const s = setup({ variables: [{ name: '', set: false }, { name: '  ', set: false }, { name: 'KEY', set: false }] });
+  assert.ok(W.unsetVariablesLine(s, {}).startsWith('1 variable(s)'));
+  assert.equal(W.unsetVariablesLine(setup({ variables: [{ name: '', set: false }] }), {}), '');
+});

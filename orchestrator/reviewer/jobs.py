@@ -7,10 +7,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from config.schemas import ReviewerConfig
-from orchestrator.pr_creation import COMPARED_MARKS
 from orchestrator.reviewer.board import ADDRESS_ACTIONS, FIX_KINDS, BoardUpdate, _changes, job_kind
 from orchestrator.reviewer.lines import large_line, turn_line, turn_state
-from orchestrator.reviewer.models import BoardRow, Job
+from orchestrator.reviewer.models import Job
 
 _GONE_STATES = {"queued": "cancelled", "deferred": "cancelled", "done": "stale"}
 # A new re-check supersedes the PR's older re-checks in these states: a reply plan read from older threads
@@ -72,13 +71,6 @@ def _threads_of(job: Job) -> set[str]:
     return {t for t in job.key.partition(":")[2].split(",") if t}
 
 
-def held_prs(rows: dict[int, BoardRow], compared_tickets: frozenset[str]) -> frozenset[int]:
-    """The two PRs of each ticket compared with the skill flow, by the mark their titles end with: until the
-    verdict (which retitles the winner and closes the comparison) a review would change one side mid-comparison."""
-    return frozenset(n for n, row in rows.items()
-                     if row.ticket_key in compared_tickets and row.title.endswith(COMPARED_MARKS))
-
-
 def plan_jobs(
     scope: str,
     update: BoardUpdate,
@@ -89,7 +81,6 @@ def plan_jobs(
     now: datetime,
     first_poll: bool,
     posting: frozenset[str] = frozenset(),
-    held: frozenset[int] = frozenset(),
     answered: Callable[[Job], frozenset[str]] = lambda job: frozenset(),
     pushed_from: Callable[[Job], str] = lambda job: "",
 ) -> Plan:
@@ -98,8 +89,7 @@ def plan_jobs(
 
     A job matched by more than one rule gets one state change: the first rule in that order wins. A job in
     `posting` (the ids of the jobs with a Post `posting`) is left to its post by the gone-turn rule: the post
-    itself takes the turn away; and while a fix job of either kind has one, no address job is queued for its PR. A PR in
-    `held` (see held_prs) gets no review, no re-check and no address job.
+    itself takes the turn away; and while a fix job of either kind has one, no address job is queued for its PR.
     `answered(job)`: the thread ids of an address job's replies that landed. `pushed_from(job)`: the head its
     landed push started from, "" without one.
     """
@@ -107,8 +97,6 @@ def plan_jobs(
     states: dict[str, tuple[str, str]] = {}  # job id -> (state, reason)
     quiet = timedelta(minutes=cfg.quiet_minutes)
     for number, row in update.rows.items():
-        if number in held:
-            continue
         jobs = jobs_by_pr.get(number, [])
         head = row.head_sha
         review_settled = True  # the re-check waits while this head's review is still to come
@@ -149,9 +137,9 @@ def plan_jobs(
                     if j.state in _RECHECK_SUPERSEDED:
                         states.setdefault(j.id, ("superseded", "new threads"))
                 plan.queue.append((number, "recheck", head, key))
-        # Address: the operator's own PR, and no ticket workspace holds it (its push would overwrite a fix).
+        # Address: the operator's own PR.
         mine = [t for t in row.my_turns if t["action"] in ADDRESS_ACTIONS]
-        if cfg.process.address_doc and not row.pipeline and "author" in row.roles and mine:
+        if cfg.process.address_doc and "author" in row.roles and mine:
             addresses = [j for j in jobs if j.kind == "address"]
             current = {tid for t in mine for tid in t["threads"]}
             key = f"{head}:{','.join(sorted(current))}"
@@ -198,12 +186,11 @@ def plan_jobs(
             states.setdefault(j.id, (state, reason))
     plan.states = [(job_id, state, reason) for job_id, (state, reason) in states.items()]
     if not first_poll:
-        _line_turns(plan, scope, update, cfg, held)
+        _line_turns(plan, scope, update, cfg)
     return plan
 
 
-def _line_turns(plan: Plan, scope: str, update: BoardUpdate, cfg: ReviewerConfig,
-                held: frozenset[int]) -> None:
+def _line_turns(plan: Plan, scope: str, update: BoardUpdate, cfg: ReviewerConfig) -> None:
     """A PR's line turns are my turns on it, one per action, that get no job. A PR on the board
     with a new one, or with a gone turn while some stand, gets a LineTurns of all that stand; one
     whose last went is cleared."""
@@ -212,10 +199,9 @@ def _line_turns(plan: Plan, scope: str, update: BoardUpdate, cfg: ReviewerConfig
         new.setdefault(change.number, set()).add(change.action)
     gone = {change.number for change in update.gone_turns}
     for number, row in update.rows.items():
-        # An address turn the address rule does not take (a ticket workspace holds the row, it is
-        # held, or the PR is not mine) keeps its line, as in a repo without address_doc.
-        address = (bool(cfg.process.address_doc) and not row.pipeline and "author" in row.roles
-                   and number not in held)
+        # An address turn the address rule does not take (the PR is not mine) keeps its line, as in a repo
+        # without address_doc.
+        address = bool(cfg.process.address_doc) and "author" in row.roles
         standing = [c for c in _changes(number, row.my_turns, set())
                     if job_kind(c.action, address) is None]
         lines = [turn_line(scope, row, c) for c in standing]

@@ -228,7 +228,7 @@ function panelHeadHtml(target, pr) {
   // The card's language: the moves in words and the job line, never a turn code or a green "Report ready".
   const repo = repos.find(r => r.scope === target.scope);
   const move = moveText(pr, columnOf(pr), repo?.me);
-  const flags = [notInvolved(pr) && 'not involved', pr.large && 'large', pr.draft && 'draft', pr.pipeline && 'pipeline']
+  const flags = [notInvolved(pr) && 'not involved', pr.large && 'large', pr.draft && 'draft']
     .filter(Boolean).map(flag => `<span class="reviews-flag">${flag}</span>`).join('');
   return `<div class="review-panel-head">
     <div class="review-panel-row">${back}

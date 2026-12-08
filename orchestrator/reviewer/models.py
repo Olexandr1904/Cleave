@@ -129,7 +129,6 @@ class BoardRow:
     my_turns: list[dict]  # {"action": str, "threads": list[str]}, and "reviewer": str on a request_review turn
     other_turns: list[dict]  # {"login": str, "action": str}
     threads_truncated: bool
-    pipeline: bool
     ticket_key: str
     updated_at: str
     last_change: str

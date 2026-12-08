@@ -16,7 +16,7 @@ def recheck_of(job_id):
 def row(n=1712, head="a" * 40, actions=("review",)):
     return BoardRow(n, "Fix cart sync ACME-1234", f"https://github.com/acme-org/acme-app/pull/{n}", "octo-author",
                     ["reviewer"], head, T0, False, 14, [{"action": a, "threads": []} for a in actions], [], False,
-                    False, "ACME-1234", T0, T0)
+                    "ACME-1234", T0, T0)
 
 @pytest.fixture
 def store(tmp_path):

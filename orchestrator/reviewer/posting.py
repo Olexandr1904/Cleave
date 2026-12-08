@@ -836,8 +836,7 @@ class Posting:
                 self._post = None
 
     async def _push_fix(self, ctx: RepoContext, job: Job, anyway: bool, then_post: bool) -> PostOutcome:
-        # 1. The job as it is now, with a patch Cleave may push and no push of it landed; no ticket workspace
-        # holding the PR (the ticket pipeline force-pushes its branch), read from the board before GitHub is.
+        # 1. The job as it is now, with a patch Cleave may push and no push of it landed.
         job = self._current(job.id)
         number = job.number
         run = self._store.run(job.id)
@@ -848,10 +847,6 @@ class Posting:
                               "Nothing was done.", paths=", ".join(run.fix["protected"])))
         if (landed := self._store.push_of(job)) is not None:
             raise _Refused(tr("Already pushed as {sha}. Nothing was done.", sha=landed.sha[:9]))
-        row = self._store.board(job.scope).get(number)
-        if row is not None and row.pipeline:
-            raise _Refused(tr("A ticket of the pipeline still holds #{number}'s branch and may overwrite it: nothing "
-                              'pushed. Reply "push" again when the ticket is done.', number=number))
         patch = Path(run.job_dir) / PATCH_NAME
         if not run.job_dir or patch.is_symlink() or not patch.is_file():
             raise _Refused(not_pushed_line(number, N_("the patch is not in this job's copy")))

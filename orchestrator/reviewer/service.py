@@ -16,7 +16,7 @@ from orchestrator.reviewer.board import ADDRESS_ACTIONS, FIX_KINDS, build_board
 from orchestrator.reviewer.clone import CloneError
 from orchestrator.reviewer.fix import PATCH_NAME
 from orchestrator.reviewer.forge_github import ForgeError
-from orchestrator.reviewer.jobs import REVIEW_NOW_SUFFIX, LineTurns, Notice, held_prs, plan_jobs
+from orchestrator.reviewer.jobs import REVIEW_NOW_SUFFIX, LineTurns, Notice, plan_jobs
 from orchestrator.reviewer.lines import doc_missing_line, poll_failed_line, readiness_failed_line
 from orchestrator.reviewer.merge_block import REVIEW_BLOCKS, no_checks, refusal_text, rerun_message
 from orchestrator.reviewer.models import BoardRow, BoardSnapshot, Job, JobRun, MergeState, Post, RepoState
@@ -189,7 +189,7 @@ def _fix_info(job: Job, run: JobRun | None, pushed: bool, posting: bool) -> dict
             "protected": bool((run.fix or {}).get("protected"))}
 
 
-def _why_not_fixable(cfg: ReviewerConfig, row: BoardRow, held: frozenset[int]) -> str:
+def _why_not_fixable(cfg: ReviewerConfig, row: BoardRow) -> str:
     """Why Fix now does not apply to `row`, "" when it does: plan_jobs's rule for an address job."""
     if not cfg.process.address_doc:
         return "no address_doc"
@@ -197,10 +197,6 @@ def _why_not_fixable(cfg: ReviewerConfig, row: BoardRow, held: frozenset[int]) -
         return "not your PR"
     if not ADDRESS_ACTIONS & set(row.my_actions):
         return "no thread turn"
-    if row.pipeline:
-        return "a ticket workspace holds it"
-    if row.number in held:
-        return "held by a comparison"
     return ""
 
 
@@ -211,7 +207,7 @@ def _self_review(jobs: list[Job], head: str) -> Job | None:
 
 
 def _why_no_findings_fix(
-    cfg: ReviewerConfig, row: BoardRow, held: frozenset[int], review: Job | None, run: JobRun | None,
+    cfg: ReviewerConfig, row: BoardRow, review: Job | None, run: JobRun | None,
 ) -> str:
     """Why Fix findings… does not apply to `row`, "" when it does. `review` is the row's _self_review, `run` its run.
     The reasons are N_() literals: a Telegram answer translates them."""
@@ -219,10 +215,6 @@ def _why_no_findings_fix(
         return N_("no address_doc")
     if "author" not in row.roles:
         return N_("not your PR")
-    if row.pipeline:
-        return N_("a ticket workspace holds it")
-    if row.number in held:
-        return N_("held by a comparison")
     if review is None or review.state not in ("done", "posted"):
         return N_("no finished self-review at this head")
     if not confirmed_findings((run or JobRun("")).report):
@@ -283,13 +275,11 @@ class ReviewerService:
         switches: Switches,
         credential_failing: Callable[[str], bool],
         send_line: Callable[..., Awaitable[Any]] | None,  # (line, scope=, number=), as ReviewerChat.send
-        pipeline_prs: Callable[[str, str], set[int]],
         *,
         event_bus=None,
         now: Callable[[], datetime] = utcnow,
         max_backoff_seconds: int = 3600,
         language_of: Callable[[str], str] = lambda project_id: ENGLISH,
-        compared_tickets: Callable[[str], frozenset[str]] = lambda scope: frozenset(),
         chat: ReviewerChat | None = None,
     ) -> None:
         # The Telegram language of a project id: a repo's lines take its project's.
@@ -302,9 +292,6 @@ class ReviewerService:
         # Where the PRs' turns and the poll lines go; without it, or without its live layer, they
         # are lines through send_line.
         self._chat = chat
-        self._pipeline_prs = pipeline_prs
-        # The tickets of a scope compared with the skill flow: their two PRs get no job until the verdict.
-        self._compared_tickets = compared_tickets
         self._event_bus = event_bus
         self._now = now
         self._max_backoff = max_backoff_seconds
@@ -427,8 +414,7 @@ class ReviewerService:
                 reviewed[n] = await ctx.forge.reviewed_by(n, snapshot.me, updated_at)
 
         previous = self._store.board(scope)
-        update = build_board(snapshot, details, reviewed, previous,
-                             self._pipeline_prs(ctx.project_id, ctx.repo_id), stamp)
+        update = build_board(snapshot, details, reviewed, previous, stamp)
         for number, row in update.rows.items():
             if "merge" in row.my_actions:
                 row.no_checks = await self._no_checks(ctx, row)
@@ -442,7 +428,6 @@ class ReviewerService:
         plan = plan_jobs(scope, update, jobs_by_pr,
                          lambda number, head: self._store.is_skipped(scope, number, head),
                          cfg, running, now, not state.first_poll_done, posting=posting,
-                         held=held_prs(update.rows, self._compared_tickets(scope)),
                          answered=self._answered_threads, pushed_from=self._pushed_from)
 
         # Store changes first, sends after: a failed or slow send never loses a store change.
@@ -636,8 +621,7 @@ class ReviewerService:
         address_again does. LookupError: the row is gone; ValueError: the PR is not fixable (plan_jobs's address
         rule, "not fixable: <why>"), a post of a fix of it is under way or a fix of it is pending (_pending_fix)."""
         row = self._row(scope, number)
-        why = _why_not_fixable(self._repo(scope).cfg, row, held_prs(self._store.board(scope),
-                                                                    self._compared_tickets(scope)))
+        why = _why_not_fixable(self._repo(scope).cfg, row)
         if why:
             raise ValueError(f"not fixable: {why}")
         return self._queue_address(scope, row, None)
@@ -653,8 +637,7 @@ class ReviewerService:
         row = self._row(scope, number)
         cfg = self._repo(scope).cfg
         review = _self_review(self._store.jobs(scope, number), row.head_sha)
-        held = held_prs(self._store.board(scope), self._compared_tickets(scope))
-        why = _why_no_findings_fix(cfg, row, held, review, review and self._store.run(review.id))
+        why = _why_no_findings_fix(cfg, row, review, review and self._store.run(review.id))
         if why:
             raise ValueError(f"not fixable: {why}")
         if review_id is not None and review_id != review.id:
@@ -868,11 +851,10 @@ class ReviewerService:
                     fixes.setdefault(job.number, job)
             board = self._store.board(ctx.scope)
             rows = list(board.values())
-            held = held_prs(board, self._compared_tickets(ctx.scope))
             findings_fixable = set()
             for r in rows:
                 review = _self_review(by_number.get(r.number, []), r.head_sha)
-                if not _why_no_findings_fix(ctx.cfg, r, held, review, review and run_of(review)):
+                if not _why_no_findings_fix(ctx.cfg, r, review, review and run_of(review)):
                     findings_fixable.add(r.number)
 
             repos.append({
@@ -884,7 +866,7 @@ class ReviewerService:
                              for r in rows if r.number in latest},
                 "reviews": {r.number: _review_info(reviews[r.number], run_of(reviews[r.number]))
                             for r in rows if r.number in reviews},
-                "fixable": {r.number for r in rows if not _why_not_fixable(ctx.cfg, r, held)},
+                "fixable": {r.number for r in rows if not _why_not_fixable(ctx.cfg, r)},
                 "findings_fixable": findings_fixable,
                 "fixes": {r.number: _fix_info(job, run_of(job), self._store.push_of(job) is not None, job.id in posting)
                           for r in rows if (job := fixes.get(r.number)) is not None},

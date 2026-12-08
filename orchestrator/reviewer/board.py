@@ -72,7 +72,6 @@ def build_board(
     details: dict[int, PRDetails],
     reviewed: dict[int, bool],
     previous: dict[int, BoardRow],
-    pipeline_prs: set[int],
     now: str,
 ) -> BoardUpdate:
     me = snapshot.me
@@ -113,7 +112,6 @@ def build_board(
             my_turns=my_turns,
             other_turns=other_turns,
             threads_truncated=pr.threads_truncated,
-            pipeline=pr.number in pipeline_prs,
             ticket_key=ticket.group(0) if ticket else "",
             updated_at=d.updated_at,
             last_change=now if changed else prev.last_change,

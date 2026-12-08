@@ -235,10 +235,6 @@ TEXTS: dict[str, str] = {
         'Виправлення зачіпає захищені файли ({paths}): Cleave пушить його лише на "push anyway".'
         " Нічого не зроблено.",
     "Already pushed as {sha}. Nothing was done.": "Уже запушено як {sha}. Нічого не зроблено.",
-    'A ticket of the pipeline still holds #{number}\'s branch and may overwrite it: nothing pushed. Reply "push"'
-    ' again when the ticket is done.':
-        'Тікет пайплайна ще тримає гілку #{number} і може її перезаписати: нічого не запушено. Відповідайте "push"'
-        ' знову, коли тікет буде завершено.',
     "the patch is not in this job's copy": "патча немає в копії цієї задачі",
     'Head moved ({old} → {new}): nothing pushed. Reply "again" for a new run on the new head.':
         'Коміт змінився ({old} → {new}): нічого не запушено. Відповідайте "again" для нового запуску на новому'
@@ -397,8 +393,6 @@ TEXTS: dict[str, str] = {
     # service.py: why the findings of a self-review cannot be fixed (Fix findings…, "fix")
     "no address_doc": "немає address_doc",
     "not your PR": "це не ваш PR",
-    "a ticket workspace holds it": "його тримає робочий простір тікета",
-    "held by a comparison": "його тримає порівняння",
     "no finished self-review at this head": "немає завершеної самоперевірки цього коміту",
 
     # service.py: the state line of the message of a PR that left the board

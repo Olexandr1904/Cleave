@@ -1,10 +1,11 @@
 # tests/unit/test_reviewer_jobs.py
 from __future__ import annotations
 import dataclasses
+import json
 from datetime import datetime, timezone
 from config.schemas import ProcessPartConfig, ReviewerConfig
 from orchestrator.reviewer.board import BoardUpdate, TurnChange
-from orchestrator.reviewer.jobs import LineTurns, Notice, held_prs, plan_jobs
+from orchestrator.reviewer.jobs import LineTurns, Notice, plan_jobs
 from orchestrator.reviewer.lines import doc_missing_line, poll_failed_line, readiness_failed_line
 from orchestrator.reviewer.models import BoardRow, Job
 
@@ -13,18 +14,18 @@ OLD, RECENT = "2026-11-20T11:00:00+00:00", "2026-11-20T11:50:00+00:00"
 A, B = "a" * 40, "b" * 40
 CFG = ReviewerConfig(enabled=True, quiet_minutes=30, max_files_auto=40)
 
-def row(n=1, actions=(("review", ()),), head=A, seen=OLD, files=14, pipeline=False, title="t", ticket=""):
+def row(n=1, actions=(("review", ()),), head=A, seen=OLD, files=14, title="t", ticket=""):
     return BoardRow(n, title, f"https://github.com/acme-org/acme-app/pull/{n}", "octo-author", ["reviewer"], head, seen,
-                    False, files, [{"action": a, "threads": list(t)} for a, t in actions], [], False, pipeline, ticket,
+                    False, files, [{"action": a, "threads": list(t)} for a, t in actions], [], False, ticket,
                     "t", OLD)
 
 def job(kind="review", head=A, state="queued", key=None, jid="j1"):
     return Job(jid, "acme/app", 1, kind, head, key or head, state, "", OLD, OLD)
 
 def plan(rows, jobs=None, new=(), gone=(), running=True, first=False, skipped=lambda n, h: False, posting=frozenset(),
-         held=frozenset(), cfg=CFG, answered=lambda j: frozenset(), pushed_from=lambda j: ""):
+         cfg=CFG, answered=lambda j: frozenset(), pushed_from=lambda j: ""):
     return plan_jobs("acme/app", BoardUpdate({r.number: r for r in rows}, list(new), list(gone)), jobs or {},
-                     skipped, cfg, running, NOW, first, posting=posting, held=held, answered=answered,
+                     skipped, cfg, running, NOW, first, posting=posting, answered=answered,
                      pushed_from=pushed_from)
 
 def test_review_queued_after_quiet_window():
@@ -76,7 +77,6 @@ def test_turn_lines_and_first_poll_baseline():
         1, "your turn — merge · replies in 3 thread(s) — handle them locally",
         f"{MERGE_LINE1}\n{replies}", (MERGE_LINE1, replies))]
     assert plan([r], new=new, first=True).turns == []
-    assert plan([row(actions=(("merge", ()),), pipeline=True)], new=new[:1]).turns == [MERGE1]
 
 def test_first_poll_baseline():
     p = plan([row(), row(2, actions=(("merge", ()),))], new=[TurnChange(1, "review", ()), TurnChange(2, "merge", ())],
@@ -203,8 +203,8 @@ def test_turn_back_restores_stale_report():
     assert p.states == [("r", "done", "turn back")] and p.queue == []
 
 
-def test_pipeline_row_is_planned_like_any_other():
-    p = plan([row(pipeline=True)], {1: [job(head=B, state="queued")]})
+def test_a_new_head_supersedes_the_queued_review():
+    p = plan([row()], {1: [job(head=B, state="queued")]})
     assert p.queue == [(1, "review", A, A)] and p.states == [("j1", "superseded", "new head")]
     assert plan([row(head=B, seen=RECENT)], {1: [job(head=A, state="done")]}).states == []
 
@@ -288,40 +288,12 @@ def test_a_post_under_way_keeps_its_job_from_going_stale():
         ("d", "superseded", "new head")]
 
 
-def test_a_held_pr_gets_no_review_and_no_recheck():
-    rows = [row(1), row(2, actions=(("recheck", ("T1",)),)), row(3)]
-    assert plan(rows, held=frozenset({1, 2})).queue == [(3, "review", A, A)]
-
-
-def test_held_prs_are_the_compared_tickets_marked_prs():
-    rows = {r.number: r for r in [
-        row(1, title="ACME-1: Fix login [staged]", ticket="ACME-1"),
-        row(2, title="ACME-1: Fix login [skill]", ticket="ACME-1"),
-        row(3, title="ACME-1: Fix login", ticket="ACME-1"),          # the winner, retitled, or a person's PR
-        row(4, title="ACME-2: Other [skill]", ticket="ACME-2"),      # a ticket not compared now
-    ]}
-    assert held_prs(rows, frozenset({"ACME-1"})) == frozenset({1, 2})
-    assert held_prs(rows, frozenset()) == frozenset()
-
-
 # --- Address jobs ---
 
 ADDR = dataclasses.replace(CFG, process=ProcessPartConfig(address_doc="docs/threads.md"))
 
 def author_row(actions=(("answer_threads", ("T2", "T1")),), **kw):
     return dataclasses.replace(row(actions=actions, **kw), roles=["author"])
-
-def test_address_waits_while_a_ticket_workspace_holds_the_pr():
-    held = author_row(pipeline=True)
-    p = plan([held], cfg=ADDR, new=[TurnChange(1, "answer_threads", ("T1", "T2"))])
-    assert p.queue == [] and len(p.turns) == 1                       # no job; the turn line is sent
-    done = job("address", key=f"{A}:T1,T2", state="done")
-    assert plan([held], {1: [done]}, cfg=ADDR).states == []          # a job that ran before stays as it is
-    assert plan([author_row()], cfg=ADDR).queue == [(1, "address", A, f"{A}:T1,T2")]   # the flag dropped
-
-def test_address_skips_a_held_pr_and_sends_its_turn_line():      # one side of a comparison with the skill flow
-    p = plan([author_row()], cfg=ADDR, held=frozenset({1}), new=[TurnChange(1, "answer_threads", ("T1", "T2"))])
-    assert p.queue == [] and len(p.turns) == 1
 
 def test_address_queued_for_the_author_after_the_quiet_window():
     assert plan([author_row()], cfg=ADDR).queue == [(1, "address", A, f"{A}:T1,T2")]
@@ -392,7 +364,6 @@ def test_address_actions_send_no_turn_line_where_address_is_on():
     assert plan([r], new=new, cfg=ADDR).turns == [MERGE1]
     def lines(p): return [line for t in p.turns for line in t.line.split("\n")]
     assert len(lines(plan([r], new=new))) == 2
-    assert len(lines(plan([dataclasses.replace(r, pipeline=True)], new=new, cfg=ADDR))) == 2
     not_mine = dataclasses.replace(r, roles=["reviewer"])     # no address job for it: the line is its notice
     assert len(lines(plan([not_mine], new=new, cfg=ADDR))) == 2
 
@@ -426,11 +397,19 @@ def test_address_not_queued_while_a_findings_push_is_under_way():
     assert plan([author_row()], {1: [pushing]}, cfg=ADDR, posting=frozenset({"j1"})).queue == []
     assert plan([author_row()], {1: [pushing]}, cfg=ADDR).queue == [(1, "address", A, f"{A}:T1,T2")]
 
-def test_findings_job_of_a_held_pr_is_kept():
-    queued = job("findings", head=B, key=f"{B}:r1", state="queued")
-    assert plan([author_row(actions=())], {1: [queued]}, cfg=ADDR, held=frozenset({1})).states == []
-
 def test_findings_job_is_not_retired_by_a_gone_turn():
     done = job("findings", key=f"{A}:r1", state="done")
     gone = [TurnChange(1, "answer_threads", ("T1",)), TurnChange(1, "review", ())]
     assert plan([author_row(actions=(("merge", ()),))], {1: [done]}, cfg=ADDR, gone=gone).states == []
+
+
+def test_the_planner_knows_no_held_or_pipeline_pr():
+    import inspect
+    from orchestrator.reviewer import jobs as jobs_module
+    assert "held" not in inspect.signature(plan_jobs).parameters
+    assert "pipeline" not in {f.name for f in dataclasses.fields(BoardRow)}
+    assert not hasattr(jobs_module, "held_prs")
+    # A row stored while the field existed still loads.
+    stored = json.loads(row().to_json())
+    stored["pipeline"] = True
+    assert BoardRow.from_json(json.dumps(stored)).number == 1

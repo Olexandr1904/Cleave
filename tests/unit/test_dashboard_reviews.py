@@ -35,7 +35,7 @@ from tests.unit.test_reviewer_report import HEAD as RHEAD, REPORT
 HEAD = "0123456789abcdef0123456789abcdef01234567"
 STAMP = "2026-11-12T10:00:00+00:00"
 PR_KEYS = {
-    "number", "title", "url", "ticket_key", "roles", "my_turns", "other_turns", "pipeline",
+    "number", "title", "url", "ticket_key", "roles", "my_turns", "other_turns",
     "draft", "changed_files", "head", "job", "last_change", "skipped", "large", "review", "can_fix", "fix",
     "can_fix_findings", "rerequest", "no_checks",
 }
@@ -51,13 +51,13 @@ FIX_INFO = {"id": "a2", "kind": "address", "state": "done", "head": HEAD[:9], "s
             "pushed": False, "posting": False}
 
 
-def _row(number, my_turns=(), other_turns=(), pipeline=False):
+def _row(number, my_turns=(), other_turns=()):
     return BoardRow(
         number=number, title=f"ACME-{number} change {number}",
         url=f"https://github.com/acme-org/acme-app/pull/{number}", author="dev",
         roles=["reviewer"], head_sha=HEAD, head_first_seen_at=STAMP, draft=False,
         changed_files=3, my_turns=list(my_turns), other_turns=list(other_turns),
-        threads_truncated=False, pipeline=pipeline, ticket_key=f"ACME-{number}",
+        threads_truncated=False, ticket_key=f"ACME-{number}",
         updated_at=STAMP, last_change=STAMP,
     )
 
@@ -68,7 +68,7 @@ def _job(number):
 
 
 DEFAULT_ROWS = [
-    _row(2, my_turns=[{"action": "answer_threads", "threads": ["T1"]}], pipeline=True),
+    _row(2, my_turns=[{"action": "answer_threads", "threads": ["T1"]}]),
     _row(1, my_turns=[{"action": "review", "threads": []}],
          other_turns=[{"login": "dev", "action": "address_review"}]),
     _row(3, other_turns=[{"login": "dev", "action": "address_review"}]),
@@ -197,8 +197,7 @@ def test_get_reviews_groups_and_trims(client):
     assert len(pr["job"]["head"]) == 9
     assert pr["my_turns"] == ["review"]
     assert pr["other_turns"] == [{"login": "dev", "action": "address_review"}]
-    assert (pr["ticket_key"], pr["roles"], pr["pipeline"]) == ("ACME-1", ["reviewer"], False)
-    assert repo["my_turn"][0]["pipeline"] is True
+    assert (pr["ticket_key"], pr["roles"]) == ("ACME-1", ["reviewer"])
     assert repo["waiting"][0]["job"] is None
     assert [(p["number"], p["large"]) for p in repo["waiting"]] == [(3, True)]
     assert (repo["me"], repo["jira_url"]) == ("octo", "")   # no projects passed: no Jira link
@@ -341,8 +340,7 @@ def test_skipped_follows_the_current_head(store, tmp_path):
     rv = ReviewerStore(conn)
     ctx = RepoContext("acme", "app", ReviewerConfig(enabled=True, base_branch="develop"),
                       None, None, None)
-    service = ReviewerService([ctx], rv, Switches(conn), lambda key: False, None,
-                              lambda project_id, repo_id: set())
+    service = ReviewerService([ctx], rv, Switches(conn), lambda key: False, None)
     review = [{"action": "review", "threads": []}]
     rv.replace_board("acme/app", {1: _row(1, my_turns=review), 2: _row(2, my_turns=review)})
     service.skip("acme/app", 1)  # no job yet: only the skip is recorded
@@ -361,7 +359,7 @@ def test_board_jobs_carry_their_run_and_large_prs_are_flagged(store, tmp_path):
     rv = ReviewerStore(conn)
     cfg = ReviewerConfig(enabled=True, base_branch="develop", max_files_auto=10)
     service = ReviewerService([RepoContext("acme", "app", cfg, None, None, None)], rv, Switches(conn),
-                              lambda key: False, None, lambda project_id, repo_id: set())
+                              lambda key: False, None)
     review = [{"action": "review", "threads": []}]
     large = dataclasses.replace(_row(3, my_turns=review), changed_files=10)
     rv.replace_board("acme/app", {1: _row(1, my_turns=review), 2: _row(2, my_turns=review), 3: large})

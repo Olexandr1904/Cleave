@@ -554,7 +554,7 @@ def _setup_service(
 
     root = Path(__file__).parent
     return SetupService(
-        store=SetupStore(skill_dir.parent / "setup"), config_dir=Path(config_dir), env_path=root / ".env",
+        store=SetupStore(skill_dir.parent / "setup"), config_dir=Path(config_dir).absolute(), env_path=root / ".env",
         skill_dir=skill_dir, repo_root=root,
         llm=llm if isinstance(llm, ClaudeCodeAdapter) else ClaudeCodeAdapter(model_provider=read_model),
         read_model=read_model, secret_paths=secret_paths, global_chat_id=global_config.telegram.default_chat_id,

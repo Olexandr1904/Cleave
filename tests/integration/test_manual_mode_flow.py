@@ -48,7 +48,6 @@ class TestManualModeFlow:
             intent_parser=mock_parser,
             notifier=mock_notifier,
             mode_handler=mode_handler,
-            active_workspaces_fn=lambda: [],
             jira_base_url="https://acme.atlassian.net",
             started_at="2026-04-08T00:00:00Z",
         )

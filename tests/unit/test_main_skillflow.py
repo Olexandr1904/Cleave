@@ -585,17 +585,13 @@ def test_no_skill_off_on_a_daemon_that_never_used_it(main_rig):
 # --- /status of the wired daemon ---
 
 def test_status_counts_from_the_last_tracker_poll_not_from_the_start(main_rig, tmp_path):
-    # Tickets on, as an earlier "/tickets on" left them: a first boot has them paused, and nothing is polled.
-    Switches(connect(tmp_path / "rv" / "reviewer.db")).set("tickets", "running")
-    wired = main_rig.wired(both=[])
-    handler = wired.command_handler
+    """The label scan tells the handler each time a tracker answers (test_main_starts_the_ticket_scan_with_a_served_repo
+    checks the wiring); /status counts from then."""
+    handler = main_rig.wired(both=["app"]).command_handler
     handler._last_poll_time -= 3600   # the daemon started an hour ago
-    assert "Last Jira poll: 1h 0m ago" in handler._summary_text([])
-    wired.orchestrator._trackers["acme"] = SimpleNamespace(poll_tickets=AsyncMock(return_value=[]))
-
-    asyncio.run(wired.orchestrator._poll_and_create_workspaces())
-
-    assert re.search(r"Last Jira poll: \ds ago", handler._summary_text([]))
+    assert "Last Jira poll: 1h 0m ago" in handler._summary_text()
+    handler.update_last_poll_time()
+    assert re.search(r"Last Jira poll: \ds ago", handler._summary_text())
 
 
 # --- the code-review fix wave ---

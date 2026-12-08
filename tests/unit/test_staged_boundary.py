@@ -30,10 +30,6 @@ GOING_MODULES = {
 STILL_REACHED = {
     # Stage names for the staged cards; the staged action routes.
     "dashboard.web": {"workspace.workspace", "dashboard.actions"},
-    # Staged approve/reject/retry/skip/answer commands, their messages, escalations and the gradle fix.
-    "integrations.telegram.command_handler": {
-        "integrations.telegram.handlers.approval", "orchestrator.tg_format", "orchestrator.ticket_actions",
-        "workspace.workspace", "orchestrator.escalation_view", "orchestrator.gradle_remediation"},
     # The staged Orchestrator and its runtime, workspaces, workflow, summarizer, announcer.
     "main": {
         "workspace.workspace", "workspace.workspace_manager", "orchestrator.agent_runtime",
@@ -45,7 +41,7 @@ STILL_REACHED = {
 
 STAGED_MEMBERS = {
     "set_mode_handler", "set_switches", "set_skill_intake", "set_skill_worked",
-    "set_poll_listener", "set_reviewed_repos", "get_active_workspaces", "get_recent_completions",
+    "set_poll_listener", "set_reviewed_repos", "get_active_workspaces",
     "analyze_ticket_ids", "_get_chat_id", "_runtime",
 }
 

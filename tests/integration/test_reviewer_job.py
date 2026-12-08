@@ -178,8 +178,7 @@ async def test_review_job_end_to_end(tmp_path, monkeypatch):
     store, switches = ReviewerStore(conn), Switches(conn)
     notifier = Notifier()
     chat = ReviewerChat(notifier, "-1001", store=store)
-    service = ReviewerService([ctx], store, switches, lambda key: False, chat.send,
-                              lambda project_id, repo_id: set())
+    service = ReviewerService([ctx], store, switches, lambda key: False, chat.send)
     runner = JobRunner([ctx], store, switches, lambda key: False, lambda key, status: None, chat, llm, {},
                        RunnerConfig(rv / "jobs", [tmp_path / ".env", tmp_path / "config"],
                                     ReviewerGlobalConfig().jobs))
@@ -282,8 +281,7 @@ async def run_one_job(tmp_path, monkeypatch, events, rc):
     store, switches = ReviewerStore(conn), Switches(conn)
     notifier = Notifier()
     chat = ReviewerChat(notifier, "-1001", store=store)
-    service = ReviewerService([ctx], store, switches, lambda key: False, chat.send,
-                              lambda project_id, repo_id: set())
+    service = ReviewerService([ctx], store, switches, lambda key: False, chat.send)
     now = datetime.now(timezone.utc)
     runner = JobRunner([ctx], store, switches, lambda key: False, lambda key, status: None, chat, llm, {},
                        RunnerConfig(rv / "jobs", [tmp_path / ".env", tmp_path / "config"],
@@ -405,8 +403,7 @@ async def test_address_job_end_to_end_to_the_pushed_commit(tmp_path, monkeypatch
     store, switches = ReviewerStore(conn), Switches(conn)
     notifier = Notifier()
     chat = ReviewerChat(notifier, "-1001", store=store)
-    service = ReviewerService([ctx], store, switches, lambda key: False, chat.send,
-                              lambda project_id, repo_id: set())
+    service = ReviewerService([ctx], store, switches, lambda key: False, chat.send)
     runner = JobRunner([ctx], store, switches, lambda key: False, lambda key, status: None, chat, llm, {},
                        RunnerConfig(rv / "jobs", [tmp_path / ".env", tmp_path / "config"],
                                     ReviewerGlobalConfig().jobs))

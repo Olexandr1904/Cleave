@@ -88,6 +88,57 @@ async def test_a_path_through_a_symlink_the_repo_ships_is_refused(repo, outside)
     assert list(outside.iterdir()) == []
 
 
+@pytest.fixture
+def linked_inside(repo) -> Path:
+    """The repo also ships `hooks -> .git/hooks` and `alias -> src`, with a tracked `src/Main.java`."""
+    (repo / "src").mkdir()
+    (repo / "src" / "Main.java").write_text("class Main {}\n")
+    (repo / "hooks").symlink_to(".git/hooks")
+    (repo / "alias").symlink_to("src")
+    _commit(repo, "src/Main.java", "hooks", "alias")
+    return repo
+
+
+@pytest.mark.parametrize("rel", ["hooks/pre-commit", "HOOKS/pre-commit"])
+async def test_a_symlink_into_git_is_refused(linked_inside, rel):
+    hooks = linked_inside / ".git" / "hooks"
+    before = sorted(p.name for p in hooks.iterdir())
+    with pytest.raises(UploadRefused) as exc:
+        await place_upload(linked_inside, rel, b"#!/bin/sh\n")
+    assert str(exc.value) == "passes through a symbolic link"
+    assert sorted(p.name for p in hooks.iterdir()) == before
+
+
+@pytest.mark.parametrize("rel", ["alias/Main.java", "ALIAS/Main.java", "alias/New.java"])
+async def test_a_symlink_inside_the_checkout_is_refused(linked_inside, rel):
+    with pytest.raises(UploadRefused) as exc:
+        await place_upload(linked_inside, rel, b"overwritten")
+    assert str(exc.value) == "passes through a symbolic link"
+    assert (linked_inside / "src" / "Main.java").read_bytes() == b"class Main {}\n"
+    assert sorted(p.name for p in (linked_inside / "src").iterdir()) == ["Main.java"]
+
+
+async def test_a_directory_named_in_another_letter_case_is_not_a_symlink(repo):
+    (repo / "app").mkdir()
+    assert await place_upload(repo, "APP/dev.jks", b"x") == 1
+
+
+async def test_git_that_cannot_tell_refuses_the_upload(tmp_path):
+    not_a_repo = tmp_path / "plain"
+    not_a_repo.mkdir()
+    with pytest.raises(UploadRefused) as exc:
+        await place_upload(not_a_repo, "local.properties", b"x")
+    assert str(exc.value) == "git could not tell whether the file is tracked"
+    assert list(not_a_repo.iterdir()) == []
+
+
+async def test_a_path_through_a_file_is_refused(repo):
+    with pytest.raises(UploadRefused) as exc:
+        await place_upload(repo, "README.md/x", b"x")
+    assert str(exc.value) == "a part of the path is a file"
+    assert (repo / "README.md").read_text() == "readme\n"
+
+
 async def test_a_target_that_is_a_symlink_is_refused(repo, outside):
     (repo / "keys.properties").symlink_to(outside / "keys.properties")
     with pytest.raises(UploadRefused) as exc:

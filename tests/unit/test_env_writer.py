@@ -76,14 +76,15 @@ def test_a_value_survives_the_shell_and_the_reader(tmp_path: Path, value: str):
     assert shell.stdout == value
 
 
-@pytest.mark.parametrize("value", ["it's", "two\nlines", "carriage\rreturn", "nul\0byte"])
+@pytest.mark.parametrize("value", ["it's", "two\nlines", "carriage\rreturn", "nul\0byte", "a\u2028b", "a\u2029b",
+                                   "a\x0cb", "a\x0bb", "a\x1cb", "a\x1eb", "a\x85b", "a\rb", "trailing\x0c"])
 def test_a_value_with_a_quote_or_a_line_break_is_refused(tmp_path: Path, value: str):
     env_path = tmp_path / ".env"
     env_path.write_text("EXISTING=1\n", encoding="utf-8")
     with pytest.raises(EnvValueError) as exc:
         append_vars(env_path, {"FIRST": "ok", "BUILD_VAR": value})
     assert exc.value.name == "BUILD_VAR"
-    assert env_path.read_text(encoding="utf-8") == "EXISTING=1\n"
+    assert env_path.read_bytes() == b"EXISTING=1\n"
 
 
 def test_a_plain_value_is_written_as_before(tmp_path: Path):

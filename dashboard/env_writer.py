@@ -26,7 +26,8 @@ class EnvCollisionError(Exception):
 
 
 class EnvValueError(ValueError):
-    """A value no line of the file can hold so that a shell sourcing it gives it back; .name is the variable."""
+    """A value no line of the file can hold so that a shell sourcing it and every reader that splits the file with
+    str.splitlines() give it back: one with a `'`, a NUL or any line break; .name is the variable."""
 
     def __init__(self, name: str) -> None:
         super().__init__(f"the value of {name} holds a quote, a line break or a NUL")
@@ -36,7 +37,7 @@ class EnvValueError(ValueError):
 def _assignment(name: str, value: str) -> str:
     """`export NAME=value`: as it is when plain, else in single quotes; a shell and setup_cli.read_env_values both
     read the value back."""
-    if any(c in value for c in "'\n\r\0"):
+    if "'" in value or "\0" in value or (value and value.splitlines() != [value]):   # every line break splitlines() sees
         raise EnvValueError(name)
     if _PLAIN_VALUE.fullmatch(value):
         return f"export {name}={value}\n"

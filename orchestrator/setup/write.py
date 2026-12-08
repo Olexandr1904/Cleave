@@ -122,7 +122,14 @@ def _project_answers(record: SetupRecord, bot_token_var: str) -> ProjectAnswers:
 
 
 def _host(url: str) -> str:
-    return urlsplit(url).netloc
+    """The URL's host, with its port when it has one; never a user or a password."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    try:
+        port = parts.port
+    except ValueError:           # a port that is not a number
+        port = None
+    return f"{host}:{port}" if port else host
 
 
 def _tracker_line(tracker: dict) -> str:
@@ -291,9 +298,14 @@ def _move(record: SetupRecord, staging: Path, config_dir: Path) -> None:
         return
     live_repos = config_dir / "projects" / p / "repos"
     live_repos.mkdir(exist_ok=True)
+    names = [Path(path).name for path in files_to_write(record)]
+    for name in names:
+        if (live_repos / name).exists():
+            raise WriteFailed(f"projects/{p}/repos/{name} is already in the config directory",
+                              file=str(live_repos / name))
     placed: list[Path] = []
     try:
-        for name in [Path(path).name for path in files_to_write(record)]:
+        for name in names:
             os.replace(staging / "projects" / p / "repos" / name, live_repos / name)
             placed.append(live_repos / name)
     except OSError as e:

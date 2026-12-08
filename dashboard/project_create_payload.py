@@ -24,14 +24,14 @@ SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 VCS_PROVIDERS = {"github", "gitlab"}
 SKILL_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:-]*")
 TOKEN_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-# The rule the reviewer's clone keeps for a branch it fetches: a name the config loader cannot read as a variable.
+# The rule the reviewer's clone keeps for a branch it fetches (a name the config loader cannot read as a variable),
+# less the shapes git refuses.
 PLAIN_BRANCH_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*")
 PLAIN_BRANCH = "must be a plain branch name: letters, digits, '.', '_', '-' and '/'"
 VAR_REF = "must not hold ${: the config would replace ${NAME} with a variable's value"
-# The payload's strings written to a YAML file, where the loader replaces ${NAME}; the tracker's are walked apart.
-_YAML_STRINGS = ("identity.display_name", "identity.repo_display_name", "vcs.tracker_label", "vcs.github.owner",
-                 "vcs.github.repo", "vcs.gitlab.url", "vcs.gitlab.project_path", "telegram.chat_id")
-_SECRET_KEYS = ("token", "api_key")
+STRING = "must be a string"
+STRINGS = "must be a list of strings"
+STATES = ("todo", "in_progress", "in_review", "done")
 
 
 @dataclass
@@ -42,45 +42,92 @@ class PayloadValidationError(Exception):
         return "; ".join(f"{k}: {v}" for k, v in self.field_errors.items())
 
 
-def _require(errors: dict[str, str], obj: dict, key: str, path: str) -> Any:
-    if key not in obj or obj[key] in ("", None):
-        errors[path] = "required"
-        return None
-    return obj[key]
+def is_plain_branch(name: Any) -> bool:
+    """A branch name of letters, digits, '.', '_', '-' and '/', which git takes as one: no '..', no '//', no
+    trailing '/' and no '.lock' at the end."""
+    return (isinstance(name, str) and bool(PLAIN_BRANCH_RE.fullmatch(name)) and ".." not in name
+            and "//" not in name and not name.endswith("/") and not name.endswith(".lock"))
+
+
+class _Checker:
+    """The payload's checks by shape. Every string that reaches a YAML file is checked for `${` by its path; the
+    secrets, which go to .env only, are strings that are not."""
+
+    def __init__(self) -> None:
+        self.errors: dict[str, str] = {}
+        self.written: list[tuple[str, str]] = []    # (path, value) of each string written to a YAML file
+
+    def section(self, parent: Any, key: str, path: str) -> dict:
+        """The object at `key`, {} when it is absent; another type is a field error."""
+        value = parent.get(key) if isinstance(parent, dict) else None
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            self.errors[path] = "must be an object"
+            return {}
+        return value
+
+    def string(self, obj: dict, key: str, path: str, *, required: bool = True, written: bool = True) -> str | None:
+        """The string at `key`: absent or "" is `required` when it must be given; another type is refused."""
+        value = obj.get(key)
+        if value is None or value == "":
+            if required:
+                self.errors[path] = "required"
+            return None
+        if not isinstance(value, str):
+            self.errors[path] = STRING
+            return None
+        if written:
+            self.written.append((path, value))
+        return value
+
+    def strings(self, obj: dict, key: str, path: str, *, required: bool) -> None:
+        """A list of strings at `key`, each written to a YAML file; `required`: it must hold one at least."""
+        value = obj.get(key)
+        if value is None or value == []:
+            if required:
+                self.errors[path] = "must be a non-empty list"
+            return
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            self.errors[path] = STRINGS
+            return
+        self.written += [(f"{path}.{i}", item) for i, item in enumerate(value)]
+
+    def var_refs(self) -> None:
+        for path, value in self.written:
+            if "${" in value:
+                self.errors.setdefault(path, VAR_REF)
 
 
 def _require_slug(errors: dict[str, str], value: Any, path: str) -> None:
     if value is None:
         return
-    if not isinstance(value, str) or not SLUG_RE.fullmatch(value):
+    if not SLUG_RE.fullmatch(value):
         errors[path] = "must be lowercase alnum/hyphen slug starting with a letter"
 
 
-def _check_tracker(errors: dict[str, str], tracker: dict) -> None:
+def _check_tracker(c: _Checker, payload: dict) -> None:
+    tracker = c.section(payload, "tracker", "tracker")
     provider = tracker.get("provider")
     if provider == "jira":
-        j = tracker.get("jira") or {}
-        _require(errors, j, "url", "tracker.jira.url")
-        _require(errors, j, "project_key", "tracker.jira.project_key")
-        _require(errors, j, "email", "tracker.jira.email")
-        _require(errors, j, "token", "tracker.jira.token")
-        labels = j.get("trigger_labels")
-        if not isinstance(labels, list) or not labels:
-            errors["tracker.jira.trigger_labels"] = "must be a non-empty list"
+        j = c.section(tracker, "jira", "tracker.jira")
+        for key in ("url", "project_key", "email"):
+            c.string(j, key, f"tracker.jira.{key}")
+        c.string(j, "token", "tracker.jira.token", written=False)
+        states, states_path = c.section(j, "statuses", "tracker.jira.statuses"), "tracker.jira.statuses"
     elif provider == "trello":
-        t = tracker.get("trello") or {}
-        _require(errors, t, "api_key", "tracker.trello.api_key")
-        _require(errors, t, "token", "tracker.trello.token")
-        _require(errors, t, "board_id", "tracker.trello.board_id")
-        labels = t.get("trigger_labels")
-        if not isinstance(labels, list) or not labels:
-            errors["tracker.trello.trigger_labels"] = "must be a non-empty list"
-        lists = t.get("lists") or {}
-        for k in ("todo", "in_progress", "in_review", "done"):
-            if not lists.get(k):
-                errors[f"tracker.trello.lists.{k}"] = "required"
+        j = c.section(tracker, "trello", "tracker.trello")
+        c.string(j, "api_key", "tracker.trello.api_key", written=False)
+        c.string(j, "token", "tracker.trello.token", written=False)
+        c.string(j, "board_id", "tracker.trello.board_id")
+        states, states_path = c.section(j, "lists", "tracker.trello.lists"), "tracker.trello.lists"
     else:
-        errors["tracker.provider"] = "must be 'jira' or 'trello'"
+        c.errors["tracker.provider"] = "must be 'jira' or 'trello'"
+        return
+    c.strings(j, "trigger_labels", f"tracker.{provider}.trigger_labels", required=True)
+    c.strings(j, "ignore_labels", f"tracker.{provider}.ignore_labels", required=False)
+    for state in STATES:
+        c.string(states, state, f"{states_path}.{state}")
 
 
 def gitlab_url_refusal(url: str) -> str:
@@ -91,109 +138,92 @@ def gitlab_url_refusal(url: str) -> str:
     return ""
 
 
-def _check_vcs(errors: dict[str, str], vcs: dict, mode: Any) -> None:
+def _check_vcs(c: _Checker, payload: dict, mode: Any) -> None:
+    vcs = c.section(payload, "vcs", "vcs")
     provider = vcs.get("provider")
-    if provider not in VCS_PROVIDERS:
-        errors["vcs.provider"] = f"must be one of {sorted(VCS_PROVIDERS)}"
+    if not isinstance(provider, str) or provider not in VCS_PROVIDERS:
+        c.errors["vcs.provider"] = f"must be one of {sorted(VCS_PROVIDERS)}"
     elif provider == "github":
-        gh = vcs.get("github") or {}
-        _require(errors, gh, "owner", "vcs.github.owner")
-        _require(errors, gh, "repo", "vcs.github.repo")
+        gh = c.section(vcs, "github", "vcs.github")
+        c.string(gh, "owner", "vcs.github.owner")
+        c.string(gh, "repo", "vcs.github.repo")
     else:
-        gl = vcs.get("gitlab") or {}
-        url = _require(errors, gl, "url", "vcs.gitlab.url")
-        if url is not None and (refusal := gitlab_url_refusal(str(url))):
-            errors["vcs.gitlab.url"] = refusal
-        path = _require(errors, gl, "project_path", "vcs.gitlab.project_path")
-        if path is not None and str(path).isdigit():
-            errors["vcs.gitlab.project_path"] = "the project's path, not its numeric id"
-    branch = _require(errors, vcs, "default_branch", "vcs.default_branch")
-    if branch is not None and not (isinstance(branch, str) and PLAIN_BRANCH_RE.fullmatch(branch)):
-        errors["vcs.default_branch"] = PLAIN_BRANCH
-    _require(errors, vcs, "tracker_label", "vcs.tracker_label")
+        gl = c.section(vcs, "gitlab", "vcs.gitlab")
+        url = c.string(gl, "url", "vcs.gitlab.url")
+        if url is not None and (refusal := gitlab_url_refusal(url)):
+            c.errors["vcs.gitlab.url"] = refusal
+        path = c.string(gl, "project_path", "vcs.gitlab.project_path")
+        if path is not None and path.isdigit():
+            c.errors["vcs.gitlab.project_path"] = "the project's path, not its numeric id"
+    branch = c.string(vcs, "default_branch", "vcs.default_branch")
+    if branch is not None and not is_plain_branch(branch):
+        c.errors["vcs.default_branch"] = PLAIN_BRANCH
+    c.string(vcs, "tracker_label", "vcs.tracker_label")
 
-    has_token, has_from_repo = bool(vcs.get("token")), bool(vcs.get("token_from_repo"))
+    token = c.string(vcs, "token", "vcs.token", required=False, written=False)
+    from_repo = c.string(vcs, "token_from_repo", "vcs.token_from_repo", required=False, written=False)
+    has_token = token is not None or "vcs.token" in c.errors
+    has_from_repo = from_repo is not None or "vcs.token_from_repo" in c.errors
     if has_token and has_from_repo:
-        errors["vcs.token"] = "give a token or the token of a repo, not both"
+        c.errors["vcs.token"] = "give a token or the token of a repo, not both"
     elif not has_token and not has_from_repo:
-        errors["vcs.token"] = "required"
+        c.errors["vcs.token"] = "required"
     elif has_from_repo and mode != "add_repo":
-        errors["vcs.token_from_repo"] = "only for a repo added to a project that exists"
+        c.errors["vcs.token_from_repo"] = "only for a repo added to a project that exists"
 
 
-def _check_skills(errors: dict[str, str], skills: dict) -> None:
+def _check_skills(c: _Checker, payload: dict) -> None:
+    skills = c.section(payload, "skills", "skills")
     for key in ("bug_skill", "task_skill"):
         if key not in skills:
             continue
         name = skills[key]
         if not isinstance(name, str) or not SKILL_NAME_RE.fullmatch(name):
-            errors[f"skills.{key}"] = "a letter or a digit, then letters, digits, '_', ':' or '-'"
+            c.errors[f"skills.{key}"] = "a letter or a digit, then letters, digits, '_', ':' or '-'"
         elif is_cleave_skill(name) and name not in CLEAVE_SKILLS:
-            errors[f"skills.{key}"] = f"a name that starts with 'cleave:' is one of {', '.join(CLEAVE_SKILLS)}"
-
-
-def _var_ref_paths(value: Any, path: str) -> list[str]:
-    """The paths of the strings under `value` that hold `${`; a secret's key is skipped (it reaches no YAML)."""
-    if isinstance(value, str):
-        return [path] if "${" in value else []
-    if isinstance(value, dict):
-        items = [(str(k), v) for k, v in value.items() if k not in _SECRET_KEYS]
-    elif isinstance(value, list):
-        items = [(str(i), v) for i, v in enumerate(value)]
-    else:
-        return []
-    return [found for key, item in items for found in _var_ref_paths(item, f"{path}.{key}")]
-
-
-def _check_var_refs(errors: dict[str, str], payload: dict[str, Any]) -> None:
-    """`${` in a string written to a YAML file: the config loader would replace it with a variable's value."""
-    paths = []
-    for path in _YAML_STRINGS:
-        node: Any = payload
-        for key in path.split("."):
-            node = node.get(key) if isinstance(node, dict) else None
-        paths += _var_ref_paths(node, path)
-    tracker = payload.get("tracker") or {}
-    if isinstance(tracker, dict) and tracker.get("provider") in ("jira", "trello"):
-        paths += _var_ref_paths(tracker.get(tracker["provider"]), f"tracker.{tracker['provider']}")
-    for path in paths:
-        errors.setdefault(path, VAR_REF)
+            c.errors[f"skills.{key}"] = f"a name that starts with 'cleave:' is one of {', '.join(CLEAVE_SKILLS)}"
+        else:
+            c.written.append((f"skills.{key}", name))
 
 
 def validate_payload(payload: dict[str, Any]) -> None:
-    """Check the payload's shape. Raises PayloadValidationError with a dict of field path → reason."""
-    errors: dict[str, str] = {}
+    """Check the payload's shape. Raises PayloadValidationError with a dict of field path → reason. Every value
+    written to a YAML file is a string (or a list of strings) and holds no `${`; every secret is a string."""
+    c = _Checker()
+    if not isinstance(payload, dict):
+        raise PayloadValidationError(field_errors={"payload": "must be an object"})
 
     mode = payload.get("mode")
-    if mode not in MODES:
-        errors["mode"] = f"must be one of {list(MODES)}"
+    if not isinstance(mode, str) or mode not in MODES:
+        c.errors["mode"] = f"must be one of {list(MODES)}"
 
-    identity = payload.get("identity") or {}
-    pid = _require(errors, identity, "project_id", "identity.project_id")
-    _require_slug(errors, pid, "identity.project_id")
-    if mode != "add_repo":
-        _require(errors, identity, "display_name", "identity.display_name")
-    rid = _require(errors, identity, "repo_id", "identity.repo_id")
-    _require_slug(errors, rid, "identity.repo_id")
-    _require(errors, identity, "repo_display_name", "identity.repo_display_name")
+    identity = c.section(payload, "identity", "identity")
+    pid = c.string(identity, "project_id", "identity.project_id", written=False)
+    _require_slug(c.errors, pid, "identity.project_id")
+    c.string(identity, "display_name", "identity.display_name", required=mode != "add_repo")
+    rid = c.string(identity, "repo_id", "identity.repo_id", written=False)
+    _require_slug(c.errors, rid, "identity.repo_id")
+    c.string(identity, "repo_display_name", "identity.repo_display_name")
 
     if mode == "add_repo":
         for section in ("tracker", "telegram"):
             if section in payload:
-                errors[section] = "a repo added to a project that exists takes the project's"
+                c.errors[section] = "a repo added to a project that exists takes the project's"
     else:
-        _check_tracker(errors, payload.get("tracker") or {})
+        _check_tracker(c, payload)
+        telegram = c.section(payload, "telegram", "telegram")
+        c.string(telegram, "chat_id", "telegram.chat_id", required=False)
+        c.string(telegram, "bot_token", "telegram.bot_token", required=False, written=False)
+        language = telegram.get("language")
+        if language not in (None, "") and not (isinstance(language, str) and language in TELEGRAM_LANGUAGES):
+            c.errors["telegram.language"] = f"must be one of {list(TELEGRAM_LANGUAGES)}"
 
-    _check_vcs(errors, payload.get("vcs") or {}, mode)
-    _check_skills(errors, payload.get("skills") or {})
-    _check_var_refs(errors, payload)
+    _check_vcs(c, payload, mode)
+    _check_skills(c, payload)
+    c.var_refs()
 
-    language = (payload.get("telegram") or {}).get("language")
-    if language not in (None, "") and language not in TELEGRAM_LANGUAGES:
-        errors["telegram.language"] = f"must be one of {list(TELEGRAM_LANGUAGES)}"
-
-    if errors:
-        raise PayloadValidationError(field_errors=errors)
+    if c.errors:
+        raise PayloadValidationError(field_errors=c.errors)
 
 
 def telegram_language(payload: dict[str, Any]) -> str:
@@ -235,8 +265,12 @@ def borrowed_token_refusal(provider: str, from_repo: str, source: dict, url: str
 
 
 def _trigger_labels(project: dict) -> list[str]:
-    tracker = project.get("tracker") or {}
-    return list((tracker.get(tracker.get("provider")) or {}).get("trigger_labels") or [])
+    """The trigger labels that are strings: a step's check runs on a payload whose tracker step may be refused."""
+    tracker = project.get("tracker")
+    provider = tracker.get("provider") if isinstance(tracker, dict) else None
+    section = tracker.get(provider) if isinstance(provider, str) else None
+    labels = section.get("trigger_labels") if isinstance(section, dict) else None
+    return [label for label in labels if isinstance(label, str)] if isinstance(labels, list) else []
 
 
 def _project_on_disk(config_dir: Path, project_id: str) -> dict | None:

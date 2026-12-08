@@ -629,3 +629,100 @@ def test_ordinary_values_still_pass():
     for branch in ("main", "v1.2_x", "_tmp", ".hidden-ish"):
         p["vcs"]["default_branch"] = branch
         validate_payload(p)
+
+
+# --- the payload by shape: no nested value reaches the config -----------------------------------------------
+
+STRING = "must be a string"
+NESTED = [{"token": "${ACME_GITHUB_TOKEN}"}, [{"token": "${ACME_GITHUB_TOKEN}"}], 7]
+
+
+@pytest.mark.parametrize("value", NESTED)
+@pytest.mark.parametrize("make, path", [
+    (new_project, "identity.display_name"),
+    (new_project, "identity.repo_display_name"),
+    (new_project, "vcs.tracker_label"),
+    (new_project, "vcs.github.owner"),
+    (new_project, "vcs.github.repo"),
+    (_gitlab_project, "vcs.gitlab.url"),
+    (_gitlab_project, "vcs.gitlab.project_path"),
+    (new_project, "telegram.chat_id"),
+    (new_project, "tracker.jira.url"),
+    (new_project, "tracker.jira.email"),
+    (new_project, "tracker.jira.project_key"),
+    (new_project, "tracker.jira.statuses.done"),
+    (_trello_project, "tracker.trello.board_id"),
+    (_trello_project, "tracker.trello.lists.todo"),
+    (new_project, "tracker.jira.token"),
+    (_trello_project, "tracker.trello.api_key"),
+    (_trello_project, "tracker.trello.token"),
+    (new_project, "vcs.token"),
+    (new_project, "telegram.bot_token"),
+])
+def test_a_field_that_is_not_a_string_is_refused(make, path, value):
+    assert refusal(validate_payload, _set(make(), path, value)) == {path: STRING}
+
+
+def test_a_branch_that_is_not_a_string_is_refused():
+    p = new_project()
+    p["vcs"]["default_branch"] = {"token": "${X}"}
+    assert refusal(validate_payload, p) == {"vcs.default_branch": STRING}
+
+
+def test_a_tracker_field_sent_as_a_variable_is_refused():
+    p = new_project()
+    p["tracker"]["jira"]["email"] = {"var": "ACME_JIRA_TOKEN"}
+    assert refusal(validate_payload, p) == {"tracker.jira.email": STRING}
+
+
+def test_a_borrowed_token_name_that_is_not_a_string_is_refused():
+    p = add_repo(token=None, token_from_repo={"x": "app"})
+    assert refusal(validate_payload, p) == {"vcs.token_from_repo": STRING}
+
+
+@pytest.mark.parametrize("labels", [{"${X}": "x"}, ["ok", {"token": "${X}"}], ["ok", 3], "ai-pipeline"])
+@pytest.mark.parametrize("key", ["trigger_labels", "ignore_labels"])
+def test_labels_that_are_not_a_list_of_strings_are_refused(key, labels):
+    p = new_project()
+    p["tracker"]["jira"][key] = labels
+    assert refusal(validate_payload, p) == {f"tracker.jira.{key}": "must be a list of strings"}
+
+
+def test_absent_ignore_labels_pass():
+    p = new_project()
+    del p["tracker"]["jira"]["ignore_labels"]
+    validate_payload(p)
+
+
+def test_missing_jira_statuses_are_field_errors():
+    p = new_project()
+    del p["tracker"]["jira"]["statuses"]
+    assert refusal(validate_payload, p) == {f"tracker.jira.statuses.{s}": "required"
+                                            for s in ("todo", "in_progress", "in_review", "done")}
+
+
+def test_a_section_that_is_not_an_object_is_refused():
+    p = new_project()
+    p["identity"] = ["acme"]
+    errors = refusal(validate_payload, p)
+    assert errors["identity"] == "must be an object"
+
+
+@pytest.mark.parametrize("branch", ["a..b", "x.lock", "a//b", "main/"])
+def test_a_branch_git_refuses_is_refused(branch):
+    p = new_project()
+    p["vcs"]["default_branch"] = branch
+    assert refusal(validate_payload, p) == {"vcs.default_branch": PLAIN}
+
+
+def test_a_non_string_trigger_label_is_a_field_error_at_the_route(tmp_path):
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+
+    from dashboard.setup_validate import build_validate_routes
+    p = new_project()
+    p["tracker"]["jira"]["trigger_labels"] = [{"a": 1}]
+    client = TestClient(Starlette(routes=build_validate_routes(
+        config_dir=tmp_path, global_chat_id="-100", global_bot_token="", environ={})))
+    r = client.post("/api/projects/validate-step", json={"step": "repo_label", "data": p})
+    assert r.status_code == 200

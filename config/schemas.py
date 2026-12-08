@@ -532,8 +532,12 @@ class RepoConfig:
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
     defaults: DefaultsConfig = field(default_factory=DefaultsConfig)
     reviewer: ReviewerConfig = field(default_factory=ReviewerConfig)
+    # Read only by the staged flow until its deletion; every repo is served on the skill flow (config/obsolete.py).
     ticket_flow: str = "staged"                     # "staged" | "both" | "skill"
     skill_flow: SkillFlowConfig = field(default_factory=SkillFlowConfig)
+    # False when the repo's YAML has no skill_flow section: the repo is loaded (its reviewer works) but no skill flow
+    # serves its tickets. A config built in code has one.
+    skill_flow_set: bool = True
     env_refs: dict[str, str] = field(default_factory=dict)
 
 

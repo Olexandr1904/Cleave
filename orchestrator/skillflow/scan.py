@@ -58,7 +58,7 @@ class TicketScan:
 
     async def _scan(self, project_id: str, project: LoadedProject) -> None:
         repos = [repo_id for repo_id, cfg in project.repos.items()
-                 if cfg.ticket_flow == "skill" and scope_of(project_id, repo_id) in self._served]
+                 if scope_of(project_id, repo_id) in self._served]
         tracker = self._tracker_for(project_id)
         if tracker is None or not any(self._is_running(project_id, repo_id) for repo_id in repos):
             return

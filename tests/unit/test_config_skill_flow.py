@@ -39,13 +39,20 @@ def environment(tmp_path, name="r1.environment.md"):
     return name
 
 
-def test_default_is_staged_and_unvalidated(tmp_path):
-    repo = load_repo(tmp_path, {"skill_flow": {"notes_dir": "/abs"}})   # not validated: flow is staged
-    assert repo.ticket_flow == "staged"
+def test_a_repo_without_a_section_is_loaded_and_not_served(tmp_path):
+    assert load_repo(tmp_path, {}).skill_flow_set is False
+    assert load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": None}).skill_flow_set is False
+
+def test_a_section_is_validated_and_served_whatever_the_flow(tmp_path):
+    for flow in ({}, {"ticket_flow": "staged"}, {"ticket_flow": "both"}, {"ticket_flow": "skill"}):
+        assert load_repo(tmp_path, {**flow, "skill_flow": VALID}).skill_flow_set is True
+        with pytest.raises(ConfigError) as e:
+            load_repo(tmp_path, {**flow, "skill_flow": {"notes_dir": "/abs"}})
+        assert e.value.field == "skill_flow.notes_dir"
 
 def test_both_parses_the_section(tmp_path):
     repo = load_repo(tmp_path, {"ticket_flow": "both", "skill_flow": {**VALID, "gates": {"test": "./gradlew test"}}})
-    assert repo.ticket_flow == "both" and repo.skill_flow.gate_rounds == 2
+    assert repo.skill_flow_set and repo.skill_flow.gate_rounds == 2
     assert repo.skill_flow.timeout_seconds == 14400 and repo.skill_flow.bug_types == ["Bug"]
 
 def test_skill_is_a_flow_of_its_own(tmp_path):
@@ -53,7 +60,6 @@ def test_skill_is_a_flow_of_its_own(tmp_path):
     assert repo.ticket_flow == "skill" and repo.skill_flow.bug_skill == VALID["bug_skill"]
 
 @pytest.mark.parametrize("data, field_name", [
-    ({"ticket_flow": "skill", "skill_flow": None}, "skill_flow"),
     ({"ticket_flow": "skill", "skill_flow": {**VALID, "notes_dir": "notes"}}, "skill_flow.notes_dir"),
     ({"ticket_flow": "neither"}, "ticket_flow"),
 ])
@@ -63,7 +69,6 @@ def test_skill_is_validated_like_both(tmp_path, data, field_name):
     assert e.value.field == field_name
 
 @pytest.mark.parametrize("change, field", [
-    ({"ticket_flow": "both", "skill_flow": None}, "skill_flow"),
     ({"ticket_flow": "both", "skill_flow": {**VALID, "bug_skill": ""}}, "skill_flow.bug_skill"),
     ({"ticket_flow": "both", "skill_flow": {**VALID, "task_skill": "a b"}}, "skill_flow.task_skill"),
     ({"ticket_flow": "both", "skill_flow": {**VALID, "notes_dir": "notes"}}, "skill_flow.notes_dir"),          # no {key}
@@ -85,9 +90,9 @@ def test_bad_config_names_the_field(tmp_path, change, field):
         load_repo(tmp_path, change)
     assert e.value.field == field
 
-def test_both_on_gitlab_is_an_error(tmp_path):
-    with pytest.raises(ConfigError, match="only GitHub"):
-        load_repo(tmp_path, {"ticket_flow": "both", "skill_flow": VALID, "vcs": {"provider": "gitlab"}})
+def test_both_on_gitlab_loads(tmp_path):
+    vcs = {"provider": "gitlab", "gitlab": {"project_id": "acme/app"}}
+    assert load_repo(tmp_path, {"ticket_flow": "both", "skill_flow": VALID, "vcs": vcs}).skill_flow_set
 
 def test_skill_is_allowed_on_gitlab(tmp_path):
     vcs = {"provider": "gitlab", "gitlab": {"project_id": "acme/app"}}
@@ -111,8 +116,13 @@ def test_a_gitlab_url_with_a_password_stops_the_load_without_quoting_it(tmp_path
         load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": VALID, "vcs": vcs})
     assert "secret" not in str(e.value)
 
-def test_a_repo_on_staged_needs_no_clone_target(tmp_path):
-    assert load_repo(tmp_path, {"vcs": NO_CLONE_TARGET}).ticket_flow == "staged"
+def test_a_repo_without_a_section_needs_no_clone_target(tmp_path):
+    assert load_repo(tmp_path, {"vcs": NO_CLONE_TARGET}).skill_flow_set is False
+
+def test_a_section_needs_a_clone_target_whatever_the_flow(tmp_path):
+    with pytest.raises(ConfigError) as e:
+        load_repo(tmp_path, {"ticket_flow": "both", "skill_flow": VALID, "vcs": NO_CLONE_TARGET})
+    assert e.value.field == "git.clone_url"
 
 def test_bug_types_as_a_bare_string_is_an_error(tmp_path):
     """A bare string would be matched character by character."""
@@ -230,9 +240,10 @@ def test_a_cleave_skill_config_is_refused(tmp_path, change, field, message):
         load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": {**CLEAVE, **change}})
     assert e.value.field == field
 
-def test_a_staged_repo_is_not_checked(tmp_path):
-    repo = load_repo(tmp_path, {"skill_flow": {**CLEAVE, "environment_file": "missing.md"}})   # flow is staged
-    assert repo.skill_flow.environment_path == ""
+def test_a_staged_repo_is_checked_too(tmp_path):
+    with pytest.raises(ConfigError) as e:
+        load_repo(tmp_path, {"ticket_flow": "staged", "skill_flow": {**CLEAVE, "environment_file": "missing.md"}})
+    assert e.value.field == "skill_flow.environment_file"
 
 def test_plan_review_is_on_by_default(tmp_path):
     assert load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": VALID}).skill_flow.plan_review is True

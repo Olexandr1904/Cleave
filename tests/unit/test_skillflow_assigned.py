@@ -41,8 +41,9 @@ class FakeTracker:
         self.labelled.append((ticket_id, labels))
 
 
-def repo(repo_id: str, flow: str = "skill") -> RepoConfig:
-    return RepoConfig(repo=RepoInfo(id=repo_id), tracker_label=f"repo-{repo_id}", ticket_flow=flow)
+def repo(repo_id: str, served: bool = True) -> RepoConfig:
+    """A repo of the project; one not `served` has no skill_flow section, so no skill runner serves it."""
+    return RepoConfig(repo=RepoInfo(id=repo_id), tracker_label=f"repo-{repo_id}", skill_flow_set=served)
 
 
 def ticket(key: str, *labels: str) -> TicketData:
@@ -61,7 +62,7 @@ def rig(tmp_path):
         config.tracker.jira.trigger_labels = ["ai-pipeline"]
         config.tracker.jira.ignore_labels = ["blocked"]
         r.projects[project_id] = LoadedProject(config=config, repos={cfg.repo.id: cfg for cfg in repos})
-        r.served |= {scope_of(project_id, cfg.repo.id) for cfg in repos}
+        r.served |= {scope_of(project_id, cfg.repo.id) for cfg in repos if cfg.skill_flow_set}
         if tracker:
             r.trackers[project_id] = FakeTracker()
         return r.trackers.get(project_id)
@@ -75,8 +76,8 @@ def rig(tmp_path):
 
 @pytest.fixture
 def acme(rig):
-    """acme: `app` on skill, `web` on both."""
-    return rig.add("acme", repo("app"), repo("web", "both"))
+    """acme: `app` served, `web` not (no skill_flow section)."""
+    return rig.add("acme", repo("app"), repo("web", served=False))
 
 
 def listed(rig, project="acme"):
@@ -113,13 +114,13 @@ async def test_a_ticket_labelled_for_its_repo_without_the_trigger_is_offered_tha
 
 
 async def test_a_ticket_without_a_repo_label_is_offered_every_eligible_repo(rig):
-    tracker = rig.add("acme", repo("app"), repo("web", "both"), repo("api"))
+    tracker = rig.add("acme", repo("app"), repo("web", served=False), repo("api"))
     tracker.tickets = [ticket("ACME-1")]
     await rig.poll().cycle()
     assert listed(rig)["ACME-1"].offers == ("app", "api")
 
 
-async def test_a_ticket_labelled_for_a_repo_on_both_is_listed_blocked(rig, acme):
+async def test_a_ticket_labelled_for_an_unserved_repo_is_listed_blocked(rig, acme):
     acme.tickets = [ticket("ACME-1", "repo-web")]
     await rig.poll().cycle()
     got = listed(rig)["ACME-1"]
@@ -145,7 +146,7 @@ async def test_a_ticket_with_a_run_not_ended_is_not_listed(rig, acme):
 
 
 async def test_a_project_without_an_eligible_repo_is_not_read(rig):
-    tracker = rig.add("acme", repo("web", "both"))
+    tracker = rig.add("acme", repo("web", served=False))
     tracker.tickets = [ticket("ACME-1")]
     await rig.poll().cycle()
     assert tracker.reads == 0
@@ -297,14 +298,14 @@ async def test_a_second_press_is_refused(rig, acme):
 
 async def test_a_project_no_longer_eligible_is_forgotten(rig, acme):
     await _listed(rig, acme, ticket("ACME-1"))
-    rig.projects["acme"].repos["app"].ticket_flow = "both"
+    del rig.projects["acme"].repos["app"]          # hot reload took the repo away
     await rig.poll().cycle()
     assert rig.store.listed("acme") == [] and rig.store.read_of("acme") is None
 
 
 async def test_take_refuses_a_repo_no_longer_eligible(rig, acme):
     await _listed(rig, acme, ticket("ACME-1"))
-    rig.projects["acme"].repos["app"].ticket_flow = "both"
+    del rig.projects["acme"].repos["app"]          # hot reload took the repo away
     take = FakeTake()
     assert await _take(rig, take)("acme", "ACME-1", "app") is None
     assert acme.labelled == [] and take.calls == []

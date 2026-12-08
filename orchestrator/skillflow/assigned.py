@@ -23,9 +23,9 @@ TODO_LIMIT = 100
 
 
 def eligible_repos(project: LoadedProject, project_id: str, served: frozenset[str]) -> dict[str, str]:
-    """tracker_label -> repo id, for the project's repos a ticket can be taken into: on skill, served, labelled."""
+    """tracker_label -> repo id, for the project's repos a ticket can be taken into: served and labelled."""
     return {cfg.tracker_label: repo_id for repo_id, cfg in project.repos.items()
-            if cfg.tracker_label and cfg.ticket_flow == "skill" and scope_of(project_id, repo_id) in served}
+            if cfg.tracker_label and scope_of(project_id, repo_id) in served}
 
 
 def _labels(project: LoadedProject):

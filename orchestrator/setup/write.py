@@ -191,13 +191,13 @@ def _answer_vars(value) -> set[str]:
 
 
 def _secret_vars(record: SetupRecord, config_dir: Path) -> frozenset[str]:
+    """Every variable Cleave's config reads a secret from: this payload's, the token variable, the global bot token,
+    and those of `global.yaml` and of every project's and every repo's YAML in the config directory."""
     names = _answer_vars(record.answers) | {record.token_var, _GLOBAL_BOT_TOKEN}
-    global_yaml = config_dir / "global.yaml"
-    if global_yaml.is_file():
-        names |= env_var_names(yaml.safe_load(global_yaml.read_text(encoding="utf-8")))
-    if record.mode == "add_repo":
-        project = read_project_config(str(config_dir), record.project_id)
-        names |= env_var_names(project["project"]) | env_var_names(project["repos"])
+    projects = config_dir / "projects"
+    for path in [config_dir / "global.yaml", *projects.glob("*/project.yaml"), *projects.glob("*/repos/*.yaml")]:
+        if path.is_file():
+            names |= env_var_names(yaml.safe_load(path.read_text(encoding="utf-8")))
     return frozenset(names)
 
 

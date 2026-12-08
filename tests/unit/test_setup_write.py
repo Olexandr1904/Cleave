@@ -304,6 +304,23 @@ async def test_a_build_variable_cleave_reads_a_secret_from_is_refused(config, en
     assert exc.value.fields == {f"build_env.{name}": "Cleave's config reads a secret from it"}
 
 
+@pytest.mark.parametrize("mode", ["new_project", "add_repo"])
+async def test_a_build_variable_another_projects_repo_reads_a_secret_from_is_refused(config, env, mode):
+    if mode == "add_repo":
+        _add_project(config)
+    other = config / "projects" / "octo" / "repos"
+    other.mkdir(parents=True)
+    (other / "tool.yaml").write_text('vcs:\n  github:\n    token: "${OTHER_GITHUB_TOKEN}"\n', encoding="utf-8")
+    (other.parent / "project.yaml").write_text('tracker:\n  jira:\n    token: "${OTHER_JIRA_TOKEN}"\n',
+                                               encoding="utf-8")
+    for name in ("OTHER_GITHUB_TOKEN", "OTHER_JIRA_TOKEN"):
+        record = _record(mode)
+        record.fields["build_env"] = [name]
+        with pytest.raises(WriteFailed) as exc:
+            await _write(record, config, env, check=_never_called)
+        assert exc.value.fields == {f"build_env.{name}": "Cleave's config reads a secret from it"}
+
+
 async def _never_called(staging: Path) -> dict:
     raise AssertionError("the check ran")
 

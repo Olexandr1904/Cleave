@@ -16,7 +16,6 @@ import uvicorn
 import dashboard.web
 import main
 import orchestrator.daemon_loop as daemon_loop_module
-import orchestrator.orchestrator as orchestrator_module
 import orchestrator.projects as projects_module
 import orchestrator.reviewer.replies as replies_module
 import orchestrator.reviewer.runner as runner_module
@@ -50,7 +49,6 @@ from main import (
     _stop_background,
 )
 from orchestrator.daemon_loop import DaemonLoop
-from orchestrator.orchestrator import Orchestrator
 from orchestrator.projects import Projects
 from orchestrator.reviewer.actions import ReviewerActions
 from orchestrator.reviewer.db import connect
@@ -388,7 +386,7 @@ def _run_main(tmp_path, monkeypatch, contexts, telegram_events=None, *, default_
     `with_dashboard`: the caller stubs its app and server), with `contexts` as the reviewer's.
     Returns the config directory, what main built as the reviewer service, the job runner and the
     small runner (and the replies, and the command handler as "handler", with Telegram; and the
-    orchestrator, the daemon's loop as "loop" and its registry as "serving"), and the names it gave
+    daemon's loop as "loop" and its registry as "serving"), and the names it gave
     _stop_background.
 
     With `telegram_events`, Telegram is on (a bot token, `default_chat` as telegram.default_chat_id and
@@ -469,7 +467,6 @@ def _run_main(tmp_path, monkeypatch, contexts, telegram_events=None, *, default_
     monkeypatch.setattr(TelegramAdapter, "send_message", no_send)
     monkeypatch.setattr(TelegramAdapter, "set_command_handler", keep_handler)
     monkeypatch.setattr(CredentialHealth, "run", idle)
-    monkeypatch.setattr(orchestrator_module, "Orchestrator", recorder("orchestrator", Orchestrator))
     monkeypatch.setattr(projects_module, "Projects", recorder("serving", Projects))
     monkeypatch.setattr(daemon_loop_module, "DaemonLoop", recorder("loop", NoTickets))
     root = logging.getLogger()
@@ -719,25 +716,9 @@ def test_main_gives_the_reviewer_chat_the_store(tmp_path, monkeypatch):
 def test_main_builds_no_runner_without_reviewer_contexts(tmp_path, monkeypatch, capsys):
     _, built, stopped = _run_main(tmp_path, monkeypatch, [])   # no Telegram either: no replies
 
-    assert set(built) == {"orchestrator", "loop", "serving"}   # the daemon's shell and the staged flow only
+    assert set(built) == {"loop", "serving"}   # the daemon's shell only
     assert stopped == ["Credential health"]
     assert "Reviewer:" not in capsys.readouterr().out
-
-
-def test_main_hands_the_orchestrator_the_reviewed_scopes(tmp_path, monkeypatch):
-    handed = []
-    monkeypatch.setattr(Orchestrator, "set_reviewed_repos", lambda self, scopes: handed.append(scopes))
-    _run_main(tmp_path, monkeypatch, [SimpleNamespace(scope="acme/app")])
-
-    assert handed == [frozenset({"acme/app"})]
-
-
-def test_main_hands_the_orchestrator_no_scopes_without_reviewer_contexts(tmp_path, monkeypatch):
-    handed = []
-    monkeypatch.setattr(Orchestrator, "set_reviewed_repos", lambda self, scopes: handed.append(scopes))
-    _run_main(tmp_path, monkeypatch, [])
-
-    assert handed == [frozenset()]
 
 
 async def _forever():

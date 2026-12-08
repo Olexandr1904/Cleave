@@ -1,5 +1,4 @@
-"""SkillIntake: a skill run for a ticket, with its own copy of the ticket's files: copied from the workspace the
-staged flow has just created (create), or fetched from the tracker for a run without one (take)."""
+"""SkillIntake: a skill run for a ticket, with its own copy of the ticket's files fetched from the tracker (take)."""
 from __future__ import annotations
 
 import asyncio
@@ -18,12 +17,10 @@ from integrations.base.tracker import TicketData, TrackerInterface
 from orchestrator.model_resolver import resolve_ticket_model
 from orchestrator.pr_writes import PR_COMMENTS
 from orchestrator.reviewer.service import utcnow
-from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.models import ENDED_STATES, SkillRun
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.switches import scope_of
 from orchestrator.ticket_files import write_parent_file, write_ticket_files
-from workspace.workspace import Stage
 
 logger = logging.getLogger(__name__)
 
@@ -47,12 +44,6 @@ def _has_pr_comment(comments: Path) -> bool:
                for found in _COMMENT.finditer(comments.read_text(encoding="utf-8")))
 
 
-def _symlinks(directory: str, names: list[str]) -> list[str]:
-    # Left out rather than copied as links: the session reads the copy, and a link would take it outside the
-    # ticket's files.
-    return [name for name in names if (Path(directory) / name).is_symlink()]
-
-
 @dataclass(frozen=True)
 class Taken:
     run: SkillRun | None
@@ -62,7 +53,7 @@ class Taken:
 class SkillIntake:
     def __init__(self, store: SkillStore, runs_dir: Path, chat_id_for: Callable[[RepoConfig], str],
                  wake: Callable[[], None], now: Callable[[], datetime] = utcnow, *,
-                 serves: Callable[[str], bool] = lambda scope: True, comparisons: ComparisonStore | None = None,
+                 serves: Callable[[str], bool] = lambda scope: True,
                  default_model: Callable[[], str] = lambda: "",
                  staged_dir: Callable[[str, str, str], Path] | None = None,
                  staged_active: Callable[[str], bool] = lambda ticket_id: False,
@@ -73,52 +64,12 @@ class SkillIntake:
         self._wake = wake
         self._now = now
         self._serves = serves   # whether the runner takes this scope's runs
-        self._comparisons = comparisons
         self._default_model = default_model
         self._staged_dir = staged_dir           # (project, repo, ticket) -> its staged workspace's directory
         self._staged_active = staged_active     # whether the ticket's staged workspace is still working
         self._project_repos = project_repos     # (project) -> its repo ids
         # One take at a time: a second take of a ticket sees the run the first one stored.
         self._lock = asyncio.Lock()
-
-    def create(self, workspace, ticket: TicketData, project_id: str, repo_cfg: RepoConfig) -> SkillRun | None:
-        """A queued run with its copy at runs_dir/<run id>/ticket/; None when the repo runs only the staged flow or
-        no runner serves it, the workspace resumes an existing PR, or the ticket already has a run that has not
-        ended."""
-        if repo_cfg.ticket_flow != "both" or workspace.state.current_state == Stage.PR_REVIEW:
-            return None
-        scope = scope_of(project_id, workspace.state.repo_id)
-        # A run no runner takes would stay queued with nobody told.
-        if not self._serves(scope):
-            return None
-        if any(run.state not in ENDED_STATES for run in self._store.runs_for_ticket(scope, ticket.id)):
-            return None
-        data = {
-            "skill": choose_skill(repo_cfg.skill_flow, ticket.issue_type),
-            "summary": ticket.summary,
-            "model": workspace.state.model,
-            "chat_id": self._chat_id_for(repo_cfg),
-            "facts": {"assignee": ticket.assignee or "", "status": ticket.status,
-                      "staged_branch": workspace.state.branch or ""},
-        }
-        with self._staging() as staging:
-            # Taken now: the staged flow's agents add their own files to meta_dir later.
-            shutil.copytree(workspace.meta_dir, staging / "ticket", ignore=_symlinks)
-            run = self._add_run(staging, scope, ticket.id, **data)
-        if self._comparisons is not None:
-            try:
-                self._comparisons.add(scope, ticket.id, run.id, self._now().isoformat(), chat_id=run.chat_id,
-                                      summary=ticket.summary, skill=run.skill,
-                                      workspace_root=workspace.state.workspace_root,
-                                      workspace_started_at=workspace.state.started_at)
-            except BaseException as e:
-                # A run with no comparison would publish a draft PR no verdict ever reaches, while the staged
-                # side runs as uncompared.
-                self._store.claim(run.id, ("queued",), self._now().isoformat(), "failed",
-                                  reason=f"comparison not stored: {type(e).__name__}")
-                raise
-        self._wake()
-        return run
 
     async def take(self, ticket: TicketData, project_id: str, repo_id: str, repo_cfg: RepoConfig,
                    tracker: TrackerInterface, *, explicit: bool) -> Taken:

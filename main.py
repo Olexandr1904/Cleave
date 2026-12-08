@@ -1177,15 +1177,11 @@ def main(argv: list[str] | None = None) -> int:
     board_take = None
     assigned_store = assigned_take = assigned_poll = None   # the To do column's, with the board's take
     open_runs = None
-    comparison_keeper = None
-    comparison_board = None
     from orchestrator.skillflow.chat import SkillChat
 
     # One store and one chat for the runner, the intake, the replies and the scan: the
     # compare-and-set that keeps a reply and the runner apart is a lock inside the one store object.
-    # Likewise one comparison store for the intake, the keeper, the replies and the board. One
-    # connection for the skill runs and the comparisons: the skill store's and the comparison
-    # store's locks each guard only their own writers. The store is built on every daemon: on a repo
+    # The store is built on every daemon: on a repo
     # moved back from skill, the staged poll leaves alone the tickets a standalone run worked.
     skill_conn = connect(reviewer_db_path(global_config.reviewer))
     skill_store = SkillStore(skill_conn)
@@ -1201,18 +1197,13 @@ def main(argv: list[str] | None = None) -> int:
         from dashboard.reviews_api import _jira_url
         from integrations.llm.claude_code_adapter import ClaudeCodeAdapter
         from orchestrator.skillflow.actions import SkillActions
-        from orchestrator.skillflow.board import ComparisonBoard
-        from orchestrator.skillflow.compare_store import ComparisonStore
         from orchestrator.skillflow.intake import SkillIntake
-        from orchestrator.skillflow.keeper import ComparisonKeeper
         from orchestrator.skillflow.models import ENDED_STATES, RUN_STATES
         from orchestrator.skillflow.replies import SkillReplies
         from orchestrator.skillflow.runner import SkillRunner
         from orchestrator.skillflow.runs_board import RunsBoard
-        from orchestrator.skillflow.sides import Workspaces
         from orchestrator.skillflow.steps import fill
 
-        comparisons = ComparisonStore(skill_conn)
         skill_chat = SkillChat(notifier, skill_store, translator=translator, live=live)
         if live is not None:
             live.on_move("run", skill_chat.moved)
@@ -1224,15 +1215,6 @@ def main(argv: list[str] | None = None) -> int:
             runs_dir=skill_runs, secret_paths=secret_paths, event_bus=event_bus,
             language_of=_scope_language, tracker_for=serving.tracker_for,
         )
-        # Only here: on a daemon that serves no repo on both, no workspace is compared.
-        orchestrator.set_comparisons(comparisons)
-        workspaces = Workspaces(orchestrator.get_active_workspaces)
-        comparison_keeper = ComparisonKeeper(
-            skill_repos, comparisons, skill_store, skill_chat, workspaces,
-            tracker_for=serving.tracker_for, language_of=_scope_language,
-            event_bus=event_bus,
-        )
-        comparison_board = ComparisonBoard(comparisons, skill_store, workspaces)
 
         # Runs only for the repos the runner serves: a repo skipped above, or one added by hot
         # reload, would get runs no runner takes.
@@ -1242,7 +1224,7 @@ def main(argv: list[str] | None = None) -> int:
         # ticket with two repo labels may have been worked under the other one.
         skill_intake = SkillIntake(
             skill_store, skill_runs, lambda repo_cfg: _skill_chat_id(repo_cfg, global_chat_id),
-            wake=skill_runner.wake, serves=served.__contains__, comparisons=comparisons,
+            wake=skill_runner.wake, serves=served.__contains__,
             default_model=_read_model, staged_dir=_staged_dir(global_config.workspaces.base_dir),
             staged_active=_staged_active(orchestrator.get_active_workspaces),
             project_repos=lambda project_id: projects[project_id].repos,
@@ -1252,12 +1234,11 @@ def main(argv: list[str] | None = None) -> int:
         open_runs = partial(skill_store.in_states, tuple(s for s in RUN_STATES if s not in ENDED_STATES))
         # The rules of a run's actions, one for Telegram's replies and the dashboard's board.
         skill_actions = SkillActions(
-            skill_store, skill_chat, skill_runner.wake, comparisons=comparisons, language_of=_scope_language,
+            skill_store, skill_chat, skill_runner.wake, language_of=_scope_language,
         )
         skill_replies = SkillReplies(
-            skill_store, skill_chat, skill_runner.wake, comparisons=comparisons,
-            wake_keeper=comparison_keeper.wake, actions=skill_actions,
-            # An answer about no known run or comparison is in the chat's language.
+            skill_store, skill_chat, skill_runner.wake, actions=skill_actions,
+            # An answer about no known run is in the chat's language.
             language_of=lambda scope, chat_id: (
                 _scope_language(scope) if scope else chat_language(global_config, projects, chat_id)
             ),
@@ -1297,7 +1278,7 @@ def main(argv: list[str] | None = None) -> int:
             return str(repo.checkout.path / fill(repo.cfg.skill_flow.notes_dir, run.ticket_id))
 
         runs_board = RunsBoard(
-            skill_store, skill_actions, comparisons=comparisons, ticket_url=_run_ticket_url,
+            skill_store, skill_actions, ticket_url=_run_ticket_url,
             in_reviews=reviewed.__contains__,
             # The take's field never shows without its route.
             take_scopes=(frozenset(repo.scope for repo in skill_repos if repo.cfg.ticket_flow == "skill")
@@ -1309,7 +1290,7 @@ def main(argv: list[str] | None = None) -> int:
     elif notifier is not None:
         from orchestrator.skillflow.replies import SkillOff
 
-        # A reply to a message an earlier daemon's skill runs or comparisons sent is answered
+        # A reply to a message an earlier daemon's skill runs sent is answered
         # "the skill flow is off" rather than read as a command.
         if skill_store.has_anchors():
             skill_replies = SkillOff(
@@ -1425,12 +1406,6 @@ def main(argv: list[str] | None = None) -> int:
         skill_tasks = _start_skill(
             skill_runner, credential_health.first_round, scan=ticket_scan, assigned=assigned_poll,
         )
-        if comparison_keeper is not None:
-            # No first-round wait: the keeper calls no CLI.
-            keeper_stop = asyncio.Event()
-            skill_tasks["Comparisons"] = (
-                _start_background("Comparisons", comparison_keeper.loop(keeper_stop)), keeper_stop,
-            )
 
         # Init runtime settings table (model picker, Telegram quiet hours).
         import aiosqlite as _aiosqlite
@@ -1493,7 +1468,6 @@ def main(argv: list[str] | None = None) -> int:
                 switches=switches,
                 credential_health=credential_health,
                 reviewer=reviewer,
-                comparisons=comparison_board,
                 runs=runs_board,
                 run_actions=skill_actions,
                 run_take=board_take,

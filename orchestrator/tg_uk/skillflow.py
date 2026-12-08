@@ -18,13 +18,6 @@ TEXTS: dict[str, str] = {
         "«Схвалити» повторює цей крок; відповідь іде в сесію; «Скасувати» завершує запуск.",
     "{header} — stopped, waiting for you": "{header} — зупинено, чекає на вас",
     "{header} — stopped, waiting for you: {why}": "{header} — зупинено, чекає на вас: {why}",
-    "{header} — {outcome}: Cleave publishes it now (commit, gates, draft PR); nothing to do now":
-        "{header} — {outcome}: Cleave уже публікує зміну (коміт, перевірки, чернетка PR); від вас зараз нічого не"
-        " потрібно",
-    "What the skill needs from a person is in its report (above, and REPORT.md in the notes). Next: the draft PR"
-    " message, then the comparison message with the verdict buttons.":
-        "Що потрібно від людини, skill описує у своєму звіті (вище та в REPORT.md у теці нотаток). Далі —"
-        " повідомлення про чернетку PR, потім повідомлення-порівняння з кнопками вердикту.",
     "{header} — {outcome}: Cleave publishes it now (commit, gates, PR); nothing to do now":
         "{header} — {outcome}: Cleave уже публікує зміну (коміт, перевірки, PR); від вас зараз нічого не потрібно",
     "What the skill needs from a person is in its report (above, and REPORT.md in the notes). Next: the PR message.":
@@ -33,11 +26,7 @@ TEXTS: dict[str, str] = {
     "{header} — {outcome} (no change): nothing to publish, nothing to do now":
         "{header} — {outcome} (без змін): публікувати нічого, від вас зараз нічого не потрібно",
     "No worktree at {path}.": "Немає worktree у {path}.",
-    "A reply resumes the session; otherwise the comparison message comes once the staged side is at rest.":
-        "Відповідь продовжить сесію; інакше повідомлення-порівняння прийде, коли бік «staged» зупиниться.",
     "A reply resumes the session with what you add.": "Відповідь продовжить сесію з тим, що ви додасте.",
-    "{header} — draft PR opened, nothing to do now: {url}":
-        "{header} — чернетку PR відкрито, від вас зараз нічого не потрібно: {url}",
     "{header} — PR opened, nothing to do now: {url}": "{header} — PR відкрито, від вас зараз нічого не потрібно: {url}",
     "{header} — PR opened, tracker writes left to you: {url}":
         "{header} — PR відкрито, записи в трекер — за вами: {url}",
@@ -46,8 +35,6 @@ TEXTS: dict[str, str] = {
         "Перевірте тікет і зробіть лише той запис, якого бракує: Cleave їх не повторює.",
     "Gates: {results}": "Перевірки: {results}",
     "none configured": "не налаштовано",
-    "Next: the comparison message, once the staged side is at rest; its buttons pick the PR that goes to review.":
-        "Далі — повідомлення-порівняння, коли бік «staged» зупиниться; його кнопками обирають PR, що піде на рев'ю.",
     "Next: reviewer mode takes the PR from here; its turns come to the reviewer chat.":
         "Далі цим PR займається режим рев'юера; його черги приходять у чат рев'юера.",
     "Cleave answers no review comments on this PR.": "Cleave не відповідає на коментарі рев'ю до цього PR.",
@@ -58,8 +45,6 @@ TEXTS: dict[str, str] = {
         "{header} — перервано перезапуском на кроці {phase}; чекає на вас",
     "Approve continues it; Drop ends it.": "«Схвалити» продовжує його; «Скасувати» завершує.",
     "{header} — failed: {reason}; nothing to do now": "{header} — збій: {reason}; від вас зараз нічого не потрібно",
-    "The run has ended. Next: the comparison message, once the staged side is at rest.":
-        "Запуск завершено. Далі — повідомлення-порівняння, коли бік «staged» зупиниться.",
     'The run has ended. Send "analyze {ticket}" to run the ticket again.':
         'Запуск завершено. Надішліть "analyze {ticket}", щоб запустити тікет знову.',
     'The run has ended; its PR stands: {url}. Send "analyze {ticket}" to run the ticket again: that opens another PR.':
@@ -122,8 +107,6 @@ TEXTS: dict[str, str] = {
     "Close": "Закрити",
     "The run has moved on since this card was drawn; nothing was done.":
         "Запуск змінився відтоді, як цю картку було показано; нічого не зроблено.",
-    "This run is compared with the staged flow: its comparison's verdict ends it; nothing was done.":
-        "Цей запуск порівнюється зі staged flow: його завершить вердикт порівняння; нічого не зроблено.",
     "Closed. The branch {branch} is on the forge; Cleave pushes nothing more.":
         "Закрито. Гілка {branch} є на GitHub; Cleave більше нічого не пушить.",
     "Closed. A push of {branch} was started and may have reached the forge; Cleave pushes nothing more.":
@@ -145,97 +128,23 @@ TEXTS: dict[str, str] = {
         "Вашій відповіді від {when} UTC більше 15 хвилин; нічого не зроблено. Відповідайте знову, якщо вона ще"
         " актуальна.",
 
+    "Comparisons with the staged flow are gone; nothing was done.":
+        "Порівнянь зі staged flow більше немає; нічого не зроблено.",
+
     # integrations/telegram/command_handler.py
     "Reply not handled: the skill-run store could not be read; nothing was done.":
         "Відповідь не оброблено: не вдалося прочитати сховище запусків skill; нічого не зроблено.",
 
-    # The comparison message
-    "{ticket} · comparison: {summary} — tap the better side below":
-        "{ticket} · порівняння: {summary} — оберіть кращий бік кнопкою нижче",
-    "Staged: {side}": "Staged: {side}",
-    "Skill ({skill}): {side}": "Skill ({skill}): {side}",
-    "PR #{number} {url} · {state} · {time} · {tokens_in} in / {tokens_out} out tokens":
-        "PR #{number} {url} · {state} · {time} · токенів: {tokens_in} на вході / {tokens_out} на виході",
-    "no PR · {state}{outcome} · {time} · {tokens_in} in / {tokens_out} out tokens":
-        "без PR · {state}{outcome} · {time} · токенів: {tokens_in} на вході / {tokens_out} на виході",
-    "Staged or Skill marks that side's PR ready for review and closes the other; Neither leaves both as drafts. A"
-    " reply to this message is kept as the verdict's note.":
-        "«Staged» чи «Skill» позначає PR цього боку готовим до рев'ю й закриває інший; «Жоден» лишає обидва"
-        " чернетками. Відповідь на це повідомлення збережеться як примітка до вердикту.",
-    "{minutes} min": "{minutes} хв",
-    "{hours} h {minutes:02d} min": "{hours} год {minutes:02d} хв",
-
     # Buttons
-    "Staged": "Staged",
-    "Skill": "Skill",
-    "Neither": "Жоден",
     "Retry": "Повторити",
 
-    # Side and verdict names
-    "staged": "staged",
-    "skill": "skill",
-    "neither": "жоден",
-
-    # A side moved on, a stuck verdict and its steps
-    "{ticket} · comparison: the {side} side moved on after your verdict; nothing was done. A new message comes when"
-    " both sides are at rest.":
-        "{ticket} · порівняння: бік «{side}» пішов далі після вашого вердикту; нічого не зроблено. Нове повідомлення"
-        " прийде, коли обидва боки зупиняться.",
-    "{ticket} · verdict {verdict} not finished, waiting for you: {step} failed: {reason}\nRetry continues from that"
-    " step.":
-        "{ticket} · вердикт «{verdict}» не завершено, чекає на вас: збій кроку «{step}»: {reason}\n«Повторити»"
-        " продовжить із цього кроку.",
-    "marking PR #{number} ready": "позначення PR #{number} як готового",
-    "retitling PR #{number}": "перейменування PR #{number}",
-    "commenting on PR #{number}": "коментування PR #{number}",
-    "closing PR #{number}": "закриття PR #{number}",
-    "tracker writes": "записування в трекер",
-    "ending the skill run": "завершення запуску skill",
-    "ending the staged workspace": "завершення робочого простору staged",
-
-    # The verdict's closing message
-    "{ticket} · verdict: {verdict}; nothing to do now":
-        "{ticket} · вердикт: {verdict}; від вас зараз нічого не потрібно",
-    "{ticket} · verdict: {verdict}; tracker writes left to you":
-        "{ticket} · вердикт: {verdict}; записи в трекер — за вами",
-    "The comparison is closed.": "Порівняння закрито.",
+    # Tracker lines of a run's PR message
     "Make the failed tracker writes by hand: Cleave does not try them again.":
         "Зробіть невдалі записи в трекер вручну: Cleave їх не повторює.",
-    "Ready for review: PR #{number} {url}": "Готовий до рев'ю: PR #{number} {url}",
-    "Closed: PR #{number}": "Закрито: PR #{number}",
-    "Both PRs stay drafts.": "Обидва PR лишаються чернетками.",
     'Tracker: the "PR opened" comment and the move to review are made.':
         'Трекер: коментар "PR opened" і перехід на рев\'ю зроблено.',
     "Tracker: {problem}": "Трекер: {problem}",
     "Tracker: none configured.": "Трекер: не налаштовано.",
-    "Staged workspace: {state}": "Робочий простір staged: {state}",
-    "Staged workspace: not found.": "Робочий простір staged: не знайдено.",
-    "Skill run: dropped.": "Запуск skill: скасовано.",
-    "Skill run: kept; its worktree is removed.": "Запуск skill: збережено; його worktree видалено.",
-    "Skill run: {state}; left as it is.": "Запуск skill: {state}; залишено як є.",
-
-    # Answers to a reply or a tap on a comparison's message, and on a decided run's
-    "Kept as the comparison's note.": "Збережено як примітку до порівняння.",
-    "This comparison is not known; nothing was done.": "Це порівняння невідоме; нічого не зроблено.",
-    "The comparison has its verdict ({verdict}); nothing was done.":
-        "Порівняння вже має вердикт ({verdict}); нічого не зроблено.",
-    "The verdict is being carried out; nothing was done.": "Вердикт уже виконується; нічого не зроблено.",
-    "The verdict ({verdict}) is stuck; nothing was done. The Retry button on its newest message continues it.":
-        "Вердикт ({verdict}) застряг; нічого не зроблено. Кнопка «Повторити» на його найновішому повідомленні"
-        " продовжить його.",
-    "The comparison's newest message has not gone out yet; nothing was done. Wait for it.":
-        "Найновіше повідомлення порівняння ще не надіслано; нічого не зроблено. Зачекайте на нього.",
-    "That is not the comparison's newest message; nothing was done. Use the newest one.":
-        "Це не найновіше повідомлення порівняння; нічого не зроблено. Скористайтеся найновішим.",
-    "That side has no PR; nothing was done.": "У цього боку немає PR; нічого не зроблено.",
-    "Verdict: {verdict}. Cleave marks PR #{number} ready and makes the tracker writes for it{closing}.":
-        "Вердикт: {verdict}. Cleave позначає PR #{number} готовим і робить для нього записи в трекер{closing}.",
-    ", and closes PR #{number}": ", а також закриває PR #{number}",
-    "Verdict: neither. Both PRs stay drafts; both sides end.":
-        "Вердикт: жоден. Обидва PR лишаються чернетками; обидва боки завершуються.",
-    "Retrying the verdict from the step that failed.": "Повторюю вердикт із кроку, на якому стався збій.",
-    "This run's comparison has its verdict; nothing was done.":
-        "Порівняння цього запуску вже має вердикт; нічого не зроблено.",
 }
 
 NOUNS: dict[str, tuple[str, str, str]] = {}

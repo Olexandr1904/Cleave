@@ -13,7 +13,6 @@ import pytest
 from integrations.base.notifier import Button
 from orchestrator.reviewer.db import connect
 from orchestrator.skillflow.chat import SkillChat, run_subject
-from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.messages import (
     cleave_stop_message, interrupted_message, no_change_message, parked_buttons, stop_message, waiting_message,
 )
@@ -631,18 +630,17 @@ async def test_a_too_old_reply_is_answered_in_the_runs_language(tmp_path):
 # --- the live message ---
 
 class LiveRig:
-    """The real SkillReplies, store, comparisons and chat with the live layer over its fake
+    """The real SkillReplies, store and chat with the live layer over its fake
     notifier, the chat its move handler: a run of ACME-1 in `state` (with `data`) whose question,
     message 900, is anchored and the one that asks; ask() makes it the run's live message."""
 
     def __init__(self, tmp_path, state="waiting", **data):
         self.live, self.tg, self.clock = live_rig(tmp_path)
         conn = connect(tmp_path / "reviewer.db")
-        self.store, self.comparisons = SkillStore(conn), ComparisonStore(conn)
+        self.store = SkillStore(conn)
         self.chat = SkillChat(self.tg, self.store, now=lambda: T0, live=self.live)
         self.live.on_move("run", self.chat.moved)
-        self.replies = SkillReplies(self.store, self.chat, lambda: None, now=lambda: T0,
-                                    comparisons=self.comparisons)
+        self.replies = SkillReplies(self.store, self.chat, lambda: None, now=lambda: T0)
         run = self.store.add_run("acme/app", "ACME-1", NOW, skill="fix-this", chat_id=CHAT, **data)
         run.state = state
         self.store.save(run, NOW)
@@ -705,16 +703,17 @@ async def test_a_run_whose_message_is_not_live_is_answered_by_a_reply(tmp_path):
     assert rig.tg.edits == []
 
 
-async def test_an_answer_about_no_run_and_a_comparisons_answer_stay_replies(tmp_path):
+async def test_an_answer_about_no_run_and_an_old_comparisons_message_stay_replies(tmp_path):
     rig = LiveRig(tmp_path)
     await rig.ask()
     rig.store.add_anchor(CHAT, 7, "", NOW)                    # an answer about no run
     await rig.replies.handle_reply(CHAT, 7, "ok")
-    c = rig.comparisons.add("acme/app", "ACME-1", rig.run.id, NOW, chat_id=CHAT)
-    rig.store.add_anchor(CHAT, 50, c.id, NOW)
+    rig.store.add_anchor(CHAT, 50, "cmp:0123456789ab", NOW)   # a message of the removed comparison
     await rig.replies.handle_reply(CHAT, 50, "the skill's side reads better")
+    await rig.replies.handle_callback("sk_win_skill", "cmp:0123456789ab", CHAT, 50)
     assert rig.replies_sent == [
         (7, "Reply to a skill run's own message to act on it; nothing was done."),
-        (50, "ACME-1 · Kept as the comparison's note."),
+        (50, "Comparisons with the staged flow are gone; nothing was done."),
+        (50, "Unknown action; nothing was done."),
     ]
     assert rig.row.log == [] and rig.tg.edits == []

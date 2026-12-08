@@ -135,17 +135,11 @@ def cleave_stop_message(run: SkillRun, detail: str = "") -> str:
 def result_note(run: SkillRun, text: str, notes: Path) -> str:
     """A result with "needs user: yes", sent while the run goes on to publish it: no reply or tap moves a running
     run. The skill's "needs user" is work for a person that its report lists, not an answer the run waits for."""
-    if run.standalone:
-        first = tr("{header} — {outcome}: Cleave publishes it now (commit, gates, PR); nothing to do now",
-                   header=header(run), outcome=run.outcome)
-        return _relaying(run, first, text, notes,
-                         tr("What the skill needs from a person is in its report (above, and REPORT.md in the notes)."
-                            " Next: the PR message."))
-    first = tr("{header} — {outcome}: Cleave publishes it now (commit, gates, draft PR); nothing to do now",
+    first = tr("{header} — {outcome}: Cleave publishes it now (commit, gates, PR); nothing to do now",
                header=header(run), outcome=run.outcome)
     return _relaying(run, first, text, notes,
                      tr("What the skill needs from a person is in its report (above, and REPORT.md in the notes)."
-                        " Next: the draft PR message, then the comparison message with the verdict buttons."))
+                        " Next: the PR message."))
 
 
 def no_change_message(run: SkillRun, text: str, notes: Path, missing_worktree: Path | None = None,
@@ -155,41 +149,31 @@ def no_change_message(run: SkillRun, text: str, notes: Path, missing_worktree: P
                outcome=run.outcome)
     if missing_worktree is not None:
         first = f"{first}\n{tr('No worktree at {path}.', path=missing_worktree)}"
-    if run.standalone:
-        return _relaying(run, first, text, notes, tr("A reply resumes the session with what you add."), review)
-    return _relaying(run, first, text, notes, tr("A reply resumes the session; otherwise the comparison message"
-                                                 " comes once the staged side is at rest."), review)
+    return _relaying(run, first, text, notes, tr("A reply resumes the session with what you add."), review)
 
 
 def pr_message(run: SkillRun, gates: list[GateResult], *, tracker: list[str] | None = None, cut: bool = False,
                reviewed: bool = False) -> str:
-    """The run is final. A compared run's next thing to act on is the comparison message, once both sides are at
-    rest; `tracker`, `cut` and `reviewed` are a standalone run's only. `tracker`: None with no tracker, [] when both
+    """The run is final. `tracker`: None with no tracker, [] when both
     writes were made, else one line per write that was not, which is never tried again and so the operator's to make.
     `cut`: a restart cut the writes (`tracker` says so), so any of them may have landed. `reviewed`: reviewer mode is
     on for the repo."""
     results = ", ".join(f"{g.name} {'ok' if g.passed else f'exit {g.exit_code}'}" for g in gates)
     gates_line = tr("Gates: {results}", results=results or tr("none configured"))
-    if run.standalone:
-        if tracker:
-            first = tr("{header} — PR opened, tracker writes left to you: {url}", header=header(run), url=run.pr_url)
-            writes = [tr("Tracker: {problem}", problem=problem) for problem in tracker]
-        else:
-            first = tr("{header} — PR opened, nothing to do now: {url}", header=header(run), url=run.pr_url)
-            writes = [tr("Tracker: none configured.") if tracker is None
-                      else tr('Tracker: the "PR opened" comment and the move to review are made.')]
-        after = (tr("Next: reviewer mode takes the PR from here; its turns come to the reviewer chat.") if reviewed
-                 else tr("Cleave answers no review comments on this PR."))
-        if cut:     # making them all again would duplicate the ones that landed
-            last = tr("Check the ticket and make only the write that is missing: Cleave does not try them again.")
-        else:
-            last = tr("Make the failed tracker writes by hand: Cleave does not try them again.") if tracker else ""
-        lines = [first, run.status_line, gates_line, *writes, after, last]
-        return "\n".join(line for line in lines if line)
-    lines = [tr("{header} — draft PR opened, nothing to do now: {url}", header=header(run), url=run.pr_url),
-             run.status_line, gates_line,
-             tr("Next: the comparison message, once the staged side is at rest; its buttons pick the PR that goes to"
-                " review.")]
+    if tracker:
+        first = tr("{header} — PR opened, tracker writes left to you: {url}", header=header(run), url=run.pr_url)
+        writes = [tr("Tracker: {problem}", problem=problem) for problem in tracker]
+    else:
+        first = tr("{header} — PR opened, nothing to do now: {url}", header=header(run), url=run.pr_url)
+        writes = [tr("Tracker: none configured.") if tracker is None
+                  else tr('Tracker: the "PR opened" comment and the move to review are made.')]
+    after = (tr("Next: reviewer mode takes the PR from here; its turns come to the reviewer chat.") if reviewed
+             else tr("Cleave answers no review comments on this PR."))
+    if cut:     # making them all again would duplicate the ones that landed
+        last = tr("Check the ticket and make only the write that is missing: Cleave does not try them again.")
+    else:
+        last = tr("Make the failed tracker writes by hand: Cleave does not try them again.") if tracker else ""
+    lines = [first, run.status_line, gates_line, *writes, after, last]
     return "\n".join(line for line in lines if line)
 
 
@@ -211,14 +195,12 @@ def interrupted_message(run: SkillRun) -> str:
 
 def failed_line(run: SkillRun) -> str:
     first = tr("{header} — failed: {reason}; nothing to do now", header=header(run), reason=run.reason)
-    if run.standalone:
-        if run.pr_url:      # the PR stays open: a run made again opens its own
-            again = tr('The run has ended; its PR stands: {url}. Send "analyze {ticket}" to run the ticket again: that'
-                       " opens another PR.", url=run.pr_url, ticket=run.ticket_id)
-        else:
-            again = tr('The run has ended. Send "analyze {ticket}" to run the ticket again.', ticket=run.ticket_id)
-        return f"{first}\n{again}"
-    return f"{first}\n{tr('The run has ended. Next: the comparison message, once the staged side is at rest.')}"
+    if run.pr_url:      # the PR stays open: a run made again opens its own
+        again = tr('The run has ended; its PR stands: {url}. Send "analyze {ticket}" to run the ticket again: that'
+                   " opens another PR.", url=run.pr_url, ticket=run.ticket_id)
+    else:
+        again = tr('The run has ended. Send "analyze {ticket}" to run the ticket again.', ticket=run.ticket_id)
+    return f"{first}\n{again}"
 
 
 def worktree_left_line(run: SkillRun, worktree: Path, why: str) -> str:

@@ -25,46 +25,28 @@ GOING_MODULES = {
     ),
     "dashboard.actions",
     "integrations.telegram.handlers.approval",
-    *(
-        f"orchestrator.skillflow.{name}"
-        for name in ("board", "compare_models", "compare_messages", "compare_store", "keeper", "sides", "verdict")
-    ),
-    "dashboard.comparisons_api",
 }
 
 STILL_REACHED = {
-    # Stage names for the staged cards; the staged action routes; the comparison routes.
-    "dashboard.web": {"workspace.workspace", "dashboard.actions", "dashboard.comparisons_api"},
+    # Stage names for the staged cards; the staged action routes.
+    "dashboard.web": {"workspace.workspace", "dashboard.actions"},
     # Staged approve/reject/retry/skip/answer commands, their messages, escalations and the gradle fix.
     "integrations.telegram.command_handler": {
         "integrations.telegram.handlers.approval", "orchestrator.tg_format", "orchestrator.ticket_actions",
         "workspace.workspace", "orchestrator.escalation_view", "orchestrator.gradle_remediation"},
-    # The staged Orchestrator and its runtime, workspaces, workflow, summarizer, announcer; the comparison wiring.
+    # The staged Orchestrator and its runtime, workspaces, workflow, summarizer, announcer.
     "main": {
         "workspace.workspace", "workspace.workspace_manager", "orchestrator.agent_runtime",
         "orchestrator.orchestrator", "orchestrator.workflow_router", "orchestrator.agent_failure_summarizer",
-        "orchestrator.ticket_announce", "orchestrator.skillflow.board", "orchestrator.skillflow.compare_store",
-        "orchestrator.skillflow.keeper", "orchestrator.skillflow.sides"},
+        "orchestrator.ticket_announce"},
     # COMPARED_MARKS: the comparison's PR marks.
     "orchestrator.reviewer.jobs": {"orchestrator.pr_creation"},
-    # The comparison store, for actions on a compared ticket.
-    "orchestrator.skillflow.actions": {"orchestrator.skillflow.compare_store"},
-    # Stage of the staged workspace; the comparison store for `both`.
-    "orchestrator.skillflow.intake": {"orchestrator.skillflow.compare_store", "workspace.workspace"},
-    # SKILL_MARK, for a compared run's draft title.
-    "orchestrator.skillflow.publish": {"orchestrator.pr_creation"},
-    # Replies about a comparison: its models, verdict names and store.
-    "orchestrator.skillflow.replies": {
-        "orchestrator.skillflow.compare_messages", "orchestrator.skillflow.compare_models",
-        "orchestrator.skillflow.compare_store"},
-    # The comparison store, to show compared runs.
-    "orchestrator.skillflow.runs_board": {"orchestrator.skillflow.compare_store"},
     # The staged pipeline's Ukrainian texts, loaded with the rest of the catalogue.
     "orchestrator.tg_uk": {"orchestrator.tg_uk.pipeline"},
 }
 
 STAGED_MEMBERS = {
-    "set_mode_handler", "set_switches", "set_skill_intake", "set_comparisons", "set_skill_worked",
+    "set_mode_handler", "set_switches", "set_skill_intake", "set_skill_worked",
     "set_poll_listener", "set_reviewed_repos", "get_active_workspaces", "get_recent_completions",
     "compared_tickets", "analyze_ticket_ids", "_get_chat_id", "_runtime",
 }

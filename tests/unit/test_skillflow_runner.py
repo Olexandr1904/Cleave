@@ -259,8 +259,8 @@ async def test_a_result_note_goes_out_once_and_the_run_goes_on_to_publish(tmp_pa
     assert "Check the copy on the login screen." in note
     # Nothing the operator does moves a running run: the note says so first, and ends with what comes next.
     assert note.splitlines()[0].endswith(
-        "— fixed: Cleave publishes it now (commit, gates, draft PR); nothing to do now")
-    assert "Next: the draft PR message" in note.splitlines()[-1]
+        "— fixed: Cleave publishes it now (commit, gates, PR); nothing to do now")
+    assert "Next: the PR message" in note.splitlines()[-1]
     assert failed.splitlines()[0].endswith("— failed: internal error: RuntimeError; nothing to do now")
 
 async def test_a_result_notes_status_line_goes_out_untranslated(tmp_path, monkeypatch):

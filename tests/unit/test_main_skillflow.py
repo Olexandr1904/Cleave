@@ -1,7 +1,7 @@
 """Tests for main's skill-flow wiring: one skill repo per loaded repo with ticket_flow both or skill, the objects main
 builds around them (one store and one chat for all), the intake on the orchestrator, the replies and "analyze KEY" on
-the command handler, the comparison keeper and board, the guard of the staged poll, and the runner's, the label scan's
-and the keeper's background tasks started and stopped around the daemon."""
+the command handler, the guard of the staged poll, and the runner's and the label scan's background tasks started and
+stopped around the daemon."""
 from __future__ import annotations
 
 import asyncio
@@ -22,9 +22,7 @@ import orchestrator.daemon_loop as daemon_loop_module
 import orchestrator.orchestrator as orchestrator_module
 import orchestrator.projects as projects_module
 import orchestrator.reviewer.db as db_module
-import orchestrator.skillflow.board as board_module
 import orchestrator.skillflow.intake as intake_module
-import orchestrator.skillflow.keeper as keeper_module
 import orchestrator.skillflow.manual as manual_module
 import orchestrator.skillflow.replies as replies_module
 import orchestrator.skillflow.runner as runner_module
@@ -41,12 +39,9 @@ from orchestrator.projects import Projects
 from orchestrator.reviewer.db import connect
 from orchestrator.skillflow.actions import SkillActions
 from orchestrator.skillflow.chat import SkillChat
-from orchestrator.skillflow.compare_store import ComparisonStore
 from orchestrator.skillflow.intake import SkillIntake
-from orchestrator.skillflow.keeper import ComparisonKeeper
 from orchestrator.skillflow.manual import ManualTake
 from orchestrator.skillflow.replies import SkillOff, SkillReplies
-from orchestrator.skillflow.sides import Workspaces
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.switches import Switches
 from orchestrator.tg_live import LiveMessages
@@ -428,8 +423,6 @@ def _run_main(tmp_path, monkeypatch, *, flow: str = "both", telegram: bool = Tru
     monkeypatch.setenv("GRADLE_USER_HOME", str(tmp_path / "gradle"))   # main caps build memory there
     monkeypatch.setattr(main, "_stop_background", stop_background)
     monkeypatch.setattr(runner_module, "SkillRunner", recorder("runner", FakeRunner))
-    monkeypatch.setattr(keeper_module, "ComparisonKeeper", recorder("keeper", FakeRunner))
-    monkeypatch.setattr(board_module, "ComparisonBoard", recorder("board", _Built))
     monkeypatch.setattr(intake_module, "SkillIntake", recorder("intake", SkillIntake if real_intake else _Built))
     monkeypatch.setattr(scan_module, "TicketScan", recorder("scan", FakeRunner))
     monkeypatch.setattr(replies_module, "SkillReplies", recorder("replies", _Built))
@@ -477,53 +470,36 @@ def test_main_wires_the_skill_flow(tmp_path, monkeypatch, capsys):
     assert kwargs["secret_paths"] == [Path(main.__file__).parent / ".env", cfg.absolute()]
     assert kwargs["event_bus"] is orch._events is not None
     assert kwargs["language_of"]("acme/app") == "uk"   # the project's telegram.language
-    # The comparisons: one store on the skill store's connection, on the orchestrator, the intake, the keeper, the
-    # replies and the board.
-    comparisons = orch._comparisons
-    assert isinstance(comparisons, ComparisonStore) and comparisons._conn is store._conn
-    assert intake.kwargs["comparisons"] is comparisons
-    keeper, board = built["keeper"], built["board"]
-    k_repos, k_comparisons, k_runs, k_chat, workspaces = keeper.args
-    assert k_repos is repos and k_comparisons is comparisons and k_runs is store and k_chat is chat
-    assert isinstance(workspaces, Workspaces) and workspaces._active == orch.get_active_workspaces
     tracker = MagicMock()
     orch.register_tracker("acme", tracker)
-    assert keeper.kwargs["tracker_for"]("acme") is tracker   # by project id, as the keeper asks
-    assert kwargs["tracker_for"]("acme") is tracker          # and the runner
-    assert keeper.kwargs["event_bus"] is orch._events
-    assert keeper.kwargs["language_of"]("acme/app") == "uk"
-    ComparisonKeeper(*keeper.args, **keeper.kwargs)   # the real keeper takes what main gave it
-    assert board.args == (comparisons, store, workspaces)
+    assert kwargs["tracker_for"]("acme") is tracker   # by project id, as the runner asks
     # The intake: on the orchestrator, writing to the runs directory, waking the runner, telling the repo's chat.
     assert orch._skill_intake is intake
     _, runs_dir, chat_id_for = intake.args
     assert runs_dir == kwargs["runs_dir"]
-    assert set(intake.kwargs) == {"wake", "serves", "comparisons", "default_model", "staged_dir", "staged_active",
+    assert set(intake.kwargs) == {"wake", "serves", "default_model", "staged_dir", "staged_active",
                                   "project_repos"}
     assert list(intake.kwargs["project_repos"]("acme")) == ["app"]
     assert intake.kwargs["wake"] == runner.wake
     assert intake.kwargs["serves"]("acme/app") and not intake.kwargs["serves"]("acme/web")   # only the runner's repos
     assert chat_id_for(orch._projects["acme"].repos["app"]) == "7"   # the repo's chat
     assert chat_id_for(RepoConfig()) == "42"                           # else the global one
-    # The replies: on the command handler, waking the runner and the keeper; a known scope's language, else the
-    # chat's.
+    # The replies: on the command handler, waking the runner; a known scope's language, else the chat's.
     assert replies.args[2] == runner.wake and built["handler"]._skill is replies
-    assert replies.kwargs["comparisons"] is comparisons and replies.kwargs["wake_keeper"] == keeper.wake
+    assert "comparisons" not in replies.kwargs and "wake_keeper" not in replies.kwargs
     language_of = replies.kwargs["language_of"]
     assert language_of("acme/app", "42") == "uk"
     assert language_of("", "7") == "uk" and language_of("", "42") == "en"
-    # The replies act through the layer of a run's actions, on the same store, chat, runner and comparisons; what
+    # The replies act through the layer of a run's actions, on the same store, chat and runner; what
     # it does to a run's message is in the run's project's language.
     actions = replies.kwargs["actions"]
     assert isinstance(actions, SkillActions)
     assert actions._store is store and actions._chat is chat and actions._wake == runner.wake
-    assert actions._comparisons is comparisons and actions._language_of("acme/app") == "uk"
+    assert actions._language_of("acme/app") == "uk"
     SkillReplies(*replies.args, **replies.kwargs)
-    # The runner recovered at once, looped once the first credential round was done and stopped by its event; the
-    # keeper, with nothing to recover, only looped.
-    assert stopped == ["Credential health", "Skill runs", "Comparisons"]
+    # The runner recovered at once, looped once the first credential round was done and stopped by its event.
+    assert stopped == ["Credential health", "Skill runs"]
     assert runner.started == 1 and [s.is_set() for s in runner.stops] == [True]
-    assert keeper.started == 0 and [s.is_set() for s in keeper.stops] == [True]
 
 
 def test_main_gives_the_skill_chat_the_live_layer(tmp_path, monkeypatch):
@@ -533,32 +509,15 @@ def test_main_gives_the_skill_chat_the_live_layer(tmp_path, monkeypatch):
     assert isinstance(chat._live, LiveMessages) and chat._live._movers["run"] == chat.moved
 
 
-def _workspace(tmp_path, repo_id: str):
-    meta = tmp_path / "ws" / repo_id / "meta"
-    meta.mkdir(parents=True)
-    (meta / "ticket.md").write_text("# ACME-1")
-    return SimpleNamespace(meta_dir=meta, state=SimpleNamespace(
-        repo_id=repo_id, branch=f"feature/ACME-1-{repo_id}", model="sonnet", current_state=Stage.ANALYSIS,
-        workspace_root=str(meta.parent), started_at=NOW))
-
-
 def test_the_intake_main_builds_refuses_a_repo_it_skipped(tmp_path, monkeypatch, caplog):
     """web is on both but has no GitHub token: no runner serves it, so the intake makes no run for its tickets."""
     with caplog.at_level(logging.WARNING, logger="main"):
         _, built, _ = _run_main(tmp_path, monkeypatch, tokenless_web=True)
     assert "acme/web" in caplog.text and "no forge token" in caplog.text
-    orch, recorded = built["orchestrator"], built["intake"]
+    recorded = built["intake"]
     assert [r.scope for r in built["runner"].args[0]] == ["acme/app"]
-    intake = SkillIntake(*recorded.args, **recorded.kwargs)   # the real intake, with what main gave it
-    repos, store = orch._projects["acme"].repos, recorded.args[0]
-    ticket = TicketData(id="ACME-1", url="https://acme.example/browse/ACME-1", summary="Login crashes",
-                        description="")
-
-    assert intake.create(_workspace(tmp_path, "web"), ticket, "acme", repos["web"]) is None
-    assert store.runs_for_ticket("acme/web", "ACME-1") == []
-    run = intake.create(_workspace(tmp_path, "app"), ticket, "acme", repos["app"])
-    assert (run.scope, run.chat_id) == ("acme/app", "7")
-    assert orch._comparisons.for_run(run.id) is not None   # and its comparison
+    SkillIntake(*recorded.args, **recorded.kwargs)   # the real intake takes what main gave it
+    assert not recorded.kwargs["serves"]("acme/web") and recorded.kwargs["serves"]("acme/app")
 
 
 def test_main_builds_nothing_without_a_both_repo(tmp_path, monkeypatch, capsys):
@@ -613,14 +572,8 @@ def main_rig(tmp_path, monkeypatch):
     return MainRig(tmp_path, monkeypatch)
 
 
-def test_keeper_starts_and_stops_with_the_runner(main_rig):
-    tasks = main_rig.start()
-    assert {"Skill runs", "Comparisons"} <= set(tasks)
-
-
-def test_comparisons_are_set_only_with_skill_repos(main_rig):
-    assert getattr(main_rig.wired(both=[]).orchestrator, "_comparisons", None) is None
-    assert main_rig.wired(both=["app"]).orchestrator._comparisons is not None
+def test_the_runner_starts_and_stops_with_the_daemon(main_rig):
+    assert "Skill runs" in main_rig.start()
 
 
 def test_skill_off_with_old_anchors(main_rig):
@@ -704,7 +657,7 @@ def test_main_starts_the_ticket_scan_only_with_a_skill_repo(tmp_path, monkeypatc
     assert scan.kwargs["interval_seconds"] == 77                       # the daemon's poll interval
     assert scan.kwargs["on_polled"] == handler.update_last_poll_time   # /status shows the scan's polls too
     # Looped once the first credential round was done, stopped by its own event with the other skill tasks.
-    assert stopped == ["Credential health", "Skill runs", "Ticket scan", "Assigned poll", "Comparisons"]
+    assert stopped == ["Credential health", "Skill runs", "Ticket scan", "Assigned poll"]
     assert scan.started == 0 and [s.is_set() for s in scan.stops] == [True]
     assert "  Skill flow: 1 repo(s)\n" in capsys.readouterr().out
 
@@ -968,7 +921,6 @@ def test_a_tracker_registered_later_reaches_every_holder(tmp_path, monkeypatch):
     served, tracker = built["serving"], MagicMock()
     served.register_tracker("acme", tracker)
     assert built["runner"].kwargs["tracker_for"]("acme") is tracker
-    assert built["keeper"].kwargs["tracker_for"]("acme") is tracker
     assert built["orchestrator"].get_tracker_for_project("acme") is tracker
     assert built["handler"]._get_trackers()["acme"] is tracker                 # the command handler's resolver
     assert built["scan"].args[1]("acme") is tracker                            # the scan's lookup

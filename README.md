@@ -36,7 +36,7 @@ Per-ticket sandbox under `workspaces.base_dir`, no shared state, file-based stat
 On repos with `reviewer.enabled`, reviews and re-checks of the PRs where it is your turn now run unattended (the repo's own review process, in an isolated Claude Code session on your claude.ai login) and the result comes to Telegram; you post it by replying to the message (`post 1 2 4 approve`). Cleave posts only the numbers you name, through the repo's own poster tool (a dry run first), only at the head that was reviewed, and checks on GitHub afterwards that it landed. ([Telegram](docs/telegram.md#replying-to-reviewer-messages), [dashboard](docs/dashboard.md#reviews-view))
 
 ### Dashboard
-Embedded web UI at [http://localhost:8080](http://localhost:8080) — Board, Reviews (the PRs that involve you on repos with reviewer mode on), Ticket Detail with reports viewer, Event Log, Settings (model picker), credential strip, Tickets switch panel, Take Control, and a **+ New Project** wizard that validates credentials live and writes config for you. ([dashboard reference](docs/dashboard.md))
+Embedded web UI at [http://localhost:8080](http://localhost:8080) — Board, Reviews (the PRs that involve you on repos with reviewer mode on), Ticket Detail with reports viewer, Event Log, Settings (model picker), credential strip, Tickets switch panel, Take Control, and a **+ New Project** wizard that checks credentials live, clones the repo, drafts its facts for you to correct, writes the skill flow's config and restarts the daemon. ([dashboard reference](docs/dashboard.md))
 
 ### Operations
 Auto / manual mode, approve / reject / retry from dashboard or Telegram, DEFERRED auto-resume on quota or transient errors, stage verifier (catches silent agent failures), project hot-reload (no restart). 3-level config cascade — `global.yaml` → `project.yaml` → `repo.yaml`. ([config docs](docs/features/configuration-cascade.md))
@@ -67,7 +67,7 @@ ls .claude/settings.json   # must exist — it's committed to the repo
 ./run.sh
 ```
 
-Then open [http://localhost:8080](http://localhost:8080) → click **+ New Project** → the wizard validates your Jira, GitHub, and Telegram credentials against live APIs and writes `config-live/projects/<id>/{project,repos/*}.yaml`. The daemon hot-reloads the project — no restart.
+Then open [http://localhost:8080](http://localhost:8080) → click **+ New Project** → the wizard checks your Jira, GitHub, and Telegram credentials against live APIs, clones the repo, has a read-only `claude` session draft the repo's commands and facts for you to correct, and writes `config-live/projects/<id>/project.yaml` and `repos/<repo>.yaml` (with `repos/<repo>.environment.md` when the repo uses Cleave's skills). The repo is served after a restart: **Restart daemon** on the wizard's last screen does it when launchd or systemd runs the daemon; under `./run.sh`, stop it and start it again. The last screen also lists what is left on the host ([dashboard](docs/dashboard.md#-new-project-wizard), [host prerequisites](deploy/README.md#skill-flow-host-prerequisites)).
 
 **Tickets start paused.** The first daemon start creates `~/CleaveData/reviewer/reviewer.db` with the **tickets** switch paused and reviews running, so the ticket pipeline picks up nothing until you send `tickets start` in Telegram or click the `Tickets: paused ⏸` pill on the Board to switch it to running. The switches survive restarts. ([dashboard](docs/dashboard.md#tickets-switch-panel), [Telegram](docs/telegram.md#switch-commands))
 

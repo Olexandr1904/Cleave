@@ -2,7 +2,7 @@
 
 **Status:** Implemented
 **Created:** 2026-04-08
-**Updated:** 2026-04-15 (production atlas_fn wired into dashboard web server)
+**Updated:** 2026-12-08 (the dashboard's wizard runs without the agent)
 **Author:** Oleksandr Brazhenko
 
 ## Description
@@ -23,7 +23,7 @@ Since 2026-12-04 the Add flow of `/add-project` (`agents/project-setup-agent.md`
 - **The check.** The write ends with `python -m integrations.config.setup_cli check-config --config config-live [--env-file .env]`, on both flows: it loads the whole config with `config.config_loader.load_config`, as the daemon does at its start. The daemon under launchd sees the job's own few variables (`HOME`, `USER`, `PATH`, `LANG`, `TMPDIR`, `PYTHONUNBUFFERED`, `CLEAVE_STDERR_LEVEL`) and the env file, exported whole; so the command sets the env file's `NAME=value` pairs over the caller's environment, in its own process only and for the load alone, and a variable the config reads as `${NAME}` that the caller's shell has but the env file lacks (and the job does not set) is a failure before any load: `GITHUB_TOKEN is set in this shell but not in .env: the daemon will not see it`. It prints `{"success": true, "projects": <count>, "repos": <count>}` or `{"success": false, "error": …, "field": …, "file": …}` with the loader's words. A value the config reads through `${NAME}` is printed as `${NAME}`, also where the loader quotes it escaped; one shorter than four characters is not hidden. On a failure the agent says not to restart the daemon until it is fixed: a config the loader refuses stops the daemon at its next start, for every project.
 - **Not tried on GitLab.** The GitLab side of the skill path and of `list_repo_skills` is covered by tests on fakes only: there was no GitLab repo to try it on.
 
-The dashboard's New Project wizard (orchestrator mode) is unchanged: it writes the staged flow's config only.
+The dashboard's **+ New Project** wizard does not run this agent: `/add-project` does. The wizard sets a repo up on the skill flow with code of its own (`orchestrator/setup/`): it clones the repo, a read-only session drafts the repo's facts, and plain code writes, for the same answers, the files `/add-project` writes, through the same writers and the same `check-config` ([docs/dashboard.md](../dashboard.md#-new-project-wizard)).
 
 ## Requirements
 
@@ -104,4 +104,5 @@ The dashboard's New Project wizard (orchestrator mode) is unchanged: it writes t
 | 2026-04-15 | Task 10 follow-up: restored `{trigger_labels}` placeholder in project.yaml skeleton (was inadvertently hardcoded to `["ai-pipeline"]`) |
 | 2026-04-15 | Task 23: production `_production_atlas_fn` wired in `main.py`; wraps `SetupWorkspace` in a `Workspace` shim and dispatches to `AgentRuntime.execute("project-setup-agent", ...)`. `create_app` now accepts `atlas_fn` as a direct kwarg. |
 | 2026-12-04 | The skill flow in `/add-project`: one more repo in a project that exists, the flow question (`skill` default, or `staged`), the skill path; `list_repo_skills` and `write_environment_file` in `config_tools.py`, run through `integrations/config/setup_cli.py`; `check-config`, the last step of the write on both flows |
+| 2026-12-08 | The dashboard's wizard runs without the agent; the section "Operation: Add (orchestrator mode)" and the `meta/input.md` input leave `agents/project-setup-agent.md`, and `_production_atlas_fn` leaves `main.py`. `/add-project` is unchanged |
 | 2026-12-05 | The id checks of `read_project_config`, `write_project_config`, `write_repo_config` and `remove_project` (and the New Project wizard's slug check in `dashboard/project_create_payload.py`) use `fullmatch`, so an id that ends with a line break is refused |

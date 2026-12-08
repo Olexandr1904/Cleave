@@ -38,7 +38,7 @@ If `projects` is empty when the daemon starts, the dashboard still comes up so y
 - **Stats** — count of active vs done workspaces (Board view)
 - **Mode indicator** — `AUTO` / `MANUAL`, click-through to toggle
 - **Hide done** — checkbox to remove DONE/ARCHIVED workspaces from the Board
-- **+ New Project** — opens the project-creation wizard (Atlas)
+- **+ New Project** — opens the [project wizard](#-new-project-wizard), or the setup in progress at its step
 - **Refresh** — manual reload
 - **Auto (30s)** — toggle auto-refresh
 
@@ -352,7 +352,7 @@ Each reviewed repo has a Cleave-owned single-branch clone of its base branch at 
 
 No review session runs in it. Each review or re-check gets a **job clone** of its own, `git clone --local` from it (objects hard-linked, no token, its origin the review clone's path) at `<reviewer data dir>/work/<project_id>/<repo_id>/<job_id>/clone`, with the PR's worktree beside it; the job's directory is removed when the job ends, and any left at start-up is removed then. The review clone is locked only for a job's git there (refresh, the PR head, the readiness threads, the job clone), for a poll's refresh and readiness, and for a post's poster runs.
 
-Repos added by hot reload (the **+ New Project** wizard) are not on the Reviews view until the daemon restarts.
+The **+ New Project** wizard does not turn reviewer mode on: a repo is on the Reviews view once its YAML has `reviewer.enabled: true` (set by hand) and the daemon has restarted.
 
 ---
 
@@ -397,6 +397,7 @@ Useful when something looks wrong and you want to see exactly what the daemon di
 - **Claude model picker** — `Haiku` / `Sonnet` / `Opus`. The choice is the global default model, applied to new workspaces unless a `model-*` Jira label overrides it. Changes are stored in dashboard SQLite (`settings` table) and hot-reloaded by adapters on the next agent dispatch — no daemon restart required. In-flight workspaces keep the model that was current when they were created.
 - **Telegram language** — `English` / `Українська`, one row for `Global (no project)` and one per loaded project, each showing the language it uses now (a project without its own setting shows the global one). **Save** writes `telegram.language` into that project's `project.yaml` (`global.yaml` for the global row): only that line changes, added to the `telegram:` block (or a new block) when missing, and the file is read back to check that nothing else did. A `telegram:` section written inline (`telegram: {…}`) is refused with a message: edit that file by hand. The running daemon uses the new language from the next message; no restart. See [docs/telegram.md](telegram.md#language) for what is translated.
 - **Quiet hours** — an **On** checkbox and **From** / **To** times (default: on, `22:00`–`09:00`, the host's local time; a window that starts later than it ends runs past midnight). Inside the window every message the bot sends arrives silent: no sound or vibration, nothing held back. **Save** stores it in dashboard SQLite (`settings` table, key `quiet_hours`) and applies to the next message; no restart. Equal times are refused. See [docs/telegram.md](telegram.md#quiet-hours).
+- **Daemon** — **Restart daemon**, the same button as on the wizard's Done screen ([Restart daemon](#restart-daemon)); once the daemon answers again it says `The daemon is back.`
 
 See [docs/labels.md](labels.md) for per-ticket overrides.
 
@@ -433,19 +434,76 @@ Configurable terminal command via `global.yaml` → `dashboard.terminal_command`
 
 ## + New Project wizard
 
-Click **+ New Project** in the toolbar. The wizard runs the [Atlas project-setup-agent](features/project-setup-agent.md) and walks you through five steps (defined in `dashboard/static/js/project-wizard.js`):
+Click **+ New Project** in the toolbar. The wizard sets a repo up on the [skill flow](skill-flow.md): a new project with its first repo, or one more repo in a project that exists. It runs no agent. `/add-project` in a terminal on the host is the other way in; for the same answers both write the same files and run the same config check ([deploy/README.md](../deploy/README.md#skill-flow-host-prerequisites)). The steps are defined in `dashboard/static/js/project-wizard.js` and `project-wizard-model.js`:
 
-1. **Project** — id, display name
-2. **Jira** — URL, email, project key, trigger labels (defaults to `[ai-pipeline]`), ignore labels, status name mapping; validates against the live Jira API before continuing
-3. **Repository** — VCS provider, owner/repo, default branch, branch prefix, merge method, clone URL; validates against the GitHub/GitLab API
-4. **Notifications** — per-project Telegram chat id (optional; falls back to the global default) and the Telegram language (`English` or `Українська`, preselected with the global one). Left as it is, the project follows the global language; another choice is written into `project.yaml` by Cleave once Atlas has written the file
-5. **Review** — Atlas writes `config-live/projects/<id>/{project,repos/*}.yaml`
+1. **Project** — **A new project** (project name and project id) or **A repo in a project that exists** (one of the projects on disk); then the repo id and the repo name. **Next** checks them against the config on disk: a project id that is taken, a repo id any project already has (`Repo ID '<repo_id>' is taken (projects/<project_id>/repos/<repo_id>.yaml). Two projects that share a repo ID are not served by the skill flow.`), and a project that exists with no Telegram chat while `global.yaml` has none either (its repo would not be served).
+2. **Tracker** (a new project only) — Jira (URL, project key, email, API token, trigger labels, ignore labels; **Check Jira connection**) or Trello (API key, token, board, trigger and ignore labels; **Validate & fetch columns**, then a list for each status). The check must pass before **Next**.
+3. **Repository** — GitHub (owner, repo) or GitLab (URL, project path); the token, or, for a repo in a project that exists, **the token of repo `<repo_id>`** of one of its repos on the same forge (shown by its variable's name only); the default branch, which GitHub's check fills in when it is empty. **Check repository access** checks the token, then looks for the repo's own skills on that branch and says one of `The repo has no skills of its own (.claude/skills/ on <branch>). Cleave's skills will be used: cleave:fix-this for bugs, cleave:implement-this for tasks.`, `The repo has skills of its own on <branch>: <names>.` or `Could not look for the repo's own skills: <the error>.` After the last two, **Skill for bugs** and **Skill for tasks** appear, Cleave's by default. **Tracker label** is the label that routes a ticket to this repo (default: the repo id): one another repo of the project has is refused (`Label '<label>' already routes tickets to repo '<repo_id>'.`), and one that is not a trigger label of the project gets a note, shown once before the wizard goes on.
+4. **Notifications** (a new project only) — Telegram bot token, chat id and language. The bot token and the chat are optional when `global.yaml` has `telegram.bot_token` and `telegram.default_chat_id`. **Test Telegram** sends a message and must pass.
+5. **Draft** — [below](#clone-and-draft). The button of the last form step (step 4, or step 3 for a repo in a project that exists) is **Clone and draft**.
+6. **Done** — [below](#done).
 
-The wizard writes the staged flow's config only: no `ticket_flow`, no `skill_flow` and no environment file. To set a repo up on the [skill flow](skill-flow.md), use `/add-project` ([deploy/README.md](../deploy/README.md#skill-flow-host-prerequisites)).
+Nothing is stored on the host before **Clone and draft**. A field refused on any step is marked on its field, and the wizard does not go on.
 
-The orchestrator hot-reloads the new project: registers the GitHub adapter, attaches the Jira tracker if it wasn't already attached, extends the Telegram allowlist, and emits `project_loaded` events. No daemon restart.
+### Clone and draft
 
-If validation fails on any step, the wizard stops and tells you what to fix — bad credentials, missing scope, unreachable hosts.
+**Clone and draft** checks the whole form again, then:
+
+- **Writes the tokens you typed into `.env`** and into the daemon's environment. `<PROJECT>` is the project id upper-cased, with `-` as `_`: `<PROJECT>_JIRA_TOKEN`, or `<PROJECT>_TRELLO_KEY` and `<PROJECT>_TRELLO_TOKEN`; `<PROJECT>_TELEGRAM_BOT_TOKEN` when you gave a bot token; `<PROJECT>_GITHUB_TOKEN` or `<PROJECT>_GITLAB_TOKEN` for the forge, and `<PROJECT>_<REPO>_GITHUB_TOKEN` (or `_GITLAB_TOKEN`) for a repo added to a project that exists with a token of its own. A name `.env` already holds is refused (`.env already holds <names>.`), and so is a value with a `'`, a line break or a NUL: nothing is written then.
+- **Clones the repo** in full (no `--depth`, no submodules) into the skill checkout, `<the directory of reviewer.db>/skill/repos/<project_id>/<repo_id>` (by default under `~/CleaveData/reviewer/`), and moves it, detached, to `origin/<default branch>`. The token goes only into git's environment: never into the URL or the checkout's `.git/config`. A branch the forge does not have fails the clone (`the forge has no branch '<branch>'`). A directory already at that path is used only when it is a full clone of the same URL: it is fetched, and **Discard** leaves it. Anything else there fails the clone, naming the path.
+- **Drafts**: one `claude` session reads the clone and drafts the repo's facts. It has the tools Read, Glob and Grep and no other, no MCP server, its working directory outside the clone, and nothing of the repo loaded as its configuration (`--safe-mode`, `--restricted`). It cannot read `.env`, the config directory or an uploaded file, gets the host's few variables and no token, runs on the model the Settings view holds, and stops after 20 minutes. The repo's text is data to it: whatever the repo says, the worst outcome is a bad draft that you read.
+
+The clone of a large repo and the session take minutes. The page polls, and a closed tab loses nothing: **+ New Project** opens the setup in progress at its step. One setup is in progress at a time; another **Clone and draft** is refused with `Another setup is in progress: <project_id>/<repo_id> (<state>).` A failed clone or draft shows its reason (git's words with the token masked, the usage limit and when it lifts, a lost `claude` login, `the session's reply was not a draft`) with **Try again**, which runs the failed step only, and **Discard**. A clone or draft cut by a restart is failed with `cut by a restart`; **Try again** goes on.
+
+The setup's record is `<the directory of reviewer.db>/setup/<project_id>/<repo_id>/record.json`, in a directory of mode 0700, with the session's settings, progress log and stream in `session/` beside it. It names each secret by its variable only and holds no uploaded byte.
+
+### The draft screen
+
+Each fact is a field, filled from the draft (or a default where the session gave none), with the file it was found in under it, or `not found in the repo`:
+
+- **Commands** — all tests, one test, lint, build, notes. Cleave runs the test, lint and build commands as gates after every session, on the host, as the daemon's user.
+- **Files a build needs** — one row per path: why, whether it is in the checkout, and an upload. Rows can be added and removed.
+- **Variables a build needs** — one row per name, with whether the daemon's environment has it; a name it lacks gets a value field, written to `.env` by **Write config** and never shown again.
+- **Tickets** — the issue types that are bugs (default `Bug`), the branch for a bug and for a task.
+- **The repo** — what it owns, the shared base layer (default `None.`), how to run the app, where plans are kept, the commit convention, traps.
+- **Open** — what the session looked for and did not find.
+- **Preview** — the environment file as it will be written, read-only (the template `plugins/cleave/skills/fix-this/environment.example.md` filled from the fields), and the files the write makes.
+
+When both skills are the repo's own, the screen shows only the commands, the files, the variables and the issue types, and no environment file is written. Edits are saved as you make them. **Draft again** runs the session again and drops the edits. **Discard** removes the variables the setup added to `.env` and to the daemon's environment, the clone when the setup made it (uploads included) and the record.
+
+**Uploads.** A file is uploaded for one of the listed paths and written into the checkout at that path, mode 0600; the bytes go nowhere else. Refused: a path that is not listed, is not relative, holds `..`, leaves the checkout, passes through a symbolic link or goes into `.git`; a file git tracks; a file larger than 10 MB. A file can be uploaded again, also from the Done screen.
+
+**Write config** is enabled once **What the repo owns** and **Shared base layer** are filled (`None.` is a value; neither is needed when both skills are the repo's own). A file still missing does not block it: the screen says how many are missing, and a run stops on a missing file. The write involves no model:
+
+1. Each field is checked: a file's path is inside the repo, without `..` and not in `.git`; a variable's name is `[A-Z_][A-Z0-9_]*`, is not one Cleave's config reads a secret from, and is not `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK` or `CLAUDE_CODE_USE_VERTEX`; no field holds a `<<FILL:` mark. A build value with a `'` or a line break is refused (`holds a quote or a line break: put it into .env by hand`).
+2. The values of the missing build variables go into `.env`.
+3. The new files are built in a copy of the config directory: `project.yaml` (a new project only), `<repo_id>.environment.md` (when a skill is Cleave's) and `<repo_id>.yaml`, with `ticket_flow: skill`, the `skill_flow` block and no `reviewer` section.
+4. That copy is checked with `python -m integrations.config.setup_cli check-config`, as the daemon would load it.
+5. Only when the check passes are the new files moved into the config directory.
+
+A failure at any step is shown at the top of the screen and on its field; the build variables the write added are taken back, and the config directory is as it was.
+
+### Done
+
+The Done screen lists the files written, the names of the variables added to `.env`, the checkout's path, the files a build needs that are still missing (each with an upload), **Left on the host**, and **Restart daemon**. **Left on the host** is what the wizard does not do, each line only when it applies:
+
+- `Install the plugins the skills call for the host user (superpowers for Cleave's skills): once per host.`
+- `The repo's own skill reads its own environment file in the checkout, not the one Cleave's skills read.`
+- `Accept the workspace trust of the checkout once: run claude in <checkout>.`
+- `Reviewer mode is off for this repo: Cleave answers no review comments on its PRs until it is set up by hand.`
+- `See deploy/README.md, section "Skill flow: host prerequisites".`
+
+Until the daemon restarts, the repo's tickets get no runs. After the restart the screen shows `Served: bugs <skill>, tasks <skill>`, or `Not served: <reason>` with the reason of the daemon's startup line (`no forge token`, `no Telegram chat`, `a repo id two projects share`, `no Telegram`, `dry-run`). The restart's answer, or **Close**, ends the setup. A written repo has no **Discard**: `/remove-project` removes it.
+
+### Restart daemon
+
+On the wizard's Done screen and in the Settings view. It refuses, and says why beside the button:
+
+- when the config check (`check-config` on the config directory and `.env`) fails: `Not restarted, the config check failed (<file>, <field>): <error>`, since the daemon would not start again;
+- while anything is live: `Not restarted: still live:` and a line for each, `skill run <project>/<repo> <KEY> (running)` or `(gates)` (the plan reader runs inside such a run), `review job <project>/<repo> #<n>`, `a post to <project>/<repo> #<n>`, `the setup of <project>/<repo> (cloning)`, `(drafting)` or `(writing its config)`, `staged stage <…>`. A run that waits for you, or is queued, does not block: it survives a restart;
+- when nothing would start the daemon again: `Nothing would start the daemon again: it is not run by launchd or systemd. Restart it by hand.` launchd is told by `XPC_SERVICE_NAME=com.cleave.daemon`, systemd by `INVOCATION_ID`; a daemon started with `./run.sh` in a terminal is refused.
+
+Otherwise the daemon shuts down as on a SIGTERM and its supervisor starts it again: launchd within 60 s of its last start (`ThrottleInterval`), systemd after `RestartSec`. The page asks `GET /api/daemon/started` every 3 s until a later start time answers. When none has after two minutes it says `The daemon has not answered for two minutes. Look at cleave-error.log on the host.`
 
 ---
 
@@ -471,6 +529,10 @@ Read endpoints (`GET`):
 - `/api/settings/quiet-hours` — `{"enabled": true, "start": "22:00", "end": "09:00"}`; `PUT` the same shape stores it and applies it to the next message → 200 with the saved value, 400 `{"error"}` for a body that is not JSON, a time not `HH:MM`, equal times, a non-boolean `enabled`, or a key missing or extra
 - `/api/settings/telegram-language` — `{"options": ["en", "uk"], "global": "<lang>", "projects": [{"id", "name", "language", "effective"}]}` (`language` is the project's own setting, `""` when it follows the global one); `PUT` with `{"project_id": "<id>" | null, "language": "en" | "uk"}` writes it (null: `global.yaml`) → 200 `{"language", "effective"}`, 400 for another language, 404 for a project not loaded, 409 when the YAML's `telegram:` section cannot be edited line by line, 403 `cross-site request refused` under the same rule as the reviews routes
 - `/api/daemon/status` — current mode + uptime
+- `/api/daemon/started` — `{"started_at", "served": {"<project>/<repo>": {"served": true, "bugs", "tasks"} | {"served": false, "reason"}}}`: the daemon's start time and, for each repo that asked for the skill flow, whether this start serves it; the [restart](#restart-daemon) waits for a later start time
+- `/api/projects/telegram-globals` — `{"has_bot", "has_chat", "has_global"}`: whether `global.yaml` gives the wizard a Telegram bot and chat
+- `/api/projects/setup` — `{"setup": <the setup in progress, or null>, "projects": [<the projects on disk, each repo's token by its variable's name>]}`
+- `/api/projects/setup/preview` — `{"environment": <the environment file the write would make, or null>, "files": [<the files it makes>]}`
 
 Write endpoints (`POST`):
 
@@ -483,7 +545,9 @@ Write endpoints (`POST`):
 - `/api/workspaces/{id}/pause|unpause|resume|archive|delete|clean` — workspace lifecycle
 - `/api/workspaces/{id}/rerun` — DONE-only: re-clone source, refresh ticket data from tracker, restart pipeline from ANALYSIS; body `{ "reason": "<non-empty string>" }`
 - `/api/workspaces/{id}/clear-gradle-and-retry` — server-side validates the workspace is FAILED and the error matches the AAPT2 signature before wiping caches; it clears only an explicitly set `GRADLE_USER_HOME` (never the shared `~/.gradle`) and stops only that home's Gradle daemons
-- `/api/projects/create` and `/api/projects/validate-step` — the wizard's two endpoints (validate one step against live APIs, then commit)
+- `/api/projects/validate-step` — body `{"step", "data"}` with `step` one of `identity`, `jira`, `trello`, `vcs`, `skills`, `repo_label`, `telegram`: checks one step of the [wizard](#-new-project-wizard) against the config on disk or a live API
+- `/api/projects/setup` — body: the wizard's form; Clone and draft, answered `202` `{"setup"}`. `/api/projects/setup/retry` (Try again) and `/api/projects/setup/redraft` (Draft again) answer `202` too; `/api/projects/setup/write` takes `{"build_values": {"<NAME>": "<value>"}}`; `/api/projects/setup/discard` and `/api/projects/setup/close` answer `{"setup": null}`. `PUT /api/projects/setup/fields` takes `{"fields": {…}}`, and `PUT /api/projects/setup/upload?path=<path in the repo>` the file as the raw body (`413` over 10 MB). A refusal is `{"error": "<code>", …}`: `validation_failed` and `upload` and `write` with `400`, `no_setup` with `404`, `busy`, `project_exists`, `repo_exists`, `env_var_conflict` and `state` with `409`. Routes in `dashboard/setup_api.py` and `dashboard/setup_validate.py`
+- `/api/daemon/restart` — [Restart daemon](#restart-daemon): `202` `{"restarting": true, "started_at"}`, or `409` with `{"error": "config", "text", "file", "field"}`, `{"error": "live", "live": [<lines>]}` or `{"error": "unsupervised", "text"}` (`dashboard/daemon_restart.py`)
 - `/api/reviews/action` — body `{"scope", "number", "job_id"}` and exactly one of `"command": {…}` (a button's command) or `"text": "<command>"` (typed): a push, post or reply command on a job, answered `{"state", "texts", "command"}` with its outcome, or `{"state": "confirm", "question", "confirmation"}` for a command the model understood, to answer at `/api/reviews/confirm` (body `{"confirmation": "<id>", "yes": true|false}`). A refusal (why the command cannot run, in the words Telegram answers with; at confirm also `Cancelled`, `Already handled` or `Expired`) is a `200` with `{"state": "refused", "texts": ["<why>"]}`; `400` for a bad body, `404` for an unknown job or a confirmation that is not the dashboard's. Present only with reviews enabled. The ticket routes above refuse with a `400` and `{"status": "error", "message": "<why>"}` instead
 - `/api/reviews/pr-move` — body `{"scope", "number", "move"}` with `move` `request_review` (and `"reviewers": ["<login>", …]`, 1 to 10, never the author), `ready`, or `merge` (and `"method": "merge"|"squash"|"rebase"`, `"head": "<the head the board showed, 7+ characters>"`): a move on GitHub, answered `{"state": "done"|"refused"|"failed"|"unverified", "text"}`. It runs only while the PR's board row names it as your turn (`request_review`, `finish_draft`, `merge`); `failed` when GitHub refuses it, `unverified` when GitHub does not answer (it may have landed: `check #<n> on GitHub before trying again`). After a move the repo is polled within a minute, even when a poll was running at the time. `400` for a bad body or an unknown move, `404` for a PR not on the board. `GET /api/reviews/candidates?scope=&number=` (`{"candidates": [{"login", "reason"}]}`) and `GET /api/reviews/merge-options?scope=` (`{"methods", "default"}`) feed the dialogs; `502` with GitHub's status when GitHub fails
 - `/api/reviews/review-now`, `/api/reviews/skip`, `/api/reviews/fix-now` and `/api/reviews/fix-findings` (fix-now only queues the PR's address job, fix-findings its findings job; pushing and posting go through `/api/reviews/action`) — body `{"scope": "<project>/<repo>", "number": <PR number>}`; 404 for a PR not on the board (or a repo no longer configured), 409 from review-now when a review at that head is already queued, running or deferred, 409 from fix-now with `already queued` (a fix of either kind is pending), `a post is under way` or `not fixable: <why>` (`no address_doc`, `not your PR`, `no thread turn`, `a ticket workspace holds it`, `held by a comparison`), 409 from fix-findings with `already queued`, `a post is under way` or `not fixable: <why>` (`no address_doc`, `not your PR`, `a ticket workspace holds it`, `held by a comparison`, `no finished self-review at this head`, `no confirmed findings`); 403 `cross-site request refused` under the cross-site rule in [Starting and reaching it](#starting-and-reaching-it)

@@ -530,3 +530,17 @@ def test_existing_projects_has_chat_from_the_global_chat(tmp_path):
 
 def test_no_projects_on_disk(tmp_path):
     assert existing_projects(tmp_path, global_chat_id="") == []
+
+
+def test_existing_projects_go_by_directory_and_leave_out_one_that_does_not_read(tmp_path, caplog):
+    config = config_with(tmp_path, repos=[])
+    config_with(tmp_path, project="octo", repos=[])
+    project_yaml = config / "projects" / "octo" / "project.yaml"
+    project_yaml.write_text(project_yaml.read_text().replace("id: octo", "id: octopus"))   # its id is not its dir's
+    broken = config / "projects" / "beta"
+    broken.mkdir()
+    (broken / "project.yaml").write_text("project: [unclosed\n")
+    with caplog.at_level("WARNING"):
+        projects = existing_projects(config, global_chat_id="")
+    assert [(p["id"], p["name"]) for p in projects] == [("acme", "Acme"), ("octo", "Octo")]
+    assert "beta" in caplog.text and "(ParserError)" in caplog.text

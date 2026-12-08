@@ -93,8 +93,10 @@ def draft_prompt(answers: dict, *, clone_dir: Path, both_own: bool) -> str:
 
 
 def draft_settings_json(clone_dir: Path, deny: list[Path]) -> dict:
-    """Cleave's own settings file for the session: a Read deny for each secret path (and its symlink's target)."""
-    return {"permissions": {"deny": [f"Read({rule})" for rule in _secret_rules(deny)]}}
+    """Cleave's own settings file for the session: a Read deny for each secret path (and its symlink's target), and no
+    read outside the working directories (the session directory and the clone)."""
+    return {"permissions": {"deny": [f"Read({rule})" for rule in _secret_rules(deny)],
+                            "blockReadsOutsideWorkingDirectories": True}}
 
 
 async def run_draft(

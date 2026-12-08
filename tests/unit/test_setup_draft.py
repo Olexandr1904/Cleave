@@ -101,6 +101,11 @@ def test_the_settings_deny_each_secret_path(tmp_path):
         f"Read(/{tmp_path / '.env'})", f"Read(/{config}/**)", f"Read(/{clone / 'local.secret'})"]
 
 
+def test_the_settings_block_reads_outside_the_working_directories(tmp_path):
+    settings = draft_settings_json(tmp_path / "clone", [])
+    assert settings["permissions"]["blockReadsOutsideWorkingDirectories"] is True
+
+
 async def test_the_settings_file_is_written_to_the_session(tmp_path):
     (tmp_path / ".env").write_text("X=1")
     await draft(FakeLLM([Response("x")]), tmp_path, deny=[tmp_path / ".env"])

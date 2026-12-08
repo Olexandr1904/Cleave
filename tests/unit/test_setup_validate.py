@@ -243,6 +243,28 @@ def test_a_borrowed_gitlab_token_goes_to_its_host_in_other_letters(config_dir, f
     assert forge["check_gitlab"][0] == FORGE_SECRET
 
 
+NOT_HTTPS = "must be an https URL with no user or password"
+
+
+@pytest.mark.parametrize("url", ["http://gitlab.example.com", "https://user:pw@gitlab.example.com",
+                                 "https://user@gitlab.example.com"])
+@pytest.mark.parametrize("borrowed", [False, True])
+@pytest.mark.parametrize("step", ["vcs", "skills"])
+def test_a_gitlab_url_that_is_not_plain_https_gets_no_token(config_dir, forge, url, borrowed, step):
+    write_gitlab_source(config_dir, "https://gitlab.example.com")
+    client = make_client(config_dir, environ={"ACME_GITLAB_TOKEN": FORGE_SECRET})
+    data = (borrowed_gitlab(url) if borrowed else
+            {"provider": "gitlab", "owner": "", "repo": "", "url": url, "project_path": "acme/web",
+             "token": FORGE_SECRET})
+    body = post(client, step, {**data, "default_branch": "main"})
+    if step == "vcs":
+        assert body["ok"] is False and body["checks"][0]["reason"] == NOT_HTTPS
+    else:
+        assert body["outcome"] == "failed"
+        assert body["line"] == f"Could not look for the repo's own skills: {NOT_HTTPS}."
+    assert "check_gitlab" not in forge and "list_repo_skills" not in forge
+
+
 @pytest.mark.parametrize("source_url", [None, ""])
 def test_a_borrowed_gitlab_token_without_a_source_url_goes_only_to_gitlab_com(config_dir, forge, source_url):
     write_gitlab_source(config_dir, source_url)

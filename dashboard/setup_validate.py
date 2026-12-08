@@ -22,6 +22,7 @@ from dashboard.project_create_payload import (
     borrowed_token_refusal,
     check_against_config,
     forge_token_var,
+    gitlab_url_refusal,
     validate_payload,
 )
 from health import validators
@@ -62,7 +63,11 @@ def build_validate_routes(*, config_dir: Path, global_chat_id: str, global_bot_t
                           environ: Mapping[str, str] = os.environ) -> list[Route]:
 
     def forge_token(data: dict[str, Any]) -> tuple[str, str]:
-        """(token, "") from the step's data, or ("", why there is none)."""
+        """(token, "") from the step's data, or ("", why there is none). A GitLab URL that is not plain https gets
+        no token, typed or borrowed."""
+        url = data.get("url") or "https://gitlab.com"
+        if data.get("provider") == "gitlab" and (refusal := gitlab_url_refusal(url)):
+            return "", refusal
         token_from = data.get("token_from")
         if not token_from:
             return data.get("token", ""), ""

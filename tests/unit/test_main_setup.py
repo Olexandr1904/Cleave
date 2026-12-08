@@ -17,12 +17,14 @@ def global_config(*, chat: str) -> GlobalConfig:
     return GlobalConfig(telegram=TelegramConfig(default_chat_id=chat))
 
 
-def test_the_service_is_built_beside_the_skill_directory(tmp_path):
-    svc = main._setup_service(global_config(chat="1"), config_dir=str(tmp_path / "config"),
+def test_the_service_is_built_beside_the_skill_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    svc = main._setup_service(global_config(chat="1"), config_dir="config",
                               skill_dir=tmp_path / "data" / "skill",
                               llm=object(), read_model=lambda: "m", secret_paths=[])
     assert svc.view() is None
     assert svc.store.dir_of("acme", "app") == tmp_path / "data" / "setup" / "acme" / "app"
+    assert svc._config_dir == Path(tmp_path / "config").absolute()     # as the restart's check takes it
 
 
 def test_create_app_has_no_atlas_argument():

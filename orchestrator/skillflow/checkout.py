@@ -119,13 +119,14 @@ class SkillCheckout:
         self._courier = self.path.parent / (self.path.name + ".courier.git")
         self._lock = asyncio.Lock()
 
-    async def prepare(self) -> str:
+    async def prepare(self, *, move: bool = True) -> str:
         """Fetch every branch, move the checkout to origin/<base> detached, and return the base sha. Untracked
-        files (local.properties, say) stay; local changes the new base would overwrite stop it."""
+        files (local.properties, say) stay; local changes the new base would overwrite stop it. Not `move`: the
+        fetch only, the checkout left where it is (another run's session works in it)."""
         async with self._lock:
-            return await self._prepare()
+            return await self._prepare(move)
 
-    async def _prepare(self) -> str:
+    async def _prepare(self, move: bool) -> str:
         if not (self.path / ".git").exists():
             raise CheckoutError(f"the skill checkout is missing at {self.path}: "
                                 "clone it by hand (deploy/README.md)")
@@ -144,13 +145,15 @@ class SkillCheckout:
         # A submodule's own fetch would run here without the token, and read that submodule's config.
         await self._git("fetch", ["fetch", "--prune", "--no-recurse-submodules", str(self._courier), _ORIGIN_REFS],
                         self.path)
-        try:
-            await self._git("checkout", ["-c", "advice.detachedHead=false", "checkout", "--detach",
-                                         f"refs/remotes/origin/{self.base_branch}"], self.path)
-        except CheckoutError as e:
-            raise CheckoutError(f"the skill checkout could not move to origin/{self.base_branch}: {e}") \
-                from None
-        return (await self._git("rev-parse", ["rev-parse", "HEAD"], self.path)).strip()
+        base = f"refs/remotes/origin/{self.base_branch}"
+        if move:
+            try:
+                await self._git("checkout", ["-c", "advice.detachedHead=false", "checkout", "--detach", base],
+                                self.path)
+            except CheckoutError as e:
+                raise CheckoutError(f"the skill checkout could not move to origin/{self.base_branch}: {e}") \
+                    from None
+        return (await self._git("rev-parse", ["rev-parse", f"{base}^{{commit}}"], self.path)).strip()
 
     def missing_files(self, required: list[str]) -> list[str]:
         return [rel for rel in required if not (self.path / rel).exists()]

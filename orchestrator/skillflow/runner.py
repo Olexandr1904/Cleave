@@ -22,7 +22,7 @@ from uuid import uuid4
 from config.schemas import ParallelismConfig, RepoConfig
 from integrations.base.tracker import TrackerInterface
 from orchestrator.reviewer.service import _where, utcnow
-from orchestrator.skillflow.build_slot import BuildSlotServer, build_tools, hook_command
+from orchestrator.skillflow.build_slot import SLOTTED_BASH_TIMEOUTS, BuildSlotServer, build_tools, hook_command
 from orchestrator.skillflow.chat import SendError, SkillChat
 from orchestrator.skillflow.checkout import CheckoutError, SkillCheckout
 from orchestrator.skillflow.gates import gate_commands
@@ -134,6 +134,9 @@ class SkillRunner(PublishSteps, ReviewSteps):
         self._woken = asyncio.Event()
         # The jobs at work, by run id: each its task and the run as it was taken.
         self._jobs: dict[str, tuple[asyncio.Task, SkillRun]] = {}
+        # The jobs whose run has its session, prepared before or by this job: its session may read and run git in
+        # the skill checkout, so another run's prepare does not move it.
+        self._in_checkout: set[str] = set()
         # Runs whose job raised before it took them, and when they may be tried again: one idle wait on, not at
         # once. next_run drops an entry once its time is past, whatever became of its run.
         self._held: dict[str, datetime] = {}
@@ -188,6 +191,7 @@ class SkillRunner(PublishSteps, ReviewSteps):
 
     def _job_done(self, run_id: str, job: asyncio.Task) -> None:
         self._jobs.pop(run_id, None)
+        self._in_checkout.discard(run_id)
         self._from_deferred.discard(run_id)
         if not job.cancelled() and (e := job.exception()) is not None:
             # run_job fails what it took: only a raise before the take (the claim's save) gets here.
@@ -270,6 +274,8 @@ class SkillRunner(PublishSteps, ReviewSteps):
             taken = self._store.claim(run.id, ("queued", "deferred"), self._stamp(), "running", reason="", retry_at="")
             if taken is None:  # a reply or a drop has it
                 return
+            if taken.session_id:
+                self._in_checkout.add(taken.id)
             self._emit(taken)
             try:
                 await self._job(repo, taken)
@@ -389,10 +395,14 @@ class SkillRunner(PublishSteps, ReviewSteps):
     async def _prepare(self, repo: SkillRepo, run: SkillRun) -> None:
         """Move the checkout to the base, check it and the build's variables, copy the ticket in, give a run of a
         Cleave skill its own copy of the plugin and read the host facts; then give the run its session. A failure
-        stops the run with none of it kept: Approve prepares again."""
+        stops the run with none of it kept: Approve prepares again. While another run of the repo is at work its
+        session reads and runs git in the checkout: the base is fetched, the checkout not moved (the ticket's
+        worktree starts from origin/<base> all the same)."""
         checkout, flow, key = repo.checkout, repo.cfg.skill_flow, run.ticket_id
+        busy = any(self._jobs[run_id][1].scope == run.scope
+                   for run_id in self._in_checkout if run_id != run.id and run_id in self._jobs)
         try:
-            await checkout.prepare()
+            await checkout.prepare(move=not busy)
             if missing := checkout.missing_files(flow.required_files):
                 raise Stop(f"required file missing in the skill checkout: {', '.join(missing)}")
             self._env(repo)
@@ -428,6 +438,7 @@ class SkillRunner(PublishSteps, ReviewSteps):
         run.facts = {**run.facts, "other_branches": branches, "other_prs": prs}
         run.session_id, run.unattended, run.started_at = str(uuid4()), self._get_mode() == "auto", self._stamp()
         self._save(run)
+        self._in_checkout.add(run.id)
 
     def _prompt(self, repo: SkillRepo, run: SkillRun) -> tuple[str, bool]:
         """The work turn's prompt, and whether it resumes the session."""
@@ -448,11 +459,14 @@ class SkillRunner(PublishSteps, ReviewSteps):
     async def _turn(self, repo: SkillRepo, run: SkillRun, prompt: str, resume: bool) -> TurnOutcome:
         """One session turn, its usage counted in the run; an ok or failed outcome. A usage limit or a failing
         login defers the run (Deferred). The turn's builds take the slot themselves (build_slot); a turn whose
-        builds cannot (the slot not served, or no build tool known from the gate commands) holds it throughout."""
+        builds cannot (the slot not served, or no build tool known from the gate commands) holds it throughout.
+        Builds that wait get longer Bash timeouts (SLOTTED_BASH_TIMEOUTS): the wait counts against them."""
         env = self._env(repo)
         tools = build_tools(gate_commands(repo.cfg).values())
         served = self._build_slot is not None and self._build_slot.serving
         hook = hook_command(self._build_slot.path, tools) if served and tools else ""
+        if hook:
+            env = {**env, **SLOTTED_BASH_TIMEOUTS}
         async with nullcontext() if hook else self._slot:
             # Saved right before the CLI starts (once the slot is held, where the turn holds it): whatever ends this
             # turn other than ok (a limit, a login, a failure, a restart), the session may hold it half-done, and

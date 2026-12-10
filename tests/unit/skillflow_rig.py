@@ -55,8 +55,8 @@ class FakeCheckout:
         self.sha, self.forge_branches, self.pushed_shas = "b" * 40, set(), []
         path.mkdir(parents=True)
 
-    async def prepare(self):
-        self.calls.append("prepare")
+    async def prepare(self, *, move=True):
+        self.calls.append("prepare" if move else "prepare without a move")
         self.slot_during_prepare = self.slot.locked()
         if self.prepare_error:
             raise self.prepare_error

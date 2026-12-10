@@ -134,7 +134,8 @@ class SkillRunner(PublishSteps, ReviewSteps):
         self._woken = asyncio.Event()
         # The jobs at work, by run id: each its task and the run as it was taken.
         self._jobs: dict[str, tuple[asyncio.Task, SkillRun]] = {}
-        # Runs whose job raised before it took them, and when they may be tried again: one idle wait on, not at once.
+        # Runs whose job raised before it took them, and when they may be tried again: one idle wait on, not at
+        # once. next_run drops an entry once its time is past, whatever became of its run.
         self._held: dict[str, datetime] = {}
         # The end of the current usage-limit or login wait: no run starts before it.
         self._wait_until: datetime | None = None
@@ -181,7 +182,6 @@ class SkillRunner(PublishSteps, ReviewSteps):
     def _start_jobs(self) -> None:
         """A job for each run next_run gives, until it gives none."""
         while (run := self.next_run()) is not None:
-            self._held.pop(run.id, None)
             job = asyncio.ensure_future(self.run_job(run))
             self._jobs[run.id] = (job, run)
             job.add_done_callback(lambda done, run_id=run.id: self._job_done(run_id, done))
@@ -223,6 +223,7 @@ class SkillRunner(PublishSteps, ReviewSteps):
         running and its forge credential not failing, of a ticket no job works and of a project with fewer jobs
         than its limit; None while the claude login fails or a usage-limit or login wait is on."""
         now = self._now()
+        self._held = {run_id: until for run_id, until in self._held.items() if now < until}
         if self._credential_failing("claude_login"):
             return None
         if self._wait_until is not None and now < self._wait_until:
@@ -236,7 +237,7 @@ class SkillRunner(PublishSteps, ReviewSteps):
         return None
 
     def _runnable(self, run: SkillRun, now: datetime) -> bool:
-        if run.id in self._jobs or (run.id in self._held and now < self._held[run.id]):
+        if run.id in self._jobs or run.id in self._held:
             return False
         if run.state == "deferred" and datetime.fromisoformat(run.retry_at) > now:
             return False
@@ -298,8 +299,13 @@ class SkillRunner(PublishSteps, ReviewSteps):
         while it works (another would drop entries the job's run object still holds, and its next save would bring
         them back). Without, every run no job works: the loop's call. Two flushes of one run at once would both
         send an entry before either dropped it."""
-        for run in self._store.unsent_runs():
-            if (run.id != run_id) if run_id is not None else (run.id in self._jobs):
+        for listed in self._store.unsent_runs():
+            if (listed.id != run_id) if run_id is not None else (listed.id in self._jobs):
+                continue
+            # As stored now, not as listed: a job that ended while earlier runs' messages went out may have sent
+            # what the list holds.
+            run = self._store.run(listed.id) if run_id is None else listed
+            if run is None or not run.unsent:
                 continue
             try:
                 # The buttons are built here, for whichever run's outbox this is: in that run's language.

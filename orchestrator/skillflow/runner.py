@@ -1,27 +1,31 @@
-"""The skill runner: takes the queued skill runs one at a time, from the checkout's prepare through the session's
-turns to how each turn ended, and sends every run's messages from its outbox. A change is committed by the session,
-checked, gated, pushed and opened as a PR (the steps in publish.py); a dropped or released run's worktree is
-removed. A run parks where the operator moves it on, is deferred over a usage limit or a failing login, and is
-interrupted by a restart. A manual run's stop before code of a Cleave skill is held for its plan review (the step
-in review.py): a reader reads the plan before the operator gets the stop. Every message it builds is in the language
-of the run's project (language_of)."""
+"""The skill runner: works the queued skill runs, each project's up to its parallelism.max_concurrent_tickets at
+once and never two of one ticket, from the checkout's prepare through the session's turns to how each turn ended,
+and sends every run's messages from its outbox. A change is committed by the session, checked, gated, pushed and
+opened as a PR (the steps in publish.py); a dropped or released run's worktree is removed. A run parks where the
+operator moves it on, is deferred over a usage limit or a failing login, and is interrupted by a restart. A manual
+run's stop before code of a Cleave skill is held for its plan review (the step in review.py): a reader reads the
+plan before the operator gets the stop. Every message it builds is in the language of the run's project
+(language_of)."""
 from __future__ import annotations
 
 import asyncio
 import logging
 import os
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from config.schemas import RepoConfig
+from config.schemas import ParallelismConfig, RepoConfig
 from integrations.base.tracker import TrackerInterface
 from orchestrator.reviewer.service import _where, utcnow
+from orchestrator.skillflow.build_slot import SLOTTED_BASH_TIMEOUTS, BuildSlotServer, build_tools, hook_command
 from orchestrator.skillflow.chat import SendError, SkillChat
 from orchestrator.skillflow.checkout import CheckoutError, SkillCheckout
+from orchestrator.skillflow.gates import gate_commands
 from orchestrator.skillflow.messages import (
     WROTE_CODE,
     cleave_stop_message,
@@ -78,10 +82,12 @@ class SkillRepo:
 
 
 class SkillRunner(PublishSteps, ReviewSteps):
-    """Works one skill run at a time. A reply handler shares the store: the runner takes a run only with a claim,
-    saves it freely while it is running or in its gates (no reply takes it there), and saves it for the last time
-    when it moves it on; from then on a reply may have it. The build slot is held only while a turn or the gates
-    run."""
+    """Works each skill run as a task of its own (a job), up to limit_of(project) jobs of a project at once and
+    one of a ticket (the ticket's worktree is shared by its runs). A reply handler shares the store: the runner
+    takes a run only with a claim, saves it freely while it is running or in its gates (no reply takes it there),
+    and saves it for the last time when it moves it on; from then on a reply may have it. The build slot is held
+    while the gates run and while a session's build runs (build_slot); where the sessions' builds cannot take it
+    themselves, while a whole turn runs."""
 
     def __init__(
         self,
@@ -103,6 +109,8 @@ class SkillRunner(PublishSteps, ReviewSteps):
         language_of: Callable[[str], str] = lambda scope: ENGLISH,
         tracker_for: Callable[[str], TrackerInterface | None] = lambda project_id: None,
         plugin_source: Path = PLUGIN_SOURCE,
+        limit_of: Callable[[str], int] = lambda project_id: ParallelismConfig().max_concurrent_tickets,
+        build_slot: BuildSlotServer | None = None,
     ) -> None:
         self._repos = {repo.scope: repo for repo in repos}
         self._store = store
@@ -121,12 +129,22 @@ class SkillRunner(PublishSteps, ReviewSteps):
         self._language_of = language_of  # (scope): the Telegram language of the run's project
         self._tracker_for = tracker_for  # (project_id): the project's tracker, None when it has none
         self._plugin_source = plugin_source  # what a run of a Cleave skill gets its own copy of
+        self._limit_of = limit_of        # (project_id): how many of the project's runs may work at once
+        self._build_slot = build_slot    # what serves `slot` to the sessions' builds, started and closed by main
         self._woken = asyncio.Event()
+        # The jobs at work, by run id: each its task and the run as it was taken.
+        self._jobs: dict[str, tuple[asyncio.Task, SkillRun]] = {}
+        # The jobs whose run has its session (taken with it, or preparing it): its session may read and run git in
+        # the skill checkout, so another run's prepare does not move it.
+        self._in_checkout: set[str] = set()
+        # Runs whose job raised before it took them, and when they may be tried again: one idle wait on, not at
+        # once. next_run drops an entry once its time is past, whatever became of its run.
+        self._held: dict[str, datetime] = {}
         # The end of the current usage-limit or login wait: no run starts before it.
         self._wait_until: datetime | None = None
-        # Whether the run of the current job was taken from deferred and has ended no turn ok since: the operator
-        # already knows of its wait.
-        self._from_deferred = False
+        # The runs whose job took them from deferred and that have ended no turn ok since: the operator already
+        # knows of their wait.
+        self._from_deferred: set[str] = set()
 
     def wake(self) -> None:
         self._woken.set()
@@ -139,22 +157,47 @@ class SkillRunner(PublishSteps, ReviewSteps):
             logger.warning("Skill runs not recovered: %s", _where(e))
 
     async def loop(self, stop: asyncio.Event) -> None:
-        """The outboxes, then the next run, until `stop`; with none to run, the dropped runs' worktrees, then it
-        waits for wake(), idle_seconds or `stop`. Never raises (cancellation aside)."""
-        while not stop.is_set():
-            self._woken.clear()  # before the read: a run queued from here on wakes the wait below
-            try:
-                await self.flush_outbox()
-                if stop.is_set():  # a restart's stop, set while the outbox went out: no run is taken to be cut
-                    break
-                run = self.next_run()
-                if run is not None:
-                    await self.run_job(run)
-                    continue
-                await self.sweep_dropped()
-            except Exception as e:
-                logger.warning("Skill-run cycle failed: %s", _where(e))
-            await self._idle_wait(stop)
+        """The outboxes of the runs no job works, then a job for each run next_run gives, then the dropped runs'
+        worktrees; then it waits for wake() (a job that ends wakes it too), idle_seconds or `stop`. Once `stop` is
+        set it starts no job and waits for the jobs at work to end; cancelled, it cancels them (recover()
+        interrupts their runs at the next start). Never raises (cancellation aside)."""
+        try:
+            while not stop.is_set():
+                self._woken.clear()  # before the read: a run queued from here on wakes the wait below
+                try:
+                    await self.flush_outbox()
+                    if stop.is_set():  # a restart's stop, set while the outbox went out: no run is taken to be cut
+                        break
+                    self._start_jobs()
+                    await self.sweep_dropped()
+                except Exception as e:
+                    logger.warning("Skill-run cycle failed: %s", _where(e))
+                await self._idle_wait(stop)
+            if self._jobs:
+                await asyncio.wait([job for job, _ in self._jobs.values()])
+        finally:
+            jobs = [job for job, _ in self._jobs.values()]
+            for job in jobs:
+                job.cancel()
+            if jobs:
+                await asyncio.wait(jobs)
+
+    def _start_jobs(self) -> None:
+        """A job for each run next_run gives, until it gives none."""
+        while (run := self.next_run()) is not None:
+            job = asyncio.ensure_future(self.run_job(run))
+            self._jobs[run.id] = (job, run)
+            job.add_done_callback(lambda done, run_id=run.id: self._job_done(run_id, done))
+
+    def _job_done(self, run_id: str, job: asyncio.Task) -> None:
+        self._jobs.pop(run_id, None)
+        self._in_checkout.discard(run_id)
+        self._from_deferred.discard(run_id)
+        if not job.cancelled() and (e := job.exception()) is not None:
+            # run_job fails what it took: only a raise before the take (the claim's save) gets here.
+            logger.warning("Skill run %s not taken: %s", run_id, _where(e))
+            self._held[run_id] = self._now() + timedelta(seconds=self._idle)
+        self.wake()  # its place is free: the loop takes the next run
 
     async def _idle_wait(self, stop: asyncio.Event) -> None:
         waits = [asyncio.ensure_future(stop.wait()), asyncio.ensure_future(self._woken.wait())]
@@ -180,10 +223,11 @@ class SkillRunner(PublishSteps, ReviewSteps):
                 logger.warning("Skill run %s not recovered: %s", run.id, type(e).__name__)
 
     def next_run(self) -> SkillRun | None:
-        """The oldest run that is queued, or deferred and due, whose repo is configured, has tickets running and
-        its forge credential not failing; None while the claude login fails or a usage-limit or login wait is
-        on."""
+        """The oldest run that is queued, or deferred and due, no job works, whose repo is configured, has tickets
+        running and its forge credential not failing, of a ticket no job works and of a project with fewer jobs
+        than its limit; None while the claude login fails or a usage-limit or login wait is on."""
         now = self._now()
+        self._held = {run_id: until for run_id, until in self._held.items() if now < until}
         if self._credential_failing("claude_login"):
             return None
         if self._wait_until is not None and now < self._wait_until:
@@ -197,12 +241,24 @@ class SkillRunner(PublishSteps, ReviewSteps):
         return None
 
     def _runnable(self, run: SkillRun, now: datetime) -> bool:
+        if run.id in self._jobs or run.id in self._held:
+            return False
         if run.state == "deferred" and datetime.fromisoformat(run.retry_at) > now:
             return False
         repo = self._repos.get(run.scope)
-        return (repo is not None
+        if repo is None:
+            return False
+        working = [taken for _, taken in self._jobs.values()]
+        if any((taken.scope, taken.ticket_id) == (run.scope, run.ticket_id) for taken in working):
+            return False
+        in_project = sum(1 for taken in working if self._project_of(taken) == repo.project_id)
+        return (in_project < self._limit_of(repo.project_id)
                 and self._switches.is_running("tickets", repo.project_id, repo.repo_id)
                 and not self._credential_failing(f"forge:{run.scope}"))
+
+    def _project_of(self, run: SkillRun) -> str | None:
+        repo = self._repos.get(run.scope)
+        return repo.project_id if repo else None
 
     async def run_job(self, run: SkillRun) -> None:
         """Take the run and work it from its phase until it parks or ends. It never stays running: anything
@@ -211,10 +267,15 @@ class SkillRunner(PublishSteps, ReviewSteps):
             repo = self._repos[run.scope]
             # Only the runner moves a run into or out of deferred, so the state next_run read is the one it is taken
             # from (or the claim finds it dropped).
-            self._from_deferred = run.state == "deferred"
+            if run.state == "deferred":
+                self._from_deferred.add(run.id)
+            else:
+                self._from_deferred.discard(run.id)
             taken = self._store.claim(run.id, ("queued", "deferred"), self._stamp(), "running", reason="", retry_at="")
             if taken is None:  # a reply or a drop has it
                 return
+            if taken.session_id:
+                self._in_checkout.add(taken.id)
             self._emit(taken)
             try:
                 await self._job(repo, taken)
@@ -238,11 +299,20 @@ class SkillRunner(PublishSteps, ReviewSteps):
             detail = e.detail
             await self._park(run, "stopped", str(e), lambda r: cleave_stop_message(r, detail), buttons=True)
 
-    async def flush_outbox(self) -> None:
-        """Send every run's outbox in order, each entry dropped from the store once it is out; a failed send
-        leaves that run's rest for the next call. It has one caller at a time, the runner's own task (the loop and
-        the job it runs): two flushes at once would both send an entry before either dropped it."""
-        for run in self._store.unsent_runs():
+    async def flush_outbox(self, run_id: str | None = None) -> None:
+        """Send the outboxes in order, each entry dropped from the store once it is out; a failed send leaves that
+        run's rest for the next call. With `run_id`, that run's only: its job's call, the one caller for its run
+        while it works (another would drop entries the job's run object still holds, and its next save would bring
+        them back). Without, every run no job works: the loop's call. Two flushes of one run at once would both
+        send an entry before either dropped it."""
+        for listed in self._store.unsent_runs():
+            if (listed.id != run_id) if run_id is not None else (listed.id in self._jobs):
+                continue
+            # As stored now, not as listed: a job that ended while earlier runs' messages went out may have sent
+            # what the list holds.
+            run = self._store.run(listed.id) if run_id is None else listed
+            if run is None or not run.unsent:
+                continue
             try:
                 # The buttons are built here, for whichever run's outbox this is: in that run's language.
                 with telegram_language(self._language_of(run.scope)):
@@ -325,10 +395,17 @@ class SkillRunner(PublishSteps, ReviewSteps):
     async def _prepare(self, repo: SkillRepo, run: SkillRun) -> None:
         """Move the checkout to the base, check it and the build's variables, copy the ticket in, give a run of a
         Cleave skill its own copy of the plugin and read the host facts; then give the run its session. A failure
-        stops the run with none of it kept: Approve prepares again."""
+        stops the run with none of it kept: Approve prepares again. While another run of the repo is at work its
+        session reads and runs git in the checkout: the base is fetched, the checkout not moved (the ticket's
+        worktree starts from origin/<base> all the same)."""
         checkout, flow, key = repo.checkout, repo.cfg.skill_flow, run.ticket_id
+        busy = any(self._jobs[run_id][1].scope == run.scope
+                   for run_id in self._in_checkout if run_id != run.id and run_id in self._jobs)
+        # Reserved before the first await: a run prepared meanwhile must not move the checkout under this run's
+        # session, which starts once this prepare and the host facts are done.
+        self._in_checkout.add(run.id)
         try:
-            await checkout.prepare()
+            await checkout.prepare(move=not busy)
             if missing := checkout.missing_files(flow.required_files):
                 raise Stop(f"required file missing in the skill checkout: {', '.join(missing)}")
             self._env(repo)
@@ -382,13 +459,21 @@ class SkillRunner(PublishSteps, ReviewSteps):
         return first_prompt(run, repo.cfg.skill_flow, facts)
 
     async def _turn(self, repo: SkillRepo, run: SkillRun, prompt: str, resume: bool) -> TurnOutcome:
-        """One session turn, in the slot, its usage counted in the run; an ok or failed outcome. A usage limit or a
-        failing login defers the run (Deferred)."""
+        """One session turn, its usage counted in the run; an ok or failed outcome. A usage limit or a failing
+        login defers the run (Deferred). The turn's builds take the slot themselves (build_slot); a turn whose
+        builds cannot (the slot not served, or no build tool known from the gate commands) holds it throughout.
+        Builds that wait get longer Bash timeouts (SLOTTED_BASH_TIMEOUTS): the wait counts against them."""
         env = self._env(repo)
-        async with self._slot:
-            # Saved once the slot is held, right before the CLI starts: whatever ends this turn other than ok (a
-            # limit, a login, a failure, a restart), the session may hold it half-done, and the next turn must
-            # continue it, not start it again. A restart while the run only waited for the slot cut no turn.
+        tools = build_tools(gate_commands(repo.cfg).values())
+        served = self._build_slot is not None and self._build_slot.serving
+        hook = hook_command(self._build_slot.path, tools) if served and tools else ""
+        if hook:
+            env = {**env, **SLOTTED_BASH_TIMEOUTS}
+        async with nullcontext() if hook else self._slot:
+            # Saved right before the CLI starts (once the slot is held, where the turn holds it): whatever ends this
+            # turn other than ok (a limit, a login, a failure, a restart), the session may hold it half-done, and
+            # the next turn must continue it, not start it again. A restart while the run only waited for the slot
+            # cut no turn.
             run.cut = True
             run.turn_count += 1
             self._save(run)
@@ -396,7 +481,7 @@ class SkillRunner(PublishSteps, ReviewSteps):
                 self._llm, checkout_dir=repo.checkout.path, session_dir=self._runs_dir / run.id / "session",
                 prompt=prompt, session_id=run.session_id, resume=resume, model=run.model, cfg=repo.cfg.skill_flow,
                 secret_paths=self._secret_paths, env=env, turn=run.turn_count, interactive=not run.unattended,
-                plugin_dir=plugin_dir(self._runs_dir, run),
+                plugin_dir=plugin_dir(self._runs_dir, run), slot_hook=hook,
             )
         # The CLI's total_cost_usd counts from the session's start, its resumed turns included; a failed turn
         # reports none. A run has one session that reports a cost: the cold start replaces only a session none of
@@ -413,7 +498,7 @@ class SkillRunner(PublishSteps, ReviewSteps):
             run.session_started, run.cut, run.deferrals = True, False, 0
             run.pending, run.approved = "", False
             # The wait the operator was told of is over: a new deferral in this job is a new one to tell.
-            self._from_deferred = False
+            self._from_deferred.discard(run.id)
         self._save(run)
         return outcome
 
@@ -429,13 +514,15 @@ class SkillRunner(PublishSteps, ReviewSteps):
         else:
             retry_at, reason = now + LOGIN_BACKOFF, "claude login failing"
         retry_at = retry_at.astimezone(timezone.utc)
-        self._wait_until = retry_at  # every run would meet the same limit or login
+        # Every run would meet the same limit or login; a shorter wait another job meets later cuts none short.
+        if self._wait_until is None or self._wait_until <= now or retry_at > self._wait_until:
+            self._wait_until = retry_at
         run.deferrals += 1
         if run.deferrals >= MAX_DEFERRALS:
             raise Stop(_DEFERRED_TOO_OFTEN)
         # No live message: it would replace the question the operator may still want to drop; and no card message,
         # the question stays what the run shows.
-        await self._park(run, "deferred", reason, None if self._from_deferred else deferred_line,
+        await self._park(run, "deferred", reason, None if run.id in self._from_deferred else deferred_line,
                          retry_at=retry_at.isoformat(), live=False, card=False)
         raise Deferred
 
@@ -543,7 +630,7 @@ class SkillRunner(PublishSteps, ReviewSteps):
         await self._flush(run)
 
     async def _flush(self, run: SkillRun) -> None:
-        await self.flush_outbox()
+        await self.flush_outbox(run.id)
         # What went out is gone from the stored outbox, and is what the run shows: a later save of this object must
         # not undo either.
         if (stored := self._store.run(run.id)) is not None:

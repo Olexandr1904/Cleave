@@ -16,6 +16,7 @@ from integrations.llm.claude_code_adapter import CLIError, QuotaExhaustedError
 from integrations.llm.llm_interface import LLMResponse
 from orchestrator.skillflow import publish as publish_module
 from orchestrator.skillflow import runner as runner_module
+from orchestrator.skillflow.build_slot import SLOTTED_BASH_TIMEOUTS, hook_command
 from orchestrator.skillflow.checkout import CheckoutError
 from orchestrator.skillflow.messages import parked_buttons
 from orchestrator.skillflow.prompts import CONTINUE, CUT_PREFIX
@@ -485,7 +486,7 @@ async def test_an_error_while_the_parked_message_goes_out_keeps_the_reply(tmp_pa
     rig = Rig(tmp_path, mode="manual", texts=["Plan. Reply ok."])
     run_id = rig.store.in_states(("queued",))[0].id
 
-    async def flush():
+    async def flush(run_id_=None):
         rig.store.claim(run_id, ("waiting",), NOW, "queued", pending="the login screen")
         raise RuntimeError("boom")
 
@@ -1096,3 +1097,321 @@ async def test_the_runner_takes_no_run_once_its_stop_is_set_during_the_outbox(tm
     rig.runner.next_run = next_run
     await asyncio.wait_for(rig.runner.loop(stop), 5)
     assert asked == [] and rig.store.run(run_id).state == "queued"
+
+
+# --- runs worked at once ---
+
+async def test_the_loop_works_up_to_the_projects_limit_of_runs_at_once_the_oldest_first(tmp_path):
+    rig = Rig(tmp_path, texts=[RESULT, *(f"ACME-{n} | no app fix | needs user: no" for n in (2, 3))], limit=2, builds=2)
+    second = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    third = rig.add_run("ACME-3", (T0 + timedelta(minutes=2)).isoformat())
+    rig.llm.holds = {0: asyncio.Event(), 1: asyncio.Event()}
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await _until(lambda: rig.llm.active == 2)
+    await asyncio.sleep(0.05)                              # a few idle cycles: the third waits for room
+    assert len(rig.llm.calls) == 2 and rig.store.run(third.id).state == "queued"
+    rig.llm.holds[0].set()
+    await _until(lambda: rig.store.run(third.id).state == "no_change")
+    rig.llm.holds[1].set()
+    await _until(lambda: rig.store.run(second.id).state == "no_change")
+    stop.set(); await asyncio.wait_for(task, 5)
+    assert rig.llm.peak == 2 and [run.state for run in rig.store.in_states(("no_change",))] == ["no_change"] * 3
+
+async def test_the_projects_limit_is_read_for_each_run(tmp_path):
+    limits = {"acme": 1}
+    rig = Rig(tmp_path, texts=[RESULT, "ACME-2 | no app fix | needs user: no"], builds=2)
+    rig.runner._limit_of = lambda project_id: limits[project_id]
+    second = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    rig.llm.holds = {0: asyncio.Event()}
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await _until(lambda: rig.llm.active == 1)
+    await asyncio.sleep(0.05)
+    assert rig.store.run(second.id).state == "queued"
+    limits["acme"] = 2; rig.runner.wake()                  # the limit, as asked again, is higher
+    await _until(lambda: rig.store.run(second.id).state == "no_change")
+    rig.llm.holds[0].set()
+    stop.set(); await asyncio.wait_for(task, 5)
+
+async def test_two_runs_of_one_ticket_never_work_at_once(tmp_path):
+    rig = Rig(tmp_path, texts=[RESULT, RESULT], limit=3, builds=3)
+    again = rig.add_run("ACME-1", (T0 + timedelta(minutes=1)).isoformat())
+    rig.llm.holds = {0: asyncio.Event()}
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await _until(lambda: rig.llm.active == 1)
+    await asyncio.sleep(0.05)
+    assert len(rig.llm.calls) == 1 and rig.store.run(again.id).state == "queued"
+    rig.llm.holds[0].set()
+    await _until(lambda: rig.store.run(again.id).state == "no_change")
+    stop.set(); await asyncio.wait_for(task, 5)
+    assert rig.llm.peak == 1
+
+async def test_a_run_in_flight_is_never_taken_again(tmp_path):
+    rig = Rig(tmp_path, texts=[RESULT], limit=3, builds=3)
+    rig.llm.holds = {0: asyncio.Event()}
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await _until(lambda: rig.llm.active == 1)
+    await asyncio.sleep(0.05)
+    assert len(rig.llm.calls) == 1 and rig.checkout.calls.count("prepare") == 1
+    rig.llm.holds[0].set()
+    stop.set(); await asyncio.wait_for(task, 5)
+
+async def test_a_limit_one_run_meets_starts_no_new_run_and_lets_the_others_finish(tmp_path):
+    rig = Rig(tmp_path, texts=[QuotaExhaustedError("limit", retry_at=IN_TWO_HOURS),
+                               "ACME-2 | no app fix | needs user: no"], limit=2, builds=2)
+    second = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    third = rig.add_run("ACME-3", (T0 + timedelta(minutes=2)).isoformat())
+    rig.llm.holds = {1: asyncio.Event()}                   # the second run's turn goes on past the limit
+    [first] = rig.store.runs_for_ticket("acme/app", "ACME-1")
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await _until(lambda: rig.store.run(first.id).state == "deferred")
+    await asyncio.sleep(0.05)                              # idle cycles with room for one more run
+    assert rig.store.run(third.id).state == "queued"
+    rig.llm.holds[1].set()
+    await _until(lambda: rig.store.run(second.id).state == "no_change")
+    await asyncio.sleep(0.05)
+    stop.set(); await asyncio.wait_for(task, 5)
+    assert rig.store.run(second.id).state == "no_change" and rig.store.run(third.id).state == "queued"
+
+async def test_whether_a_run_was_taken_from_deferred_is_its_own(tmp_path):
+    # The first run's wait was told; the second's is new and must be told, whichever job saw its limit last.
+    rig = Rig(tmp_path, texts=[QuotaExhaustedError("l", retry_at=IN_TWO_HOURS)] * 2, limit=2, builds=2)
+    [first] = rig.store.in_states(("queued",))
+    first.state, first.retry_at = "deferred", (T0 - timedelta(minutes=1)).isoformat()
+    first.session_id, first.session_started, first.deferrals = "sid-1", True, 1
+    rig.store.save(first, NOW)
+    second = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    rig.llm.holds = {0: asyncio.Event()}                   # the first run's limit comes after the second job started
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await _until(lambda: rig.store.run(second.id).state == "deferred")
+    rig.llm.holds[0].set()
+    await _until(lambda: rig.store.run(first.id).state == "deferred" and rig.store.run(first.id).unsent == 0)
+    stop.set(); await asyncio.wait_for(task, 5)
+    told = [m.text for m in rig.notifier.sent if "deferred until" in m.text]
+    assert len(told) == 1 and told[0].startswith("ACME-2")
+
+async def test_a_job_never_sends_what_another_working_runs_outbox_holds(tmp_path):
+    # The first run's note did not go out and its job goes on; the second run parks meanwhile, Telegram back.
+    rig = Rig(tmp_path, mode="manual", texts=["ACME-1 | fixed | needs user: yes\nCheck the copy.", "Committed.",
+                                              "Which screen?"], limit=2, builds=2)
+    rig.checkout.changed, rig.checkout.states = True, [("ACME-1-fix", "")]; rig.write_description("d")
+    second = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    rig.llm.holds = {1: asyncio.Event(), 2: asyncio.Event()}    # the first run's commit turn, the second's turn
+    rig.notifier.fail = True
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await _until(lambda: rig.llm.active == 2)
+    rig.notifier.fail = False                              # before the second run parks
+    rig.llm.holds[2].set()
+    await _until(lambda: rig.store.run(second.id).state == "waiting")
+    await asyncio.sleep(0.05)                              # the loop's own flushes skip the working run too
+    rig.llm.holds[1].set()
+    [first] = rig.store.runs_for_ticket("acme/app", "ACME-1")
+    await _until(lambda: rig.store.run(first.id).state == "pr_open" and rig.store.run(first.id).unsent == 0)
+    stop.set(); await asyncio.wait_for(task, 5)
+    notes = [m.text for m in rig.notifier.sent if "Check the copy." in m.text and "needs" in m.text]
+    assert len(notes) == 1 and rig.store.run(first.id).state == "pr_open"
+
+async def test_a_restart_interrupts_every_run_that_was_working(tmp_path):
+    rig = Rig(tmp_path)
+    [first] = rig.store.in_states(("queued",))
+    second = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    rig.store.claim(first.id, ("queued",), NOW, "running")
+    rig.store.claim(second.id, ("queued",), NOW, "gates", phase="gates")
+    await rig.runner.start()
+    assert [rig.store.run(r.id).state for r in (first, second)] == ["interrupted", "interrupted"]
+
+async def test_the_loop_stopped_waits_for_the_runs_in_flight(tmp_path):
+    rig = Rig(tmp_path, texts=[RESULT, "ACME-2 | no app fix | needs user: no"], limit=2, builds=2)
+    second = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    rig.llm.holds = {0: asyncio.Event(), 1: asyncio.Event()}
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await _until(lambda: rig.llm.active == 2)
+    stop.set()
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    for hold in rig.llm.holds.values():
+        hold.set()
+    await asyncio.wait_for(task, 5)
+    assert rig.store.run(second.id).state == "no_change"
+
+async def test_the_loop_cancelled_cancels_every_run_in_flight(tmp_path):
+    rig = Rig(tmp_path, texts=[RESULT, RESULT], limit=2, builds=2)
+    rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    rig.llm.holds = {0: asyncio.Event(), 1: asyncio.Event()}
+    task = asyncio.create_task(rig.runner.loop(asyncio.Event()))
+    await _until(lambda: rig.llm.active == 2)
+    task.cancel()                                          # the daemon's shutdown, past its grace
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert rig.llm.active == 0 and [run.state for run in rig.store.in_states(("running",))] == ["running"] * 2
+
+async def test_a_shorter_wait_another_job_meets_later_never_cuts_the_limits_wait_short(tmp_path):
+    rig = Rig(tmp_path, texts=[QuotaExhaustedError("limit", retry_at=IN_TWO_HOURS), LOGIN], limit=2, builds=2)
+    second = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    rig.llm.holds = {1: asyncio.Event()}                   # the second run's login fails after the first's limit
+    [first] = rig.store.runs_for_ticket("acme/app", "ACME-1")
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await _until(lambda: rig.store.run(first.id).state == "deferred")
+    rig.llm.holds[1].set()
+    await _until(lambda: rig.store.run(second.id).state == "deferred")
+    stop.set(); await asyncio.wait_for(task, 5)
+    rig.clock.advance(minutes=15)                          # the login's backoff is over, the limit is not
+    assert rig.runner.next_run() is None
+    rig.clock.advance(hours=1, minutes=45)
+    assert rig.runner.next_run() is not None
+
+async def test_a_job_that_raises_before_it_takes_its_run_does_not_start_again_at_once(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, idle_seconds=60)
+    [run] = rig.store.in_states(("queued",))
+    claims = []
+
+    def locked(*args, **kwargs):
+        claims.append(args)
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(rig.store, "claim", locked)
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await asyncio.sleep(0.1)
+    stop.set(); await asyncio.wait_for(task, 5)
+    assert len(claims) == 1 and rig.runner.next_run() is None
+    rig.clock.advance(seconds=60)                          # one idle wait on, it is tried again
+    assert rig.runner.next_run().id == run.id
+
+
+# --- the build slot: taken by the session's builds, not by its turns ---
+
+SLOT_SOCKET = Path("/tmp/cleave-test/build-slot.sock")
+GRADLE = {"test": "./gradlew test", "lint": "./gradlew detekt"}
+
+
+def _hooks_of(call):
+    settings = Path(call["extra_args"][call["extra_args"].index("--settings") + 1])
+    hooks = json.loads(settings.read_text()).get("hooks", {}).get("PreToolUse", [])
+    return [hook["command"] for group in hooks if group["matcher"] == "Bash" for hook in group["hooks"]]
+
+async def test_with_the_slot_served_a_turn_holds_none_and_its_builds_take_it(tmp_path):
+    rig = Rig(tmp_path, texts=[RESULT], gates=GRADLE, slot_socket=SLOT_SOCKET)
+    rig.llm.on_call = lambda: rig.seen.append(rig.slot.locked())
+    run = await rig.go()
+    assert run.state == "no_change" and rig.seen == [False]
+    assert _hooks_of(rig.llm.calls[0]) == [hook_command(SLOT_SOCKET, ["gradlew"])]
+
+@pytest.mark.parametrize("socket, serving, gates", [(None, False, GRADLE), (SLOT_SOCKET, False, GRADLE),
+                                                    (SLOT_SOCKET, True, {})])
+async def test_without_the_slot_served_or_a_build_tool_known_a_turn_holds_the_slot(tmp_path, socket, serving,
+                                                                                     gates):
+    rig = Rig(tmp_path, texts=[RESULT], gates=gates, slot_socket=socket)
+    if socket is not None:
+        rig.runner._build_slot.serving = serving              # its start failed, or it was closed
+    rig.llm.on_call = lambda: rig.seen.append(rig.slot.locked())
+    await rig.go()
+    assert rig.seen == [True] and _hooks_of(rig.llm.calls[0]) == []
+
+async def test_with_the_slot_served_turns_of_runs_go_on_at_once_in_one_slot(tmp_path):
+    rig = Rig(tmp_path, texts=[RESULT, "ACME-2 | no app fix | needs user: no"], gates=GRADLE,
+              slot_socket=SLOT_SOCKET, limit=2, builds=1)
+    second = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    rig.llm.holds = {0: asyncio.Event(), 1: asyncio.Event()}
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await _until(lambda: rig.llm.active == 2)
+    assert rig.llm.active == 2
+    for hold in rig.llm.holds.values():
+        hold.set()
+    await _until(lambda: rig.store.run(second.id).state == "no_change")
+    stop.set(); await asyncio.wait_for(task, 5)
+    assert rig.llm.peak == 2 and not rig.slot.locked()
+
+async def test_the_loops_flush_sends_a_run_as_stored_not_as_it_was_listed(tmp_path):
+    # Y's job was at work when the loop listed the outboxes; while X's message went out, Y's job sent m1, queued m2
+    # and ended. The loop sends m2 alone: m1 is not sent again, and m2 is not dropped unsent.
+    rig = Rig(tmp_path)
+    [x] = rig.store.in_states(("queued",))
+    y = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    x.outbox = [{"text": "x note", "buttons": False}]; rig.store.save(x, NOW)
+    y.outbox = [{"text": "m1", "buttons": False}]; rig.store.save(y, NOW)
+    rig.runner._jobs[y.id] = (None, y)
+
+    def y_job_sends_and_ends():
+        if y.id in rig.runner._jobs:
+            del rig.runner._jobs[y.id]
+            stored = rig.store.run(y.id)
+            stored.outbox = [{"text": "m2", "buttons": False}]
+            rig.store.save(stored, NOW)
+
+    rig.notifier.during = y_job_sends_and_ends
+    await rig.runner.flush_outbox()
+    assert [m.text for m in rig.notifier.sent if m.text in ("m1", "m2")] == ["m2"]
+    assert rig.store.run(y.id).unsent == 0
+
+async def test_a_run_prepared_while_another_runs_session_works_leaves_the_checkout_where_it_is(tmp_path):
+    rig = Rig(tmp_path, texts=[RESULT, "ACME-2 | no app fix | needs user: no", "ACME-3 | no app fix | needs user: no"],
+              limit=3, builds=3)
+    second = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    rig.llm.holds = {0: asyncio.Event()}
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await _until(lambda: rig.store.run(second.id).state == "no_change")
+    third = rig.add_run("ACME-3", (T0 + timedelta(minutes=2)).isoformat()); rig.runner.wake()
+    await _until(lambda: rig.store.run(third.id).state == "no_change")
+    rig.llm.holds[0].set()
+    stop.set(); await asyncio.wait_for(task, 5)
+    # The first two start together: the first moves it and holds it from its prepare on; the third starts while
+    # the first's session works.
+    assert [c for c in rig.checkout.calls if isinstance(c, str) and c.startswith("prepare")] == [
+        "prepare", "prepare without a move", "prepare without a move"]
+
+async def test_a_run_taken_with_its_session_keeps_the_checkout_from_moving(tmp_path):
+    rig = Rig(tmp_path, texts=[RESULT, "ACME-2 | no app fix | needs user: no"], limit=2, builds=2)
+    [first] = rig.store.in_states(("queued",))
+    first.session_id, first.session_started = "sid-1", True     # approved after a stop: no prepare again
+    rig.store.save(first, NOW)
+    second = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    rig.llm.holds = {0: asyncio.Event()}
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await _until(lambda: rig.store.run(second.id).state == "no_change")
+    rig.llm.holds[0].set()
+    stop.set(); await asyncio.wait_for(task, 5)
+    assert [c for c in rig.checkout.calls if isinstance(c, str) and c.startswith("prepare")] == [
+        "prepare without a move"]
+
+async def test_a_turn_whose_builds_wait_for_the_slot_gets_longer_bash_timeouts(tmp_path):
+    slotted = Rig(tmp_path / "a", texts=[RESULT], gates=GRADLE, slot_socket=SLOT_SOCKET)
+    await slotted.go()
+    assert {k: slotted.llm.calls[0]["env"][k] for k in SLOTTED_BASH_TIMEOUTS} == SLOTTED_BASH_TIMEOUTS
+    holding = Rig(tmp_path / "b", texts=[RESULT], gates=GRADLE)
+    await holding.go()
+    assert holding.llm.calls[0]["env"]["BASH_DEFAULT_TIMEOUT_MS"] == "900000"
+
+
+async def test_a_run_prepared_during_anothers_host_facts_leaves_the_checkout_where_it_is(tmp_path):
+    # The first run's prepare is done and it reads the host facts (the forge's open PRs) when the second prepares:
+    # the first's session starts right after, so the second must not move the checkout.
+    rig = Rig(tmp_path, texts=[RESULT, "ACME-2 | no app fix | needs user: no"], limit=2, builds=2)
+    facts = asyncio.Event()
+    real = rig.vcs.open_prs_for_key
+
+    async def slow_prs(key):
+        if key == "ACME-1":
+            await facts.wait()
+        return await real(key)
+
+    rig.vcs.open_prs_for_key = slow_prs
+    second = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await _until(lambda: rig.store.run(second.id).state == "no_change")
+    facts.set()
+    stop.set(); await asyncio.wait_for(task, 5)
+    assert [c for c in rig.checkout.calls if isinstance(c, str) and c.startswith("prepare")] == [
+        "prepare", "prepare without a move"]

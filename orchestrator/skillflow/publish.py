@@ -63,7 +63,7 @@ class PublishSteps:
     async def _gates_again(self, repo: SkillRepo, run: SkillRun) -> None:
         """The gates step of a run taken up again. The tree is checked first: a fix turn that did not end ok, or a
         hand, may have changed it since. Approve gives gates that still failed their rounds again."""
-        if not self._from_deferred:
+        if run.id not in self._from_deferred:
             run.gate_round = 0
         await self._check_commit(repo, run, "")
 

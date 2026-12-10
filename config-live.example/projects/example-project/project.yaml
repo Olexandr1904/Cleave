@@ -35,6 +35,7 @@ telegram:
   # when that has none).
   # language: "uk"
 
+# How many of the project's tickets work at once (the skill runs the scan queues and the runner works); 3 when unset.
 parallelism:
   max_concurrent_tickets: 3
 

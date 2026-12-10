@@ -267,7 +267,8 @@ class TrackerConfig:
 
 @dataclass
 class ParallelismConfig:
-    max_concurrent_tickets: int = 7
+    # How many of the project's skill runs the scan keeps in the queue and the runner works at once.
+    max_concurrent_tickets: int = 3
 
 
 # --- VCS config (repo-level) ---

@@ -1330,3 +1330,25 @@ async def test_with_the_slot_served_turns_of_runs_go_on_at_once_in_one_slot(tmp_
     await _until(lambda: rig.store.run(second.id).state == "no_change")
     stop.set(); await asyncio.wait_for(task, 5)
     assert rig.llm.peak == 2 and not rig.slot.locked()
+
+async def test_the_loops_flush_sends_a_run_as_stored_not_as_it_was_listed(tmp_path):
+    # Y's job was at work when the loop listed the outboxes; while X's message went out, Y's job sent m1, queued m2
+    # and ended. The loop sends m2 alone: m1 is not sent again, and m2 is not dropped unsent.
+    rig = Rig(tmp_path)
+    [x] = rig.store.in_states(("queued",))
+    y = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    x.outbox = [{"text": "x note", "buttons": False}]; rig.store.save(x, NOW)
+    y.outbox = [{"text": "m1", "buttons": False}]; rig.store.save(y, NOW)
+    rig.runner._jobs[y.id] = (None, y)
+
+    def y_job_sends_and_ends():
+        if y.id in rig.runner._jobs:
+            del rig.runner._jobs[y.id]
+            stored = rig.store.run(y.id)
+            stored.outbox = [{"text": "m2", "buttons": False}]
+            rig.store.save(stored, NOW)
+
+    rig.notifier.during = y_job_sends_and_ends
+    await rig.runner.flush_outbox()
+    assert [m.text for m in rig.notifier.sent if m.text in ("m1", "m2")] == ["m2"]
+    assert rig.store.run(y.id).unsent == 0

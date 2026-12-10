@@ -2,6 +2,7 @@
 worktree per ticket, and every git call Cleave itself makes there and in its courier."""
 from __future__ import annotations
 
+import asyncio
 import re
 import shutil
 from contextlib import suppress
@@ -102,7 +103,10 @@ class SkillCheckout:
     ssh), so the forge token never meets that file. The fetch and the push run in the courier, a bare
     repository next to the checkout whose config Cleave wrote and which borrows the checkout's objects through
     alternates; token-less local calls move refs between the two. The token lives only in those two calls'
-    environment, never in a config file, and the origin URL in .git/config is left as the operator set it."""
+    environment, never in a config file, and the origin URL in .git/config is left as the operator set it.
+
+    Runs of several tickets work at once: the git calls that move the checkout or its refs, or remake the courier
+    (prepare, push, remove_worktree), take turns under one lock."""
 
     def __init__(self, path: Path, url: str, base_branch: str, token: str, timeout: float = 300.0, *,
                  auth_user: str = "x-access-token"):
@@ -113,10 +117,15 @@ class SkillCheckout:
         self._auth_user = auth_user
         self._timeout = timeout
         self._courier = self.path.parent / (self.path.name + ".courier.git")
+        self._lock = asyncio.Lock()
 
     async def prepare(self) -> str:
         """Fetch every branch, move the checkout to origin/<base> detached, and return the base sha. Untracked
         files (local.properties, say) stay; local changes the new base would overwrite stop it."""
+        async with self._lock:
+            return await self._prepare()
+
+    async def _prepare(self) -> str:
         if not (self.path / ".git").exists():
             raise CheckoutError(f"the skill checkout is missing at {self.path}: "
                                 "clone it by hand (deploy/README.md)")
@@ -217,6 +226,10 @@ class SkillCheckout:
         the branch by name: one made on the branch since it was judged stays here. It reaches the forge from the
         courier, staged there as refs/skill/<branch> for the push only. The base branch is never pushed: refused
         before any git runs; a commit off the branch's history before anything reaches the forge."""
+        async with self._lock:
+            await self._push(branch, sha)
+
+    async def _push(self, branch: str, sha: str) -> None:
         if branch == self.base_branch:
             raise CheckoutError(f"{branch} is the base branch, which Cleave never pushes")
         # A full id only: a short one, HEAD or a branch name could name another commit by the time git reads it.
@@ -253,6 +266,10 @@ class SkillCheckout:
     async def remove_worktree(self, worktree: Path) -> str:
         """Remove the worktree: "" once removed or when none is registered there, else why not. A worktree git
         refuses to remove (changes, untracked files) is left as it is."""
+        async with self._lock:
+            return await self._remove_worktree(worktree)
+
+    async def _remove_worktree(self, worktree: Path) -> str:
         try:
             if await self._has_worktree(worktree):
                 await self._git("worktree remove", ["worktree", "remove", str(worktree)], self.path)

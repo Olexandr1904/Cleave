@@ -168,17 +168,27 @@ class FakeTracker:
 class FakeLLM:
     """execute_in_workspace records its keyword arguments and answers the next text as a response (an LLMResponse
     as it is), or raises the next exception; on_call runs inside the call, after_call[i] once call i has its
-    answer."""
+    answer. holds[i]: call i waits for that event before it answers; `active` counts the calls under way, `peak`
+    the most at once."""
 
     def __init__(self, items):
         self.items, self.calls, self.on_call, self.after_call = list(items), [], None, {}
+        self.holds, self.active, self.peak = {}, 0, 0
 
     async def execute_in_workspace(self, **kwargs):
         self.calls.append(kwargs)
+        index = len(self.calls) - 1
         if self.on_call:
             self.on_call()
-        item = self.items.pop(0)
-        if hook := self.after_call.get(len(self.calls) - 1):
+        item = self.items.pop(0)   # the answer of the call's own turn: calls held at once answer in call order
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        try:
+            if (hold := self.holds.get(index)) is not None:
+                await hold.wait()
+        finally:
+            self.active -= 1
+        if hook := self.after_call.get(index):
             hook()
         if isinstance(item, BaseException):
             raise item
@@ -229,12 +239,13 @@ class Rig:
     local time 12:22."""
 
     def __init__(self, tmp_path, mode="auto", texts=(), idle_seconds=0.01, gates=None, gate_rounds=2,
-                 language_of=None, translator=None, standalone=False, cleave=False, live=False):
+                 language_of=None, translator=None, standalone=False, cleave=False, live=False, limit=None,
+                 builds=1, slot_socket=None):
         conn = connect(tmp_path / "reviewer.db")
         self.store, self.switches = SkillStore(conn), Switches(conn)
         self.switches.set("tickets", "running")          # paused on a first boot
         self.clock, self.mode, self.failing, self.events, self.seen = Clock(T0), mode, set(), [], []
-        self.slot = asyncio.Semaphore(1)
+        self.slot = asyncio.Semaphore(builds)
         self.checkout = FakeCheckout(tmp_path / "skill" / "app", self.slot)
         self.vcs, self.llm, self.tracker, self.standalone = FakeVcs(), FakeLLM(texts), FakeTracker(), standalone
         self.worktree = self.checkout.path / "worktrees" / "ACME-1"
@@ -275,7 +286,9 @@ class Rig:
             secret_paths=[tmp_path / ".env"], event_bus=self, now=self.clock.now, environ=self.environ,
             idle_seconds=idle_seconds, tracker_for=lambda project_id: self.tracker if project_id == "acme" else None,
             **({} if language_of is None else {"language_of": language_of}),
-            **({"plugin_source": self.plugin_source} if cleave else {}))
+            **({"plugin_source": self.plugin_source} if cleave else {}),
+            **({} if limit is None else {"limit_of": lambda project_id: limit}),
+            **({} if slot_socket is None else {"build_slot": SimpleNamespace(path=slot_socket, serving=True)}))
         self.add_run("ACME-1", NOW, summary="Login crashes",
                      facts={"assignee": "Ann", "status": "To Do", "staged_branch": "feature/ACME-1-acme-1"})
         self.gate_seen = []

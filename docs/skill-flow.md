@@ -153,7 +153,7 @@ It reports only a defect that would make the change wrong or the plan impossible
 
 - **Where its skill comes from.** The reader loads Cleave's plugin as it is in Cleave's checkout (`plugins/cleave/`), not the run's copy, so a change of `review-plan` (a commit there) reaches the next reader without a restart. A run's copy never holds `review-plan` ([Cleave's skills](#cleaves-skills)), so the author's session cannot run the reader's method on its own plan. A run prepared before Cleave had the reader is reviewed all the same.
 - **Where and how long.** It runs in the skill checkout, on the run's model and the repo's `skill_flow.effort`, for at most 30 minutes and 200 turns. A reader that runs out of time fails. While the reader works (up to 30 minutes, twice that when its first session fails and a second one runs) no message goes out to you: the run shows as `running`.
-- **No build slot.** It builds nothing, so it does not hold the build slot ([How a run goes](#how-a-run-goes)). The runner still works one run at a time, so the next queued run waits for the reader as it waits for a session turn.
+- **No build slot.** It builds nothing, so it does not hold the build slot ([How a run goes](#how-a-run-goes)). It counts as its run's place among the project's runs at work, as a session turn does.
 - **Its cost.** Its cost, turns and tokens are added to the run's, and `reader_cost_usd` in the run's data holds the readers' share of its `cost_usd`.
 - **Its files.** Its settings file, progress lines and raw output are in `reader/` in the run's directory ([Where things live on the host](#where-things-live-on-the-host)). What it may do is in [Security](#security).
 
@@ -166,7 +166,7 @@ The review is a step of the run, `review`, between the turn that ended in the st
    - With no findings, you get the stop as the author sent it, with `Plan review: no findings.`
    - A reader that fails, whose answer Cleave cannot read, or whose answer cannot be written to `PLAN_REVIEW.md`, is run once more. Each such reader leaves a warning in the daemon's log with what happened: the session's error, or the start of the answer that could not be read. When the second fails too, you get the stop as the author sent it, with `Plan review: not made — <reason>. This plan was not checked by a reader.` (its forms are in [What you see](#what-you-see)). A broken reader never holds the run.
    - A usage limit or a failing `claude` login defers the run, as a turn's does ([What parks a run](#what-parks-a-run)); when the run is due, the reader starts again.
-3. **The author answers, once.** With findings, Cleave resumes the author's session with one message. It says that the message is Cleave's, not yours, that it answers and approves nothing, and that the session writes no code and makes no branch and no worktree. For each finding the session first tries to refute it from the code, then changes the plan in the notes directory or rejects the finding with its reason. It ends the turn with one line per finding (`1: fixed — …` or `1: rejected — …`), a line `---`, and its stop message again, for the plan as it now is. This is an ordinary turn of the session, in the build slot: its usage counts, a limit defers the run, and a failed turn stops it.
+3. **The author answers, once.** With findings, Cleave resumes the author's session with one message. It says that the message is Cleave's, not yours, that it answers and approves nothing, and that the session writes no code and makes no branch and no worktree. For each finding the session first tries to refute it from the code, then changes the plan in the notes directory or rejects the finding with its reason. It ends the turn with one line per finding (`1: fixed — …` or `1: rejected — …`), a line `---`, and its stop message again, for the plan as it now is. This is an ordinary turn of the session: its usage counts, a limit defers the run, and a failed turn stops it.
 4. **You get the message.** Cleave splits the answer at the `---` line: the lines above it are the answers (an answer line may sit behind a list marker, `- 1: fixed — …`), and what follows is the session's message, read as any turn's end. The plan as the author left it is not read again: it counts as reviewed.
 
 The session's message decides which message you get:
@@ -265,7 +265,7 @@ The scan takes no ticket that has one of the following under **any repo of its p
 - **A skip**: a row of the table `skill_skips` in `reviewer.db` for the ticket. The scan never takes a ticket that has one. It records one for a ticket with Cleave's PR comment (below). The skips it recorded for the tickets the staged flow had worked (reason `worked by the staged flow`), before that flow was deleted, still hold.
 - **Cleave's PR comment**: a comment that begins `PR opened: ` or `Pipeline complete. PR ready for merge: `, as Cleave's own do (step 2 above; a human comment that quotes the text further down does not count). The ticket gets a skip, logged `Skill scan: ACME-1 skipped (acme/app): the ticket has Cleave's PR comment`.
 
-**The queue.** The scan stops taking for a project once the project's runs that still need the runner (`queued`, `running`, `gates` or `deferred`, of all its repos) number its `parallelism.max_concurrent_tickets` (`project.yaml`). Only those count: a run parked for you (`waiting`, `stopped`, `interrupted`) holds no place, since a stop you have not answered yet would otherwise hold back every new ticket of the project. The runner still works one run at a time; the limit says how many runs wait for it.
+**The queue.** The scan stops taking for a project once the project's runs that still need the runner (`queued`, `running`, `gates` or `deferred`, of all its repos) number its `parallelism.max_concurrent_tickets` (`project.yaml`). Only those count: a run parked for you (`waiting`, `stopped`, `interrupted`) holds no place, since a stop you have not answered yet would otherwise hold back every new ticket of the project. The same limit says how many of the project's runs the runner works at once ([How a run goes](#how-a-run-goes)). It is 3 when `project.yaml` does not set it.
 
 **Every page.** The Jira poll reads every page of Jira's answer, 50 tickets a page, at most 20 pages; when Jira still offers a page after that, the log says `Jira poll stopped at page 20 although Jira offered another: <n> issues read`. The scan takes each ticket once, so a ticket only a later page holds would otherwise never be taken.
 
@@ -366,13 +366,19 @@ The PR is a merge request: opened ready and titled as on GitHub, found by its so
 
 ## How a run goes
 
-The runner takes one run at a time, the oldest first, for every served repo. A queued run starts only when:
+The runner works several runs at once, each in a task of its own, and takes them the oldest first, for every served repo. A queued run starts only when:
 
+- fewer of its project's runs are at work than the project's `parallelism.max_concurrent_tickets` (3 when unset; a change to the `project.yaml` of a project the daemon has loaded counts after a restart);
+- no other run of its ticket is at work: a ticket's runs share its worktree;
 - tickets are running both globally and for the repo (`tickets pause` or `tickets pause app` holds the repo's runs; a run already working goes on until it parks);
 - the `claude` login and the repo's forge token are not failing their credential checks;
 - no usage-limit or login wait is on.
 
-At start the runner waits for the first round of credential checks (two minutes at most). A session turn and a gate command hold the daemon's build slot (`defaults.max_parallel_builds`) while they run, and release it between turns. A session turn holds it for as long as the turn runs, up to `timeout_seconds`.
+Each ticket works in a worktree of its own, off `origin/<base>`, which its session makes at `worktree_dir`; once the PR stands the worktree is removed ([Where things live on the host](#where-things-live-on-the-host)). The runs share the skill checkout: Cleave's git calls that move it or its refs (prepare, push, the removal of a worktree) take turns. While another run of the repo has its session, whose session may read and run git in the checkout, a prepare fetches only and leaves the checkout where it is: the new ticket's worktree still starts from the fetched `origin/<base>`, but the checkout itself may hold an older base.
+
+At start the runner waits for the first round of credential checks (two minutes at most). Builds take the daemon's build slot (`defaults.max_parallel_builds`), so runs at work at once do not build at once beyond it. A gate command holds the slot while it runs. A session turn holds none: a `PreToolUse` hook in Cleave's settings file for the session puts a wait for the slot in front of each Bash command that names a program the repo's gate commands start (`gradlew` for `./gradlew test`), and the slot goes back when that command's shell ends. The wait counts against the command's Bash timeout, so such a session gets longer ones: 60 minutes by default and 90 at most, instead of 15 and 25. The wait asks the daemon over a Unix socket (`build-slot.sock` in the skill directory). Where the socket is not served, or no gate command names a program, a session turn holds the slot for as long as it runs, up to `timeout_seconds`, as before. This is resource scheduling, not a guard: a build run under another name only costs memory.
+
+A usage limit or a failing login that one run meets holds every run's next start; the runs already at work go on until they meet it too.
 
 **Prepare.** Cleave fetches every branch from the forge, moves the checkout to `origin/<base>` (detached, never forced: local changes that the move would overwrite stop the run; other local changes and untracked files are carried along), checks `required_files` and `build_env`, writes the ticket's files to `<notes_dir>/ticket/` (an earlier copy there is replaced), for a run of a Cleave skill makes the run's copy of Cleave's plugin with the repo's environment file in it ([Cleave's skills](#cleaves-skills)), and reads the host facts: the other branches and open PRs that carry the ticket key. A branch name or PR title carries the key as a whole key, in any case: not right after a letter or digit and not followed by a digit, so `ACME-1` is in `feature/ACME-1-login`, `acme-1-fix` and `(ACME-1)`, but not in `XACME-1-login` or `ACME-10`.
 
@@ -553,11 +559,13 @@ Everything is under the directory of `reviewer.db`: `~/CleaveData/reviewer/` by 
                                        PR_DESCRIPTION.md
       .claude/worktrees/ACME-1/        worktree_dir: the ticket's worktree, made by the skill
     repos/acme/app.courier.git/        Cleave's courier
+    build-slot.sock                    the build slot the sessions' builds wait for (served by the daemon)
     runs/<run id>/
       ticket/                          the ticket's files as they were at intake
       plugin/                          a run of a Cleave skill: its copy of Cleave's plugin, with the
                                        repo's environment file at skills/fix-this/environment.md
-      session/settings.json            the deny rules the session runs with (and, in manual mode, the hook)
+      session/settings.json            the deny rules the session runs with, the build-slot hook (and, in
+                                       manual mode, the hook that refuses a skill its unattended mode)
       session/progress.log             every turn's progress lines
       session/stream-<n>.jsonl         the CLI's raw output of turn n
       reader/settings.json             the plan reader's sandbox and deny rules

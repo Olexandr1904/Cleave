@@ -1,6 +1,6 @@
 # tests/unit/test_skillflow_checkout.py
 from __future__ import annotations
-import base64, shutil, subprocess
+import asyncio, base64, shutil, subprocess
 from pathlib import Path
 import pytest
 from integrations.base.ticket_key import carries_key
@@ -774,3 +774,41 @@ async def test_head_is_the_worktrees_commit(repo, tmp_path):
     assert await co.head(wt) == git("rev-parse", "HEAD", cwd=wt)
     with pytest.raises(CheckoutError, match="git rev-parse failed"):
         await co.head(co.worktree(".claude/worktrees/ACME-9"))
+
+async def test_the_calls_that_move_the_checkout_take_turns(tmp_path, monkeypatch):
+    # Runs of several tickets work at once: a push must not remake the courier under a prepare's fetch.
+    co = SkillCheckout(tmp_path / "checkout", "file:///x", "develop", "tok")
+    held, entered = asyncio.Event(), []
+
+    async def prepare(move):
+        entered.append("prepare")
+        await held.wait()
+        return "sha"
+
+    async def push(branch, sha):
+        entered.append("push")
+
+    async def remove(worktree):
+        entered.append("remove_worktree")
+        return ""
+
+    monkeypatch.setattr(co, "_prepare", prepare)
+    monkeypatch.setattr(co, "_push", push)
+    monkeypatch.setattr(co, "_remove_worktree", remove)
+    first = asyncio.create_task(co.prepare())
+    others = [asyncio.create_task(co.push("ACME-1-fix", "0" * 40)),
+              asyncio.create_task(co.remove_worktree(tmp_path / "wt"))]
+    await asyncio.sleep(0.05)
+    assert entered == ["prepare"]
+    held.set()
+    await asyncio.gather(first, *others)
+    assert entered == ["prepare", "push", "remove_worktree"]
+
+async def test_prepare_without_a_move_fetches_and_leaves_the_checkout_where_it_is(repo):
+    bare, work, co = repo
+    await co.prepare()
+    before = git("rev-parse", "HEAD", cwd=co.path)
+    sha = commit_and_push(work, "newer.txt")
+    assert await co.prepare(move=False) == sha
+    assert git("rev-parse", "HEAD", cwd=co.path) == before and not (co.path / "newer.txt").exists()
+    assert git("rev-parse", "refs/remotes/origin/develop", cwd=co.path) == sha

@@ -1035,6 +1035,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.dry_run:   # a dry run writes nothing
         setup_service.recover()
     skill_runner = None
+    skill_slot = None
     skill_intake = None
     skill_replies = None
     skill_actions = None
@@ -1058,9 +1059,11 @@ def main(argv: list[str] | None = None) -> int:
     if skill_repos:
         from functools import partial
 
+        from config.schemas import ParallelismConfig
         from dashboard.reviews_api import _jira_url
         from integrations.llm.claude_code_adapter import ClaudeCodeAdapter
         from orchestrator.skillflow.actions import SkillActions
+        from orchestrator.skillflow.build_slot import BuildSlotServer
         from orchestrator.skillflow.intake import SkillIntake
         from orchestrator.skillflow.models import ENDED_STATES, RUN_STATES
         from orchestrator.skillflow.replies import SkillReplies
@@ -1072,12 +1075,24 @@ def main(argv: list[str] | None = None) -> int:
         if live is not None:
             live.on_move("run", skill_chat.moved)
         skill_runs = skill_dir / "runs"
+        # A session's builds take the build slot over this socket, served from the start; while it is not
+        # served, a session turn holds the slot for as long as it runs.
+        skill_slot = BuildSlotServer(slot, skill_dir / "build-slot.sock")
+
+        def _parallel_limit(project_id: str) -> int:
+            """How many of the project's runs work at once: read from the live projects, so a hot reload
+            counts."""
+            project = projects.get(project_id)
+            parallelism = project.config.parallelism if project is not None else ParallelismConfig()
+            return parallelism.max_concurrent_tickets
+
         skill_runner = SkillRunner(
             skill_repos, skill_store, skill_chat, ClaudeCodeAdapter(),
             slot=slot, switches=switches,
             credential_failing=credential_health.failing, get_mode=mode_handler.get_mode,
             runs_dir=skill_runs, secret_paths=secret_paths, event_bus=event_bus,
             language_of=_scope_language, tracker_for=serving.tracker_for,
+            limit_of=_parallel_limit, build_slot=skill_slot,
         )
 
         # Runs only for the repos the runner serves: a repo skipped above, or one added by hot
@@ -1257,6 +1272,8 @@ def main(argv: list[str] | None = None) -> int:
         reviewer_tasks = _start_reviewer(
             reviewer, review_jobs, review_edits, ready=credential_health.first_round,
         )
+        if skill_slot is not None:
+            await skill_slot.start()   # a warning when it cannot be served
         skill_tasks = _start_skill(
             skill_runner, credential_health.first_round, scan=ticket_scan, assigned=assigned_poll,
         )
@@ -1371,6 +1388,8 @@ def main(argv: list[str] | None = None) -> int:
                 **reviewer_tasks,
                 **skill_tasks,
             }, timeout=5.0)
+            if skill_slot is not None:
+                skill_slot.close()
             if tg_active:
                 # A post cut short here stays `posting`: the next start announces it.
                 await reviewer_replies.aclose()

@@ -14,6 +14,7 @@ from integrations.llm.claude_code_adapter import BASH_TIMEOUT_DEFAULTS
 from orchestrator.reviewer.commands import NO_HOST_GIT_ENV
 from orchestrator.reviewer.session import _outcome, _secret_rules
 from orchestrator.safety_rules import HARD_SAFETY_RULES
+from orchestrator.skillflow.build_slot import HOOK_TIMEOUT
 
 SKILL_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep", "Bash", "Skill", "Agent", "TodoWrite")
 SKILL_MAX_TURNS = 1000            # the wall clock is the real limit
@@ -77,29 +78,34 @@ def skill_env(
     }
 
 
-def skill_settings_json(secret_paths: list[Path], *, interactive: bool) -> dict:
+def skill_settings_json(secret_paths: list[Path], *, interactive: bool, slot_hook: str = "") -> dict:
     """Cleave's own settings file for the session: the DENY rules and a Read deny for each secret; for a manual
-    run's session, the hook that refuses a skill its unattended mode. No sandbox: the session builds and needs the
+    run's session, the hook that refuses a skill its unattended mode; with `slot_hook` (build_slot.hook_command),
+    the hook that puts each Bash build in the host's build slot. No sandbox: the session builds and needs the
     host's toolchain."""
     settings: dict = {"permissions": {"deny": [*DENY, *(f"Read({s})" for s in _secret_rules(secret_paths))]}}
-    if interactive:
-        settings["hooks"] = _INTERACTIVE_HOOKS
+    pre_tool_use = [*(_INTERACTIVE_HOOKS["PreToolUse"] if interactive else [])]
+    if slot_hook:
+        pre_tool_use.append({"matcher": "Bash", "hooks": [
+            {"type": "command", "command": slot_hook, "timeout": HOOK_TIMEOUT}]})
+    if pre_tool_use:
+        settings["hooks"] = {"PreToolUse": pre_tool_use}
     return settings
 
 
 async def run_turn(
     llm, *, checkout_dir: Path, session_dir: Path, prompt: str, session_id: str, resume: bool, model: str,
     cfg: SkillFlowConfig, secret_paths: list[Path], env: dict[str, str], turn: int, interactive: bool,
-    plugin_dir: Path | None = None,
+    plugin_dir: Path | None = None, slot_hook: str = "",
 ) -> TurnOutcome:
     """Run one turn of the skill session and classify how it ended; never raises for a failed run. A failed
     --resume fails the turn: a cold start would drop the session's work so far. --strict-mcp-config without
     --mcp-config: no MCP server configured on the host loads. `plugin_dir`: the run's own copy of Cleave's plugin,
-    loaded on every turn, a resumed one too, for a run of a Cleave skill."""
+    loaded on every turn, a resumed one too, for a run of a Cleave skill. `slot_hook`: see skill_settings_json."""
     session_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     settings = session_dir / "settings.json"
-    settings.write_text(json.dumps(skill_settings_json(secret_paths, interactive=interactive), indent=2) + "\n",
-                        encoding="utf-8")
+    settings_json = skill_settings_json(secret_paths, interactive=interactive, slot_hook=slot_hook)
+    settings.write_text(json.dumps(settings_json, indent=2) + "\n", encoding="utf-8")
     try:
         response = await llm.execute_in_workspace(
             prompt=prompt,

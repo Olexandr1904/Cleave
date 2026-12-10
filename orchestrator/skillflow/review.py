@@ -138,7 +138,7 @@ class ReviewSteps:
                 self._warn(run, "reader %d's answer cannot be read: %s", number, " ".join(outcome.text.split())[:300])
             else:
                 run.deferrals = 0
-                self._from_deferred = False     # as after an ok turn: a new deferral in this job is told
+                self._from_deferred.discard(run.id)     # as after an ok turn: a new deferral in this job is told
                 try:
                     (notes / REVIEW_FILE).write_text(found.text, encoding="utf-8")
                     return found

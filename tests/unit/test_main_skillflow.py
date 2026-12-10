@@ -427,6 +427,11 @@ def test_main_wires_the_skill_flow(tmp_path, monkeypatch, capsys):
     assert chat is replies.args[1] and isinstance(chat._notifier, TelegramAdapter)
     kwargs = runner.kwargs
     assert isinstance(kwargs["slot"], asyncio.Semaphore)
+    # The sessions' builds wait for that same slot over the skill directory's socket.
+    assert kwargs["build_slot"]._slot is kwargs["slot"]
+    assert kwargs["build_slot"].path == tmp_path / "rv" / "skill" / "build-slot.sock"
+    # project.yaml sets no parallelism: 3 at once, as for a project the daemon does not know.
+    assert kwargs["limit_of"]("acme") == 3 and kwargs["limit_of"]("gone") == 3
     assert isinstance(kwargs["switches"], Switches)
     failing = kwargs["credential_failing"]
     assert isinstance(failing.__self__, CredentialHealth) and failing.__name__ == "failing"

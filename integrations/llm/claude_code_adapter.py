@@ -284,6 +284,7 @@ class ClaudeCodeAdapter(LLMInterface):
         raw_allowed_tools: list[str] | None = None,
         extra_args: list[str] | None = None,
         resume_fallback: bool = True,
+        idle_stall_seconds: float = 0,
     ) -> LLMResponse:
         """Execute a prompt with Claude Code in a specific workspace directory.
 
@@ -320,6 +321,10 @@ class ClaudeCodeAdapter(LLMInterface):
                 (e.g. "Bash(git diff:*)"), appended after the mapped
                 allowed_tools in the one --allowedTools value.
             extra_args: CLI flags inserted right after -p.
+            idle_stall_seconds: How long the stream may stay silent before a
+                result before the run counts as stalled and is killed; 0 =
+                IDLE_STALL_SECONDS. For a caller whose Bash commands may run
+                longer than that.
             resume_fallback: False = a failed --resume raises instead of
                 retrying as a cold start, for a caller whose session's
                 context is the work itself. Such a caller's first run of
@@ -346,6 +351,7 @@ class ClaudeCodeAdapter(LLMInterface):
             env=env,
             raw_allowed_tools=raw_allowed_tools,
             extra_args=extra_args,
+            idle_stall_seconds=idle_stall_seconds,
         )
         if not (resume and session_id):
             try:
@@ -465,6 +471,7 @@ class ClaudeCodeAdapter(LLMInterface):
         env: dict[str, str] | None = None,
         raw_allowed_tools: list[str] | None = None,
         extra_args: list[str] | None = None,
+        idle_stall_seconds: float = 0,
     ) -> LLMResponse:
         """Run claude CLI subprocess in stream-json mode.
 
@@ -475,6 +482,7 @@ class ClaudeCodeAdapter(LLMInterface):
         produces a clear "last activity at T-N seconds" trail. On timeout
         we dump the accumulated state to progress_log_path before raising.
         """
+        idle_stall_seconds = idle_stall_seconds or IDLE_STALL_SECONDS   # 0: the default, read at call time
         cmd = [self._claude_bin, "-p", *(extra_args or [])]
 
         # System text goes to --append-system-prompt, never into the user turn.
@@ -582,7 +590,7 @@ class ClaudeCodeAdapter(LLMInterface):
             _post_result_watchdog(
                 progress, progress_log_path, stop_event, kill_signal,
                 grace_seconds=POST_RESULT_IDLE_GRACE_SECONDS,
-                idle_stall_seconds=IDLE_STALL_SECONDS,
+                idle_stall_seconds=idle_stall_seconds,
                 task_grace_seconds=BACKGROUND_TASK_GRACE_SECONDS,
                 deadline_seconds=timeout,
             )
@@ -650,7 +658,7 @@ class ClaudeCodeAdapter(LLMInterface):
                     _write_progress(
                         progress_log_path,
                         f"stall kill: no result event, idle exceeded "
-                        f"{IDLE_STALL_SECONDS}s. "
+                        f"{idle_stall_seconds}s. "
                         f"turns_seen={progress.turns} tool_calls_seen={progress.tool_calls} "
                         f"events={progress.events_seen} "
                         f"last_event={progress.last_event_kind!r} "
@@ -725,7 +733,7 @@ class ClaudeCodeAdapter(LLMInterface):
                 f"stderr_tail_chars={len(stderr_str)}",
             )
             raise RuntimeError(
-                f"Claude Code CLI stalled: no activity for >{IDLE_STALL_SECONDS}s "
+                f"Claude Code CLI stalled: no activity for >{idle_stall_seconds}s "
                 f"with no result event (last_tool={progress.last_tool!r})"
             )
 

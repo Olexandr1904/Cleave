@@ -470,6 +470,21 @@ class TestWatchdogIdleStall:
         assert "stall" in str(exc_info.value).lower()
         assert proc.kill.called
 
+    async def test_a_callers_stall_limit_replaces_the_default(self):
+        # A skill session whose builds wait for the build slot stays silent longer than the default allows.
+        adapter = ClaudeCodeAdapter(model_provider=lambda: "claude-sonnet-4-5")
+        proc = _make_hanging_proc()
+        with patch("asyncio.create_subprocess_exec", return_value=proc), \
+             patch("integrations.llm.claude_code_adapter.IDLE_STALL_SECONDS", 3600), \
+             patch("integrations.llm.claude_code_adapter._WATCHDOG_POLL_SECONDS", 0.01), \
+             patch("os.killpg", side_effect=ProcessLookupError):
+            with pytest.raises(RuntimeError, match=r"no activity for >0.05s"):
+                await asyncio.wait_for(
+                    adapter.execute_in_workspace(prompt="test", cwd="/tmp", allowed_tools=["read_file"],
+                                                 idle_stall_seconds=0.05),
+                    timeout=5,
+                )
+
 
 class TestAddDir:
     @pytest.fixture

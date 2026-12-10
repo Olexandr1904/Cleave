@@ -14,7 +14,7 @@ from integrations.llm.claude_code_adapter import BASH_TIMEOUT_DEFAULTS
 from orchestrator.reviewer.commands import NO_HOST_GIT_ENV
 from orchestrator.reviewer.session import _outcome, _secret_rules
 from orchestrator.safety_rules import HARD_SAFETY_RULES
-from orchestrator.skillflow.build_slot import HOOK_TIMEOUT
+from orchestrator.skillflow.build_slot import HOOK_TIMEOUT, SLOTTED_IDLE_STALL_SECONDS
 
 SKILL_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep", "Bash", "Skill", "Agent", "TodoWrite")
 SKILL_MAX_TURNS = 1000            # the wall clock is the real limit
@@ -101,7 +101,8 @@ async def run_turn(
     """Run one turn of the skill session and classify how it ended; never raises for a failed run. A failed
     --resume fails the turn: a cold start would drop the session's work so far. --strict-mcp-config without
     --mcp-config: no MCP server configured on the host loads. `plugin_dir`: the run's own copy of Cleave's plugin,
-    loaded on every turn, a resumed one too, for a run of a Cleave skill. `slot_hook`: see skill_settings_json."""
+    loaded on every turn, a resumed one too, for a run of a Cleave skill. `slot_hook`: see skill_settings_json; with
+    it the stream may stay silent for SLOTTED_IDLE_STALL_SECONDS, as a build that waits for the slot keeps it."""
     session_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     settings = session_dir / "settings.json"
     settings_json = skill_settings_json(secret_paths, interactive=interactive, slot_hook=slot_hook)
@@ -123,6 +124,7 @@ async def run_turn(
             extra_args=["--settings", str(settings), "--strict-mcp-config",
                         *([] if plugin_dir is None else ["--plugin-dir", str(plugin_dir)])],
             progress_log_path=session_dir / "progress.log",
+            idle_stall_seconds=SLOTTED_IDLE_STALL_SECONDS if slot_hook else 0,
             raw_stream_path=session_dir / f"stream-{turn}.jsonl",
         )
     except Exception as e:

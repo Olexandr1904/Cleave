@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 import shutil
 import signal
 import socket
@@ -84,7 +85,7 @@ def test_the_hook_runs_a_build_behind_the_slot_wait_keeping_every_other_field():
                                                                     if k != "command"}
     wait, original = updated["command"].split("; ", 1)
     assert original == "./gradlew test"
-    assert wait == f"{sys.executable} -I {SCRIPT} wait '/tmp/cs 1/slot.sock'"
+    assert shlex.split(wait) == [sys.executable, "-I", str(SCRIPT), "wait", "/tmp/cs 1/slot.sock"]
 
 @pytest.mark.parametrize("payload", [
     {"tool_name": "Bash", "tool_input": {"command": "git status"}},
@@ -98,7 +99,7 @@ def test_the_hook_leaves_every_other_call_as_it_is(payload):
 
 def test_hook_command_names_the_socket_and_the_tools():
     command = hook_command(Path("/tmp/cs 1/slot.sock"), ["gradlew", "npm"])
-    assert command == f"{sys.executable} -I {SCRIPT} hook '/tmp/cs 1/slot.sock' gradlew npm"
+    assert shlex.split(command) == [sys.executable, "-I", str(SCRIPT), "hook", "/tmp/cs 1/slot.sock", "gradlew", "npm"]
 
 
 # --- the slot, taken over the socket ---
@@ -108,7 +109,7 @@ async def _shell(script: str) -> asyncio.subprocess.Process:
                                                 stderr=asyncio.subprocess.PIPE)
 
 def _wait(path: Path) -> str:
-    return f"{sys.executable} -I {SCRIPT} wait {path}"
+    return shlex.join([sys.executable, "-I", str(SCRIPT), "wait", str(path)])
 
 async def test_a_command_holds_the_slot_while_its_shell_lives(short_dir):
     slot, path = asyncio.Semaphore(1), short_dir / "slot.sock"
@@ -204,3 +205,10 @@ async def test_a_socket_path_too_long_is_not_served(tmp_path):
 def test_the_socket_is_named_by_its_absolute_path():
     # The wait runs in the session's shell, which works in another directory than the daemon.
     assert BuildSlotServer(asyncio.Semaphore(1), Path("build-slot.sock")).path == Path.cwd() / "build-slot.sock"
+
+
+def test_a_slotted_build_is_not_killed_as_a_stall_within_its_timeout():
+    # The waiting build prints nothing to the CLI's stream: the watchdog must outwait its longest timeout.
+    from orchestrator.skillflow.build_slot import SLOTTED_BASH_TIMEOUTS, SLOTTED_IDLE_STALL_SECONDS
+    default, ceiling = (int(SLOTTED_BASH_TIMEOUTS[k]) for k in ("BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS"))
+    assert default <= ceiling < SLOTTED_IDLE_STALL_SECONDS * 1000

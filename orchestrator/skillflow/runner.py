@@ -134,7 +134,7 @@ class SkillRunner(PublishSteps, ReviewSteps):
         self._woken = asyncio.Event()
         # The jobs at work, by run id: each its task and the run as it was taken.
         self._jobs: dict[str, tuple[asyncio.Task, SkillRun]] = {}
-        # The jobs whose run has its session, prepared before or by this job: its session may read and run git in
+        # The jobs whose run has its session (taken with it, or preparing it): its session may read and run git in
         # the skill checkout, so another run's prepare does not move it.
         self._in_checkout: set[str] = set()
         # Runs whose job raised before it took them, and when they may be tried again: one idle wait on, not at
@@ -401,6 +401,9 @@ class SkillRunner(PublishSteps, ReviewSteps):
         checkout, flow, key = repo.checkout, repo.cfg.skill_flow, run.ticket_id
         busy = any(self._jobs[run_id][1].scope == run.scope
                    for run_id in self._in_checkout if run_id != run.id and run_id in self._jobs)
+        # Reserved before the first await: a run prepared meanwhile must not move the checkout under this run's
+        # session, which starts once this prepare and the host facts are done.
+        self._in_checkout.add(run.id)
         try:
             await checkout.prepare(move=not busy)
             if missing := checkout.missing_files(flow.required_files):
@@ -438,7 +441,6 @@ class SkillRunner(PublishSteps, ReviewSteps):
         run.facts = {**run.facts, "other_branches": branches, "other_prs": prs}
         run.session_id, run.unattended, run.started_at = str(uuid4()), self._get_mode() == "auto", self._stamp()
         self._save(run)
-        self._in_checkout.add(run.id)
 
     def _prompt(self, repo: SkillRepo, run: SkillRun) -> tuple[str, bool]:
         """The work turn's prompt, and whether it resumes the session."""

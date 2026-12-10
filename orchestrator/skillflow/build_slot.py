@@ -31,6 +31,9 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 SCRIPT = Path(__file__).absolute()
+# The Bash timeouts of a session whose builds wait for the slot: the wait runs inside the command, so it counts
+# against the command's timeout, and another run's gates can hold the slot longer than the CLI's usual 15 minutes.
+SLOTTED_BASH_TIMEOUTS = {"BASH_DEFAULT_TIMEOUT_MS": str(60 * 60_000), "BASH_MAX_TIMEOUT_MS": str(90 * 60_000)}
 HOOK_TIMEOUT = 10                  # seconds: the hook only reads its input and answers
 _POLL = 0.5                        # seconds between two looks at the command's shell
 _WAITING = "Cleave: waiting for the host's build slot: another build is running."

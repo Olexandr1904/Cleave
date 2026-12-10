@@ -780,7 +780,7 @@ async def test_the_calls_that_move_the_checkout_take_turns(tmp_path, monkeypatch
     co = SkillCheckout(tmp_path / "checkout", "file:///x", "develop", "tok")
     held, entered = asyncio.Event(), []
 
-    async def prepare():
+    async def prepare(move):
         entered.append("prepare")
         await held.wait()
         return "sha"
@@ -803,3 +803,12 @@ async def test_the_calls_that_move_the_checkout_take_turns(tmp_path, monkeypatch
     held.set()
     await asyncio.gather(first, *others)
     assert entered == ["prepare", "push", "remove_worktree"]
+
+async def test_prepare_without_a_move_fetches_and_leaves_the_checkout_where_it_is(repo):
+    bare, work, co = repo
+    await co.prepare()
+    before = git("rev-parse", "HEAD", cwd=co.path)
+    sha = commit_and_push(work, "newer.txt")
+    assert await co.prepare(move=False) == sha
+    assert git("rev-parse", "HEAD", cwd=co.path) == before and not (co.path / "newer.txt").exists()
+    assert git("rev-parse", "refs/remotes/origin/develop", cwd=co.path) == sha

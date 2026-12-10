@@ -16,7 +16,7 @@ from integrations.llm.claude_code_adapter import CLIError, QuotaExhaustedError
 from integrations.llm.llm_interface import LLMResponse
 from orchestrator.skillflow import publish as publish_module
 from orchestrator.skillflow import runner as runner_module
-from orchestrator.skillflow.build_slot import hook_command
+from orchestrator.skillflow.build_slot import SLOTTED_BASH_TIMEOUTS, hook_command
 from orchestrator.skillflow.checkout import CheckoutError
 from orchestrator.skillflow.messages import parked_buttons
 from orchestrator.skillflow.prompts import CONTINUE, CUT_PREFIX
@@ -1352,3 +1352,43 @@ async def test_the_loops_flush_sends_a_run_as_stored_not_as_it_was_listed(tmp_pa
     await rig.runner.flush_outbox()
     assert [m.text for m in rig.notifier.sent if m.text in ("m1", "m2")] == ["m2"]
     assert rig.store.run(y.id).unsent == 0
+
+async def test_a_run_prepared_while_another_runs_session_works_leaves_the_checkout_where_it_is(tmp_path):
+    rig = Rig(tmp_path, texts=[RESULT, "ACME-2 | no app fix | needs user: no", "ACME-3 | no app fix | needs user: no"],
+              limit=3, builds=3)
+    second = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    rig.llm.holds = {0: asyncio.Event()}
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await _until(lambda: rig.store.run(second.id).state == "no_change")
+    third = rig.add_run("ACME-3", (T0 + timedelta(minutes=2)).isoformat()); rig.runner.wake()
+    await _until(lambda: rig.store.run(third.id).state == "no_change")
+    rig.llm.holds[0].set()
+    stop.set(); await asyncio.wait_for(task, 5)
+    # The first two start together: the first moves it, and has its session by the time the second prepares;
+    # the third starts while the first's session works.
+    assert [c for c in rig.checkout.calls if isinstance(c, str) and c.startswith("prepare")] == [
+        "prepare", "prepare without a move", "prepare without a move"]
+
+async def test_a_run_taken_with_its_session_keeps_the_checkout_from_moving(tmp_path):
+    rig = Rig(tmp_path, texts=[RESULT, "ACME-2 | no app fix | needs user: no"], limit=2, builds=2)
+    [first] = rig.store.in_states(("queued",))
+    first.session_id, first.session_started = "sid-1", True     # approved after a stop: no prepare again
+    rig.store.save(first, NOW)
+    second = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    rig.llm.holds = {0: asyncio.Event()}
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await _until(lambda: rig.store.run(second.id).state == "no_change")
+    rig.llm.holds[0].set()
+    stop.set(); await asyncio.wait_for(task, 5)
+    assert [c for c in rig.checkout.calls if isinstance(c, str) and c.startswith("prepare")] == [
+        "prepare without a move"]
+
+async def test_a_turn_whose_builds_wait_for_the_slot_gets_longer_bash_timeouts(tmp_path):
+    slotted = Rig(tmp_path / "a", texts=[RESULT], gates=GRADLE, slot_socket=SLOT_SOCKET)
+    await slotted.go()
+    assert {k: slotted.llm.calls[0]["env"][k] for k in SLOTTED_BASH_TIMEOUTS} == SLOTTED_BASH_TIMEOUTS
+    holding = Rig(tmp_path / "b", texts=[RESULT], gates=GRADLE)
+    await holding.go()
+    assert holding.llm.calls[0]["env"]["BASH_DEFAULT_TIMEOUT_MS"] == "900000"

@@ -368,7 +368,7 @@ The PR is a merge request: opened ready and titled as on GitHub, found by its so
 
 The runner works several runs at once, each in a task of its own, and takes them the oldest first, for every served repo. A queued run starts only when:
 
-- fewer of its project's runs are at work than the project's `parallelism.max_concurrent_tickets` (3 when unset; read on each take, so a hot reload of `project.yaml` counts at once);
+- fewer of its project's runs are at work than the project's `parallelism.max_concurrent_tickets` (3 when unset; a change to the `project.yaml` of a project the daemon has loaded counts after a restart);
 - no other run of its ticket is at work: a ticket's runs share its worktree;
 - tickets are running both globally and for the repo (`tickets pause` or `tickets pause app` holds the repo's runs; a run already working goes on until it parks);
 - the `claude` login and the repo's forge token are not failing their credential checks;

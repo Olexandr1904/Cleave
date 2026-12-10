@@ -9,7 +9,7 @@ import pytest
 from config.schemas import SkillFlowConfig
 from integrations.llm.claude_code_adapter import CLIError, QuotaExhaustedError
 from integrations.llm.llm_interface import LLMResponse
-from orchestrator.skillflow.build_slot import HOOK_TIMEOUT
+from orchestrator.skillflow.build_slot import HOOK_TIMEOUT, SLOTTED_IDLE_STALL_SECONDS
 from orchestrator.skillflow.session import (
     SKILL_MAX_TURNS, SKILL_TOOLS, MissingBuildVariable, run_turn, skill_env, skill_settings_json,
 )
@@ -183,3 +183,14 @@ async def test_a_missing_session_is_read_from_the_clis_own_error_text(tmp_path):
     error = CLIError("x", result_error="No conversation found with session ID: sid")
     out = await turn(FakeLLM([error]), tmp_path, resume=True)
     assert (out.kind, out.no_session) == ("failed", True)
+
+
+async def test_a_turn_with_the_slot_hook_may_stay_silent_longer(tmp_path):
+    llm = FakeLLM([Response("done"), Response("done")])
+    for hook in ("slot-hook", ""):
+        await run_turn(
+            llm, checkout_dir=tmp_path / "checkout", session_dir=tmp_path / "session", prompt="p",
+            session_id="sid", resume=False, model="claude-opus-5-5", cfg=SkillFlowConfig(), secret_paths=[],
+            env={"HOME": "/h"}, turn=1, interactive=False, slot_hook=hook,
+        )
+    assert [call["idle_stall_seconds"] for call in llm.calls] == [SLOTTED_IDLE_STALL_SECONDS, 0]

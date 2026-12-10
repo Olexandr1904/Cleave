@@ -1080,8 +1080,8 @@ def main(argv: list[str] | None = None) -> int:
         skill_slot = BuildSlotServer(slot, skill_dir / "build-slot.sock")
 
         def _parallel_limit(project_id: str) -> int:
-            """How many of the project's runs work at once: read from the live projects, so a hot reload
-            counts."""
+            """How many of the project's runs work at once, from the loaded projects: a project added by hot
+            reload has its own; a change to a loaded project's file counts after a restart."""
             project = projects.get(project_id)
             parallelism = project.config.parallelism if project is not None else ParallelismConfig()
             return parallelism.max_concurrent_tickets

@@ -1129,7 +1129,7 @@ async def test_the_projects_limit_is_read_for_each_run(tmp_path):
     await _until(lambda: rig.llm.active == 1)
     await asyncio.sleep(0.05)
     assert rig.store.run(second.id).state == "queued"
-    limits["acme"] = 2; rig.runner.wake()                  # a hot reload raised it
+    limits["acme"] = 2; rig.runner.wake()                  # the limit, as asked again, is higher
     await _until(lambda: rig.store.run(second.id).state == "no_change")
     rig.llm.holds[0].set()
     stop.set(); await asyncio.wait_for(task, 5)
@@ -1365,8 +1365,8 @@ async def test_a_run_prepared_while_another_runs_session_works_leaves_the_checko
     await _until(lambda: rig.store.run(third.id).state == "no_change")
     rig.llm.holds[0].set()
     stop.set(); await asyncio.wait_for(task, 5)
-    # The first two start together: the first moves it, and has its session by the time the second prepares;
-    # the third starts while the first's session works.
+    # The first two start together: the first moves it and holds it from its prepare on; the third starts while
+    # the first's session works.
     assert [c for c in rig.checkout.calls if isinstance(c, str) and c.startswith("prepare")] == [
         "prepare", "prepare without a move", "prepare without a move"]
 
@@ -1392,3 +1392,26 @@ async def test_a_turn_whose_builds_wait_for_the_slot_gets_longer_bash_timeouts(t
     holding = Rig(tmp_path / "b", texts=[RESULT], gates=GRADLE)
     await holding.go()
     assert holding.llm.calls[0]["env"]["BASH_DEFAULT_TIMEOUT_MS"] == "900000"
+
+
+async def test_a_run_prepared_during_anothers_host_facts_leaves_the_checkout_where_it_is(tmp_path):
+    # The first run's prepare is done and it reads the host facts (the forge's open PRs) when the second prepares:
+    # the first's session starts right after, so the second must not move the checkout.
+    rig = Rig(tmp_path, texts=[RESULT, "ACME-2 | no app fix | needs user: no"], limit=2, builds=2)
+    facts = asyncio.Event()
+    real = rig.vcs.open_prs_for_key
+
+    async def slow_prs(key):
+        if key == "ACME-1":
+            await facts.wait()
+        return await real(key)
+
+    rig.vcs.open_prs_for_key = slow_prs
+    second = rig.add_run("ACME-2", (T0 + timedelta(minutes=1)).isoformat())
+    stop = asyncio.Event()
+    task = asyncio.create_task(rig.runner.loop(stop))
+    await _until(lambda: rig.store.run(second.id).state == "no_change")
+    facts.set()
+    stop.set(); await asyncio.wait_for(task, 5)
+    assert [c for c in rig.checkout.calls if isinstance(c, str) and c.startswith("prepare")] == [
+        "prepare", "prepare without a move"]

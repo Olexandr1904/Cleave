@@ -125,7 +125,7 @@ The four most common host-config root causes:
 
 ## Project-creation & daemon-restart problems
 
-### "+ New Project" wizard fails at the setup step
+### "+ New organization" wizard fails at the setup step
 
 **Symptom:** The wizard reaches setup and Atlas reports `SETUP_FAILED` — e.g.
 "Agent did not produce project.yaml" or "validator tools not available / blocked

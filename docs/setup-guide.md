@@ -61,7 +61,7 @@ reviewer sessions pass their own settings file. Verify it's present:
 ls .claude/settings.json
 ```
 
-If it's missing (e.g. an old clone), the **+ New Project** wizard hangs at the
+If it's missing (e.g. an old clone), the **+ New organization** wizard hangs at the
 file-write stage.
 
 On a **dedicated host where the wizard's setup agent runs outside the repo
@@ -71,16 +71,24 @@ workspace base must be listed under `permissions.additionalDirectories` there �
 otherwise its writes are still blocked.
 
 **Git identity** — the skill session commits its change in the skill
-checkout's worktree. Git needs a name and email or `git commit` will refuse to
-run.
+checkout's worktree, and the reviewer commits an address job's fix. By default
+those commits are Cleave's: author `Cleave Bot <cleave@pipeline.local>`
+(`git.commit_author_name` / `git.commit_author_email`) and the session's
+`Co-Authored-By` line. With `git.cleave_attribution: false` (the dashboard's
+Settings view, the wizard's Organization step, or by hand in `global.yaml`,
+`project.yaml` or the repo's YAML: see
+[configuration-cascade](features/configuration-cascade.md#commit-attribution-2026-12-11))
+they carry the host's own git identity instead, and git needs a name and email
+there:
 
 ```bash
 git config --global user.name "Your Name"
 git config --global user.email "you@company.com"
 ```
 
-Per-checkout overrides also work (`git config user.email ...` inside
-the skill checkout).
+Cleave reads them from the host's global (or system) git config only; a
+per-checkout `git config user.email` is not read. Without them a run stops
+before its session, and the health check below names the missing one.
 
 **Git remote auth** — Cleave fetches and pushes with the repo's token from
 `.env`, through its own git calls; it needs no SSH key or credential helper.
@@ -211,6 +219,8 @@ for the full install/unload steps.
 2. Edit `project.yaml` with your Jira config — see `config-live.example/projects/example-project/project.yaml` as a reference
 3. Edit `repos/{your-repo-id}.yaml` with VCS, CI, and quality gate config — see `config-live.example/projects/example-project/repos/example-repo.yaml` as a reference
 4. Give the repo a `skill_flow` section ([docs/skill-flow.md](skill-flow.md#configuration)): a repo without one is loaded (its reviewer works) but Cleave takes none of its tickets. `/add-project`, run in a `claude` session in this checkout, writes the section, the environment file and the repo's YAML for you; then do the host steps in [deploy/README.md](../deploy/README.md#skill-flow-host-prerequisites)
+
+The dashboard's [+ New organization wizard](dashboard.md#-new-organization-wizard) sets up a new organization (a project) and its first repo, or adds a repo to one. Its Jira **trigger labels** are optional. Left empty, it writes `trigger_labels: []`, and the organization is [label-free](labels.md#a-label-free-organization): Cleave writes no label to its tickets and takes them only from the dashboard's To do column, so the wizard asks for no repo label (`tracker_label`), for the first repo or for any repo added later. A repo label given to a label-free organization is refused with `a label-free organization takes no repo label`. A Trello board still needs at least one trigger label. When another organization already reads the same Jira project (the same host and key), **Check Jira connection** notes it under the project key, `Organization <other> also reads <KEY>: your assigned tickets will be listed in both To do columns.`; the note does not stop the wizard.
 
 ### Key fields to customize per repo
 

@@ -103,6 +103,11 @@ test('prLink: the Reviews view when reviewer mode serves the repo, else the forg
   assert.equal(B.prLink(card({ pr_number: null })), null);
 });
 
+test('prLink: the Reviews link encodes the ids as the tree\'s hashes do, so a space or a % reaches the repo', () => {
+  assert.equal(B.prLink(card({ scope: 'my org/a%zz', pr_number: 7, pr_in_reviews: true })).href,
+    '#/reviews/my%20org/a%25zz');
+});
+
 test('cardHtml: the key and title link to the tracker, the lines, the buttons with the version, the last answer', () => {
   const html = B.cardHtml(card({ offers: ['approve', 'drop', 'reply'] }), { now: NOW, result: null });
   assert.match(html, /data-run-card="a1b2c3d4e5f6"/);

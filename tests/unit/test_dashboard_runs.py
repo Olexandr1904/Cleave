@@ -290,6 +290,31 @@ def test_take_cleans_its_keys(client_with_take, take):
     assert r.status_code == 200 and take.calls == [["ACME-1", "ACME-2"]]
 
 
+class ScopedTake(FakeTake):
+    async def __call__(self, keys, *, scope=None):
+        self.calls.append((keys, scope))
+        return self.answer
+
+
+def test_take_passes_one_scope(events, board, actions):
+    """Take again sends its card's scope with the key; the take gets it only when one was sent."""
+    take = ScopedTake()
+    c = TestClient(create_app(EventBus(), events, runs=board, run_actions=actions, run_take=take))
+    r = c.post("/api/runs/take", json={"keys": ["rtl-1"], "scope": "nayax/kds"})
+    assert r.status_code == 200 and take.calls == [(["RTL-1"], "nayax/kds")]
+
+
+def test_a_scope_with_two_keys_is_refused(client_with_take, take):
+    r = client_with_take.post("/api/runs/take", json={"keys": ["RTL-1", "RTL-2"], "scope": "nayax/kds"})
+    assert r.status_code == 400 and r.json() == {"error": "scope goes with one key"} and take.calls == []
+
+
+@pytest.mark.parametrize("scope", [5, ["nayax/kds"], {"project": "nayax"}])
+def test_a_scope_that_is_no_text_is_refused(client_with_take, take, scope):
+    r = client_with_take.post("/api/runs/take", json={"keys": ["RTL-1"], "scope": scope})
+    assert r.status_code == 400 and r.json() == {"error": "scope: a project's repo, as acme/app"} and take.calls == []
+
+
 def test_the_overview_says_whether_the_board_takes(events, store, actions):
     board = RunsBoard(store, actions, take_scopes=frozenset({"acme/app"}), now=lambda: T0)
     c = TestClient(create_app(EventBus(), events, runs=board, run_actions=actions, run_take=FakeTake()))

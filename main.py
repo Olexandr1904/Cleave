@@ -15,8 +15,11 @@ import sys
 from collections.abc import Awaitable, Coroutine, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    from orchestrator.skillflow.manual import ManualTake
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +184,7 @@ def _reviewer_contexts(
                 ),
                 allowed_links=_allowed_links(repo_cfg, project.config),
                 commit_author=(repo_cfg.git.commit_author_name, repo_cfg.git.commit_author_email),
+                cleave_attribution=repo_cfg.git.cleave_attribution,
             ))
     return contexts
 
@@ -331,10 +335,11 @@ async def _not_taken(keys: list[str]) -> dict[str, list[str]]:
 
 def _analyze_callback(
     intake, switches, *, projects: dict[str, LoadedProject], trackers: Mapping, skill_repos: list[SkillRepo],
+    runs: SkillStore | None = None,
 ) -> Callable:
     """The command handler's "analyze KEY": with a served repo, a ticket routed to a repo goes to the
     intake's entrance, under the tickets switches; every other key is refused (_not_taken), and every key
-    without a served repo."""
+    without a served repo. A label-free project's ticket goes to its latest run's repo, from `runs`."""
     if not skill_repos:
         return _not_taken
     from orchestrator.skillflow.manual import ManualTake
@@ -342,15 +347,17 @@ def _analyze_callback(
     return ManualTake(
         projects, trackers, intake, staged=_not_taken, is_running=_tickets_running(switches),
         paused_globally=lambda: switches.get("tickets") == "paused",
+        runs=runs, served=frozenset(repo.scope for repo in skill_repos),
     )
 
 
 def _board_take(
     intake, switches, *, projects: dict[str, LoadedProject], trackers: Mapping, skill_repos: list[SkillRepo],
-) -> Callable[[list[str]], Awaitable[dict[str, list[str]]]] | None:
+    runs: SkillStore | None = None,
+) -> ManualTake | None:
     """The dashboard board's take of tickets by key: a ticket routed to a repo goes to the intake's
     entrance, as "analyze KEY" takes it, under the same pauses; every other key is refused. None when
-    no repo is served."""
+    no repo is served. Its take_into is To do's Take in a label-free project."""
     if not skill_repos:
         return None
     from orchestrator.skillflow.manual import ManualTake
@@ -358,6 +365,7 @@ def _board_take(
     return ManualTake(
         projects, trackers, intake, staged=_not_taken, is_running=_tickets_running(switches),
         paused_globally=lambda: switches.get("tickets") == "paused",
+        runs=runs, served=frozenset(repo.scope for repo in skill_repos),
     )
 
 
@@ -1029,6 +1037,7 @@ def main(argv: list[str] | None = None) -> int:
         projects, vcs_adapters, skill_dir, dry_run=args.dry_run, telegram=notifier is not None,
         global_chat_id=global_chat_id, reviewed=_reviewed_scopes(reviewer_contexts),
     )
+    served_scopes = frozenset(repo.scope for repo in skill_repos)   # To do's take and poll, and the tree
     # The dashboard wizard's setups: one a restart cut is settled before the dashboard serves.
     setup_service = _setup_service(global_config, config_dir=args.config, skill_dir=skill_dir, llm=llm,
                                    read_model=_read_model, secret_paths=secret_paths)
@@ -1065,6 +1074,7 @@ def main(argv: list[str] | None = None) -> int:
         from orchestrator.skillflow.actions import SkillActions
         from orchestrator.skillflow.build_slot import BuildSlotServer
         from orchestrator.skillflow.intake import SkillIntake
+        from orchestrator.skillflow.labelfree import co_readers
         from orchestrator.skillflow.models import ENDED_STATES, RUN_STATES
         from orchestrator.skillflow.replies import SkillReplies
         from orchestrator.skillflow.runner import SkillRunner
@@ -1103,6 +1113,9 @@ def main(argv: list[str] | None = None) -> int:
             wake=skill_runner.wake, serves=served.__contains__,
             default_model=_read_model,
             project_repos=lambda project_id: projects[project_id].repos,
+            # The organizations on the same Jira project, one of the two label-free: one run between them.
+            co_readers=lambda project_id: [(other, projects[other].config.project.name or other)
+                                           for other in co_readers(projects, project_id)],
         )
         # The runs /status counts: every one not ended, a run with a PR among them.
         open_runs = partial(skill_store.in_states, tuple(s for s in RUN_STATES if s not in ENDED_STATES))
@@ -1121,21 +1134,17 @@ def main(argv: list[str] | None = None) -> int:
         # Telegram's command handler, so a daemon whose notifier is not Telegram's has them too.
         board_take = _board_take(
             skill_intake, switches, projects=projects, trackers=trackers, skill_repos=skill_repos,
+            runs=skill_store,
         )
-        # The To do column (the operator's assigned tickets Cleave does not take): read by its poll,
-        # taken through the board's take, so only where that take exists.
+        # The To do column (the operator's assigned tickets Cleave does not take): read by its poll
+        # (built with the label scan, below), taken through the board's take, so only where that take exists.
         if board_take is not None:
-            from orchestrator.skillflow.assigned import AssignedPoll, AssignedTake
+            from orchestrator.skillflow.assigned import AssignedTake
             from orchestrator.skillflow.assigned_store import AssignedStore
 
             assigned_store = AssignedStore(skill_conn)
-            served_skill = frozenset(repo.scope for repo in skill_repos)
             assigned_take = AssignedTake(projects, serving.tracker_for, assigned_store, board_take,
-                                         runs=skill_store, served=served_skill)
-            assigned_poll = AssignedPoll(
-                projects, serving.tracker_for, assigned_store, skill_store, served_skill,
-                interval_seconds=global_config.defaults.poll_interval_seconds,
-            )
+                                         runs=skill_store, served=served_scopes, take_into=board_take.take_into)
         reviewed = _reviewed_scopes(reviewer_contexts)
         skill_repo_of = {repo.scope: repo for repo in skill_repos}
 
@@ -1221,6 +1230,7 @@ def main(argv: list[str] | None = None) -> int:
                 get_trackers=lambda: dict(serving.trackers),
                 analyze_callback=_analyze_callback(
                     skill_intake, switches, projects=projects, trackers=trackers, skill_repos=skill_repos,
+                    runs=skill_store,
                 ),
                 # An empty allowlist locks the bot: no chat is admitted (docs/telegram.md, Allowlist).
                 allowed_chat_ids=allowed_chat_ids,
@@ -1242,13 +1252,21 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     # The label scan, for the served repos on skill; /status counts the last poll from its polls
-    # too.
+    # too, and from the To do poll's of a label-free project, which the scan never reads.
+    on_polled = command_handler.update_last_poll_time if command_handler is not None else None
     ticket_scan = _ticket_scan(
         skill_repos, skill_intake, skill_store, switches, projects=projects,
         tracker_for=serving.tracker_for,
         interval_seconds=global_config.defaults.poll_interval_seconds,
-        on_polled=command_handler.update_last_poll_time if command_handler is not None else None,
+        on_polled=on_polled,
     )
+    if assigned_store is not None:
+        from orchestrator.skillflow.assigned import AssignedPoll
+
+        assigned_poll = AssignedPoll(
+            projects, serving.tracker_for, assigned_store, skill_store, served_scopes,
+            interval_seconds=global_config.defaults.poll_interval_seconds, on_polled=on_polled or (lambda: None),
+        )
 
     print("  Daemon initialized. Starting main loop...")
 
@@ -1302,6 +1320,7 @@ def main(argv: list[str] | None = None) -> int:
             import uvicorn
 
             from dashboard.daemon_restart import build_restart_routes, supervised
+            from dashboard.tree_api import build_tree
             from orchestrator.setup.write import check_config
 
             def _restart_shutdown() -> None:
@@ -1321,6 +1340,8 @@ def main(argv: list[str] | None = None) -> int:
                 started_at=started_at,
                 served=lambda: dict(_skill_report),
             )
+            # The sidebar's tree reads the live projects: one hot reload adds shows, its repos not served.
+            reviewed_scopes = _reviewed_scopes(reviewer_contexts)
 
             app = create_app(
                 event_bus, event_store,
@@ -1345,6 +1366,7 @@ def main(argv: list[str] | None = None) -> int:
                 reviewer_actions=reviewer_actions,
                 reviewer_replies=reviewer_replies,
                 quiet_hours=quiet_hours,
+                tree=lambda: build_tree(projects, served_scopes, reviewed_scopes),
             )
             config = uvicorn.Config(
                 app, host=dash_config.host, port=dash_config.port,

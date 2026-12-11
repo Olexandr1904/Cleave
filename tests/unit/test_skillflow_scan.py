@@ -150,6 +150,16 @@ async def test_a_project_with_every_skill_repo_paused_is_not_polled(rig):
     await rig.cycle()
     assert (tracker.polls, rig.polled, rig.intake.calls) == (0, 0, [])
 
+async def test_a_label_free_project_is_not_polled(rig):
+    free = rig.add("nayax", repo("app"))
+    free.tickets = [ticket("RTL-1", labels=())]
+    rig.projects["nayax"].config.tracker.jira.trigger_labels = []
+    labelled = rig.add("acme", repo("app"))
+    labelled.tickets = [ticket("ACME-1")]
+    await rig.cycle()
+    assert (free.polls, labelled.polls, rig.polled) == (0, 1, 1)
+    assert rig.intake.offered == [("ACME-1", "acme/app")]
+
 async def test_a_paused_repo_is_left_while_its_neighbour_is_taken(rig):
     tracker = rig.add("acme", repo("app"), repo("api"))
     tracker.tickets = [ticket("ACME-1", "app"), ticket("ACME-2", "api")]

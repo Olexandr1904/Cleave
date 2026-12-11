@@ -875,9 +875,11 @@ class Posting:
             self._current(job.id)
             post = self._start(job, ReplyCommand("push", event=""), "push")
             root = self._work_dir / "push" / post.id
+            # With the repo's git.cleave_attribution off, no author: the commit carries the host's identity.
+            author = ctx.commit_author if ctx.cleave_attribution else None
             try:
                 sha = await ctx.clone.push_patch(number=number, head=job.head_sha, branch=branch, patch=patch,
-                                                 message=message, author=ctx.commit_author, worktree=root / "wt")
+                                                 message=message, author=author, worktree=root / "wt")
             except CloneError as e:
                 self._end(post, "failed", error=str(e))
                 return PostOutcome("failed", not_pushed_line(number, str(e)))

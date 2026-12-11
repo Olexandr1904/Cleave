@@ -327,3 +327,16 @@ async def test_board_poll_after_a_findings_push_keeps_the_job(tmp_path):
     for head in (HEAD, NEW):
         assert (poll(head).queue, poll(head).states) == ([], [])
     assert poll(OTHER).states == [(moved.id, "superseded", "new head")]
+
+
+# --- git.cleave_attribution ---
+
+async def test_with_the_switch_off_the_commit_is_left_to_the_host_identity(tmp_path):
+    rig = Rig(tmp_path)
+    rig.ctx = dataclasses.replace(rig.ctx, cleave_attribution=False)
+    out = await rig.push()
+    assert out.state == "posted" and rig.clone.pushed[0]["author"] is None
+
+
+def test_the_switch_is_on_by_default(rig):
+    assert rig.ctx.cleave_attribution is True

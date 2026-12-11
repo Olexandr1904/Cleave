@@ -121,3 +121,31 @@ class TestCacheBehavior:
             await runner.check_all({"acme": proj})
             await runner.check_all({"acme": proj}, force=True)
         assert call_count["jira"] == 2
+
+
+class TestGitIdentity:
+    """A repo with git.cleave_attribution off commits as the host: its project's health checks the host's git
+    identity."""
+
+    @pytest.mark.asyncio
+    async def test_a_repo_with_the_switch_off_checks_the_host_identity(self):
+        proj = _make_project()
+        proj.repos["acme-app"].git = SimpleNamespace(cleave_attribution=False)
+        missing = ValidatorResult(False, "git_identity", "host", "the host's git has no user.email", "git config")
+        with patch("health.runner.check_jira", new=AsyncMock(return_value=ValidatorResult(True, "jira", "ACME", "", ""))), \
+             patch("health.runner.check_github", new=AsyncMock(return_value=ValidatorResult(True, "github", "acme/acme-app", "", ""))), \
+             patch("health.runner.check_git_identity", new=AsyncMock(return_value=missing)) as identity:
+            ph = await check_project("acme", proj)
+        identity.assert_awaited_once_with()
+        assert missing in ph.checks and ph.status == "yellow"
+
+    @pytest.mark.asyncio
+    async def test_repos_with_the_switch_on_check_no_identity(self):
+        proj = _make_project()
+        proj.repos["acme-app"].git = SimpleNamespace(cleave_attribution=True)
+        with patch("health.runner.check_jira", new=AsyncMock(return_value=ValidatorResult(True, "jira", "ACME", "", ""))), \
+             patch("health.runner.check_github", new=AsyncMock(return_value=ValidatorResult(True, "github", "acme/acme-app", "", ""))), \
+             patch("health.runner.check_git_identity", new=AsyncMock()) as identity:
+            ph = await check_project("acme", proj)
+        identity.assert_not_awaited()
+        assert "git_identity" not in {c.name for c in ph.checks}

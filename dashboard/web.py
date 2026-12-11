@@ -57,6 +57,7 @@ def create_app(
     open_runs: Callable[[], list] | None = None,
     setup: Any | None = None,
     restart_routes: list | None = None,
+    tree: Callable[[], dict] | None = None,
 ) -> Starlette:
     """Create the Starlette dashboard application."""
 
@@ -171,10 +172,16 @@ def create_app(
     if global_config is not None and projects is not None:
         from dashboard.telegram_language import build_language_routes
         routes.extend(build_language_routes(global_config, projects, config_dir or "config-live"))
+        from dashboard.commit_attribution import build_attribution_routes
+        routes.extend(build_attribution_routes(global_config, config_dir or "config-live"))
 
     if switches is not None:
         from dashboard.switches_api import build_switch_routes
         routes.extend(build_switch_routes(switches, lambda: projects or {}))
+
+    if tree is not None:
+        from dashboard.tree_api import build_tree_routes
+        routes.extend(build_tree_routes(tree))
 
     if reviewer is not None:
         from dashboard.reviews_api import build_review_routes

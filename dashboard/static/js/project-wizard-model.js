@@ -4,7 +4,7 @@
 // (tests/js/project-wizard.test.mjs). project-wizard.js draws the wizard and answers every press beside its button.
 // Every string here is data from the operator, a session or the server: nothing builds HTML, the page escapes.
 
-export const STEPS = [{ id: 'project', title: 'Project' }, { id: 'tracker', title: 'Tracker' },
+export const STEPS = [{ id: 'project', title: 'Organization' }, { id: 'tracker', title: 'Tracker' },
   { id: 'repo', title: 'Repository' }, { id: 'telegram', title: 'Notifications' }, { id: 'draft', title: 'Draft' },
   { id: 'done', title: 'Done' }];
 
@@ -35,7 +35,20 @@ export function emptyForm() {
     },
     skills: { ...CLEAVE_SKILLS },
     telegram: { bot_token: '', chat_id: '', language: '' },
+    git: { cleave_attribution: null },     // null: the daemon-wide default (Settings)
   };
+}
+
+// The Organization step's "Cleave signs its commits" box: checked as the form has it, else as the daemon-wide
+// default is.
+export function attributionChecked(form, daemonDefault) {
+  return form.git.cleave_attribution ?? daemonDefault;
+}
+
+// The form's git.cleave_attribution for the box's state: null while it is the daemon-wide default (nothing is
+// written), else the state.
+export function attributionValue(checked, daemonDefault) {
+  return checked === daemonDefault ? null : checked;
 }
 
 export function stepsFor(mode) {
@@ -46,6 +59,39 @@ export function stepsFor(mode) {
 export function stepOf(setup) {
   if (!setup) return 'project';
   return setup.state === 'written' ? 'done' : 'draft';
+}
+
+// The mode and organization the wizard's opening chooses ({mode, projectId}), or null to resume the form as it is:
+// `opts` {mode: 'new_project'} is a new organization, {mode: 'add_repo', projectId} a repo added to a listed one. A
+// setup under way, or a form already there, is left as it is.
+export function preselection(form, projects, setup, opts = {}) {
+  if (setup) return null;
+  if (opts.mode === 'new_project') return form.mode === 'new_project' ? null : { mode: 'new_project', projectId: '' };
+  if (opts.mode !== 'add_repo' || !projects.some(p => p.id === opts.projectId)) return null;
+  if (form.mode === 'add_repo' && form.identity.project_id === opts.projectId) return null;
+  return { mode: 'add_repo', projectId: opts.projectId };
+}
+
+// The line the wizard shows, opening no form, for "+ repo" on an organization it did not list (its config does not
+// read), or '': the form it has is left as it is. A setup under way opens at its step, as always.
+export function openRefusal(projects, setup, opts = {}) {
+  if (setup || opts.mode !== 'add_repo' || projects.some(p => p.id === opts.projectId)) return '';
+  return `${opts.projectId}: the wizard cannot read this organization's config.`;
+}
+
+// The wizard's title: a new organization, or the organization a repo is added to (its name, else its id); a setup
+// under way gives its own mode and organization.
+export function wizardTitle(form, projects = [], setup = null) {
+  const mode = setup ? setup.mode : form.mode;
+  if (mode !== 'add_repo') return 'New organization';
+  const id = setup ? setup.project_id : form.identity.project_id;
+  return `Add a repo to ${projects.find(p => p.id === id)?.name || id}`;
+}
+
+// The Jira check's note (another organization reads the same Jira project), while the URL and the key are the ones
+// checked; '' otherwise. `note` is {url, key, text} of the last check, or null.
+export function jiraNote(note, jira) {
+  return note && note.url === jira.url && note.key === jira.project_key ? note.text : '';
 }
 
 // The step whose Next is "Clone and draft".
@@ -64,9 +110,68 @@ function trackerSection(tracker) {
     ignore_labels: [...jira.ignore_labels] } };
 }
 
+const chosen = (form, projects) => projects.find(p => p.id === form.identity.project_id);
+
+// The forge a repo added to an organization takes from it ({provider, url, token_var}), or null: a new organization,
+// one made before shared forges, or a repo on the other forge, which brings its own token.
+export function sharedForge(form, projects = []) {
+  if (form.mode !== 'add_repo') return null;
+  const forge = chosen(form, projects)?.forge;
+  return forge && forge.provider === form.vcs.provider ? forge : null;
+}
+
+// The forge a repo added to `projectId` starts on when the organization is chosen: its shared forge's, else
+// `current`. The radios still offer the other forge.
+export function startingProvider(projects, projectId, current) {
+  return projects.find(p => p.id === projectId)?.forge?.provider || current;
+}
+
+// The form's `vcs` on `provider`: a new object, GitLab's URL filled with https://gitlab.com when its field is empty,
+// whether the radio or the organization chosen set the forge.
+export function withProvider(vcs, provider) {
+  const gitlab = provider === 'gitlab' && !vcs.gitlab.url ? { ...vcs.gitlab, url: 'https://gitlab.com' } : vcs.gitlab;
+  return { ...vcs, provider, gitlab };
+}
+
+// The host of a URL, never its user or password.
+function hostOf(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url.split('@').pop();
+  }
+}
+
+// The repo step's line for a shared forge, or ''.
+export function sharedForgeLine(form, projects = []) {
+  const forge = sharedForge(form, projects);
+  if (!forge) return '';
+  const name = chosen(form, projects).name;
+  return forge.provider === 'gitlab' ? `Uses ${name}'s GitLab token (${forge.token_var}) at ${hostOf(forge.url)}.`
+    : `Uses ${name}'s GitHub token (${forge.token_var}) at github.com.`;
+}
+
+// A label-free organization takes no repo label: a new one on Jira with no trigger label, or the chosen one.
+export function isLabelFree(form, projects = []) {
+  if (form.mode === 'add_repo') return Boolean(chosen(form, projects)?.label_free);
+  return form.tracker.provider === 'jira' && !form.tracker.jira.trigger_labels.length;
+}
+
+// The token of the forge's live check: the organization's, a borrowed one, or the one typed.
+export function vcsCheckToken(form, projects = []) {
+  const { identity, vcs } = form;
+  if (sharedForge(form, projects)) return { token_from: { project_id: identity.project_id } };
+  if (form.mode === 'add_repo' && vcs.token_from_repo) {
+    return { token_from: { project_id: identity.project_id, repo_id: vcs.token_from_repo } };
+  }
+  return { token: vcs.token };
+}
+
 // The payload of POST /api/projects/setup (dashboard/project_create_payload.py). A repo added to a project that exists
-// takes the project's tracker and Telegram, and may borrow a token of one of its repos instead of giving one.
-export function buildPayload(form) {
+// takes the project's tracker and Telegram, and its forge when it has one and the repo is on it (with no token); else
+// it may borrow a token of one of its repos instead of giving one. A repo of a label-free organization sends no label.
+// A new organization sends git.cleave_attribution only when its box is not the daemon-wide default.
+export function buildPayload(form, projects = []) {
   const add = form.mode === 'add_repo';
   const { identity, vcs } = form;
   const payload = {
@@ -77,22 +182,28 @@ export function buildPayload(form) {
         repo_display_name: identity.repo_display_name },
   };
   if (!add) payload.tracker = trackerSection(form.tracker);
+  const shared = sharedForge(form, projects);
   const forge = vcs.provider === 'gitlab'
-    ? { gitlab: { url: vcs.gitlab.url, project_path: vcs.gitlab.project_path } }
+    ? { gitlab: { url: shared ? shared.url : vcs.gitlab.url, project_path: vcs.gitlab.project_path } }
     : { github: { owner: vcs.github.owner, repo: vcs.github.repo } };
-  const token = add && vcs.token_from_repo ? { token_from_repo: vcs.token_from_repo } : { token: vcs.token };
-  payload.vcs = { provider: vcs.provider, ...forge, default_branch: vcs.default_branch,
-    tracker_label: vcs.tracker_label, ...token };
+  let token = { token: vcs.token };
+  if (shared) token = {};
+  else if (add && vcs.token_from_repo) token = { token_from_repo: vcs.token_from_repo };
+  const label = isLabelFree(form, projects) ? {} : { tracker_label: vcs.tracker_label };
+  payload.vcs = { provider: vcs.provider, ...forge, default_branch: vcs.default_branch, ...label, ...token };
   payload.skills = { bug_skill: form.skills.bug_skill, task_skill: form.skills.task_skill };
   if (!add) {
     payload.telegram = Object.fromEntries(
       ['bot_token', 'chat_id', 'language'].filter(k => form.telegram[k]).map(k => [k, form.telegram[k]]));
+    if (typeof form.git.cleave_attribution === 'boolean') {
+      payload.git = { cleave_attribution: form.git.cleave_attribution };
+    }
   }
   return payload;
 }
 
-const STEP_OF_SECTION = { identity: 'project', mode: 'project', tracker: 'tracker', vcs: 'repo', skills: 'repo',
-  telegram: 'telegram' };
+const STEP_OF_SECTION = { identity: 'project', mode: 'project', git: 'project', tracker: 'tracker', vcs: 'repo',
+  skills: 'repo', telegram: 'telegram' };
 
 // A validation_failed body's fields, each under the step that shows it; a path of no form step (the draft's fields,
 // the build values) goes to Draft.
@@ -116,8 +227,8 @@ export function refusalText(status, body) {
   switch (b.error) {
     case 'busy':
       return `Another setup is in progress: ${b.project_id}/${b.repo_id} (${b.state}).`;
-    case 'project_exists': return 'The project is already on disk.';
-    case 'repo_exists': return 'The repo is already on disk in this project.';
+    case 'project_exists': return 'The organization is already on disk.';
+    case 'repo_exists': return 'The repo is already on disk in this organization.';
     case 'env_var_conflict': return `.env already holds ${(b.vars || []).join(', ')}.`;
     case 'state': return b.state ? `Not now: the setup is ${b.state}.` : 'Not now: the setup is being discarded.';
     case 'no_setup': return 'No setup is in progress.';

@@ -12,6 +12,7 @@ Tickets are picked up only if **all** trigger labels are set. The list is per-pr
 
 - **Configured at:** `project.yaml` → `jira.trigger_labels` (list of strings)
 - **Default:** `["ai-pipeline"]`
+- **Empty:** a Jira project with `trigger_labels: []` is label-free: the label scan skips it and Cleave writes no label to its tickets ([below](#a-label-free-organization)).
 - **Semantics:** AND. A ticket needs every label in the list. If you set `trigger_labels: [ai-pipeline, ready]`, only tickets carrying both labels are taken.
 - **Why:** lets a project use one Jira instance for both AI-driven and human-only tickets without accidentally sweeping in everything.
 
@@ -75,6 +76,30 @@ repo:
   name: ...
 tracker_label: repo-frontend
 ```
+
+---
+
+## A label-free organization
+
+An organization (a project, in the YAML) on Jira whose trigger labels are an explicit empty list is **label-free**: Cleave never writes a label to its tickets and takes them without one.
+
+```yaml
+# config-live/projects/<project-id>/project.yaml
+tracker:
+  provider: jira
+  jira:
+    project_key: RTL
+    trigger_labels: []
+```
+
+- **The signal:** `trigger_labels: []` in `project.yaml`, on Jira (under `tracker.jira`, or in the older top-level `jira:` block). An absent key still loads as `["ai-pipeline"]`, so only the key given with no label makes an organization label-free: `[]`, or the key with no value. A Trello project with an empty list is not label-free: its label scan takes nothing, as before.
+- **No label scan.** The label scan does not poll a label-free organization. Its tickets come from the dashboard's [To do](dashboard.md#to-do) column (the To Do tickets assigned to the account Cleave signs in with), into the repo you pick on the card, or by `analyze` and the take field ([Taking a ticket by hand](skill-flow.md#taking-a-ticket-by-hand)).
+- **No label written** by any of the label-free organization's own paths: Take on its To do cards, `analyze`, the take field. The moves to In Progress and In Review and the `PR opened: <url>` comment stay. A labelled organization that reads the same Jira project still labels the tickets it takes, its To do Take included.
+- **No repo label.** `tracker_label` is not needed: To do offers every served repo of the organization on every card, and a repo label the organization has routes nothing.
+- **Labels Cleave still reads:** the ignore labels leave a ticket out of To do, and a `model-*` label put on a ticket by hand still chooses its model.
+- **Which organization a key belongs to** (`analyze`, the take field): a ticket that carries a repo label of a labelled project goes there, as before. Otherwise it belongs to the label-free organization on the Jira host of the tracker that returned it (the host of `tracker.jira.url`; an empty URL, or one whose host cannot be read, is on no host) whose `project_key` is the key's prefix (`RTL-1` → `RTL`), and is taken into a repo as [Taking a ticket by hand](skill-flow.md#taking-a-ticket-by-hand) says.
+- **One run between organizations on one Jira project.** When two organizations read the same Jira project (the same host and `project_key`) and one of them is label-free, a ticket gets one run between them: while one has a run of it that has not ended, the other's takes are refused (`RTL-1: <organization> already has a run for it`), its label scan included, and its To do leaves the ticket out. Two labelled organizations on one Jira project each take a ticket by their own labels, as before.
+- **A project that already had `trigger_labels: []`** (its label scan took nothing) is label-free now: its To do Take no longer writes labels, every To do card offers every served repo, and its repo labels no longer route a ticket.
 
 ---
 

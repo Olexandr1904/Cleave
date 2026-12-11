@@ -28,6 +28,23 @@ jira:
   # transition_dates:
   #   "In Progress": ["customfield_10015", "duedate"]
 
+# The organization's forge, inherited by every repo (a repo's own `vcs` wins key by key; its branch always wins).
+# vcs:
+#   provider: "gitlab"                # or "github"
+#   gitlab:
+#     url: "https://gitlab.example.com"
+#     token: "${GITLAB_TOKEN}"
+#   default_branch: "develop"
+#   branch_prefix: "feature"
+
+# The organization's Jenkins credentials, inherited by every repo (nothing reads them yet).
+# ci:
+#   provider: "jenkins"
+#   jenkins:
+#     url: "https://jenkins.example.com"
+#     username: "${JENKINS_USER}"
+#     token: "${JENKINS_TOKEN}"
+
 telegram:
   bot_token: "${TELEGRAM_BOT_TOKEN}"
   default_chat_id: "${TELEGRAM_CHAT_ID}"

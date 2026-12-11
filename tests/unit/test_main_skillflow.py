@@ -447,7 +447,7 @@ def test_main_wires_the_skill_flow(tmp_path, monkeypatch, capsys):
     _, runs_dir, chat_id_for = intake.args
     assert runs_dir == kwargs["runs_dir"]
     assert set(intake.kwargs) == {"wake", "serves", "default_model",
-                                  "project_repos"}
+                                  "project_repos", "co_readers"}
     assert list(intake.kwargs["project_repos"]("acme")) == ["app"]
     assert intake.kwargs["wake"] == runner.wake
     assert intake.kwargs["serves"]("acme/app") and not intake.kwargs["serves"]("acme/web")   # only the runner's repos
@@ -488,6 +488,20 @@ def test_the_intake_main_builds_refuses_a_repo_it_skipped(tmp_path, monkeypatch,
     assert [r.scope for r in built["runner"].args[0]] == ["acme/app"]
     SkillIntake(*recorded.args, **recorded.kwargs)   # the real intake takes what main gave it
     assert not recorded.kwargs["serves"]("acme/web") and recorded.kwargs["serves"]("acme/app")
+
+
+def test_main_gives_the_intake_the_organizations_on_the_same_jira_project(tmp_path, monkeypatch):
+    """By the live projects (a hot-reloaded one counts), each named by its project.name, else its id."""
+    _, built, _ = _run_main(tmp_path, monkeypatch)
+    co_readers = built["intake"].kwargs["co_readers"]
+    assert list(co_readers("acme")) == []
+    for project_id, name in (("a", "Retail A"), ("b", "")):
+        project = LoadedProject()
+        project.config.project.name = name
+        jira = project.config.tracker.jira
+        jira.url, jira.project_key, jira.trigger_labels = "https://nayax-cloud.atlassian.net", "RTL", []
+        built["serving"].projects[project_id] = project
+    assert list(co_readers("a")) == [("b", "b")] and list(co_readers("b")) == [("a", "Retail A")]
 
 
 def test_main_builds_nothing_without_a_both_repo(tmp_path, monkeypatch, capsys):
@@ -854,6 +868,33 @@ def test_the_board_has_a_todo_with_a_served_repo(tmp_path, monkeypatch, flow):
     assert isinstance(board.kwargs["assigned"], AssignedStore)
 
 
+def test_main_wires_runs_scopes_take_into_and_on_polled(tmp_path, monkeypatch):
+    """analyze and the board's take know the skill runs and the served scopes; To do's Take takes a label-free ticket
+    through the board take's take_into; the To do poll tells /status a tracker answered, as the label scan does."""
+    import orchestrator.skillflow.assigned as assigned_module
+
+    made: dict = {}
+
+    def keep(name, cls):
+        def build(*args, **kwargs):
+            made.setdefault(name, []).append(cls(*args, **kwargs))
+            return made[name][-1]
+        return build
+
+    monkeypatch.setattr(manual_module, "ManualTake", keep("manual", ManualTake))
+    monkeypatch.setattr(assigned_module, "AssignedTake", keep("todo", assigned_module.AssignedTake))
+    monkeypatch.setattr(assigned_module, "AssignedPoll", keep("poll", assigned_module.AssignedPoll))
+    _, built, _ = _run_main(tmp_path, monkeypatch, flow="skill")
+    handler, store = built["handler"], built["runner"].args[1]
+    [board_take] = [take for take in made["manual"] if take is not handler._analyze_callback]
+    assert len(made["manual"]) == 2
+    assert all(take._runs is store and take._served == frozenset({"acme/app"}) for take in made["manual"])
+    [todo] = made["todo"]
+    assert todo._take is board_take and todo._take_into == board_take.take_into
+    [poll] = made["poll"]
+    assert poll._on_polled == handler.update_last_poll_time
+
+
 # --- what the dashboard reads of the start: which repos the skill flow serves, and why one is off ---
 
 
@@ -1009,6 +1050,31 @@ def test_main_names_the_obsolete_config_keys_once_at_its_start(tmp_path, monkeyp
     assert "projects/acme/repos/app.yaml: ticket_flow" in out
     _run_main(tmp_path, monkeypatch, flow="skill")          # ticket_flow: skill is what every repo is on
     assert "app.yaml: ticket_flow" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("telegram", [True, False])
+def test_the_dashboard_tree_marks_the_repos_this_start_serves(tmp_path, monkeypatch, telegram):
+    """Without Telegram no repo is served: the tree is there and says so."""
+    import uvicorn
+
+    import dashboard.web as web_module
+
+    apps: list[dict] = []
+
+    class NoServer:
+        def __init__(self, config):
+            self.should_exit = False
+
+        async def serve(self):
+            return None
+
+    monkeypatch.setattr(web_module, "create_app", lambda *args, **kwargs: apps.append(kwargs) or object())
+    monkeypatch.setattr(uvicorn, "Server", NoServer)
+    _run_main(tmp_path, monkeypatch, flow="skill", telegram=telegram, dashboard=True)
+    [kwargs] = apps
+    assert kwargs["tree"]() == {"orgs": [{"id": "acme", "name": "Acme", "label_free": False, "repos": [
+        {"id": "app", "name": "acme-app", "tickets": telegram, "reviews": False},
+    ]}]}
 
 
 @pytest.mark.parametrize("module", ["orchestrator.orchestrator", "workspace.workspace_manager",

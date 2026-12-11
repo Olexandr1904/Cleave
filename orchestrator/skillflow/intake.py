@@ -55,7 +55,8 @@ class SkillIntake:
                  wake: Callable[[], None], now: Callable[[], datetime] = utcnow, *,
                  serves: Callable[[str], bool] = lambda scope: True,
                  default_model: Callable[[], str] = lambda: "",
-                 project_repos: Callable[[str], Iterable[str]] = lambda project_id: ()):
+                 project_repos: Callable[[str], Iterable[str]] = lambda project_id: (),
+                 co_readers: Callable[[str], Iterable[tuple[str, str]]] = lambda project_id: ()):
         self._store = store
         self._runs_dir = runs_dir
         self._chat_id_for = chat_id_for
@@ -64,6 +65,7 @@ class SkillIntake:
         self._serves = serves   # whether the runner takes this scope's runs
         self._default_model = default_model
         self._project_repos = project_repos     # (project) -> its repo ids
+        self._co_readers = co_readers           # (project) -> (other project, its name): labelfree.co_readers
         # One take at a time: a second take of a ticket sees the run the first one stored.
         self._lock = asyncio.Lock()
 
@@ -73,7 +75,8 @@ class SkillIntake:
         moved to in progress; or no run and why. The scan's take acts on a ticket once and leaves one the staged
         flow worked; an explicit take (a person named the ticket) runs a ticket whose runs all ended again. The
         rules look at the ticket under every repo of the project: a ticket with two repo labels may have been routed
-        to the other one before."""
+        to the other one before. A run that has not ended in a project that reads the same Jira project (a co-reader)
+        refuses every take: the ticket gets one run between them."""
         scope = scope_of(project_id, repo_id)
         repo_ids = list(dict.fromkeys([repo_id, *self._project_repos(project_id)]))
         scopes = [scope_of(project_id, other) for other in repo_ids]
@@ -86,6 +89,10 @@ class SkillIntake:
                 runs = [run for run in runs if run.state not in ENDED_STATES]
             if runs:
                 return Taken(None, f"already has a run ({runs[-1].state})")
+            for other, name in self._co_readers(project_id):
+                if any(run.state not in ENDED_STATES for each in self._project_repos(other)
+                       for run in self._store.runs_for_ticket(scope_of(other, each), ticket.id)):
+                    return Taken(None, f"{name} already has a run for it")
             if not explicit:
                 if any(self._store.has_skip(each, ticket.id) for each in scopes):
                     return Taken(None, "skipped: worked by the staged flow")

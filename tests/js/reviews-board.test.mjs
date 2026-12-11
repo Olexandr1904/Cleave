@@ -351,13 +351,6 @@ test('cardHtml: links to GitHub and Jira, the title without its key, every value
   assert.ok(evil.includes('&lt;script&gt;') && !evil.includes('<script>'));
 });
 
-test('repoFilterOf: a listed scope filters; an unknown or no scope shows every repo', () => {
-  const repos = [{ scope: 'acme/app' }, { scope: 'acme/web' }];
-  assert.equal(B.repoFilterOf('acme/app', repos), 'acme/app');
-  assert.equal(B.repoFilterOf('old/repo', repos), null);
-  assert.equal(B.repoFilterOf(null, repos), null);
-});
-
 // --- Findings jobs: Fix findings… ---
 
 const mineNoTurn = (fields = {}) => pr(1, { roles: ['author'], ...fields });
@@ -373,6 +366,20 @@ test('a fix ready to push puts my PR in To fix, of either kind', () => {
   assert.equal(B.columnOf({ ...ready, my_turns: ['merge'] }), 'fix');                     // the push before the merge
   assert.equal(B.columnOf({ ...ready, my_turns: ['merge'], fix: null }), 'merge');
   assert.equal(B.columnOf({ ...ready, my_turns: ['recheck'] }), 'review');
+});
+
+test('needsYou: a move of mine or my fix ready to push, never a PR I am not on; the Need you tile counts it', () => {
+  assert.equal(B.needsYou(pr(1, { my_turns: ['review'] })), true);
+  assert.equal(B.needsYou(pr(1, { my_turns: ['merge'] })), true);
+  assert.equal(B.needsYou(mineNoTurn({ fix: fixJob() })), true);
+  assert.equal(B.needsYou(mineNoTurn({ fix: fixJob({ kind: 'findings' }) })), true);
+  assert.equal(B.needsYou(mineNoTurn({ fix: fixJob({ pushed: true }) })), false);
+  assert.equal(B.needsYou(mineNoTurn()), false);
+  assert.equal(B.needsYou(pr(1, { roles: [], my_turns: ['review'] })), false);
+  assert.equal(B.needsYou(pr(1, { roles: [] })), false);
+  const prs = [...FIXTURE, mineNoTurn({ number: 30, fix: fixJob() }), pr(31, { roles: [], my_turns: ['review'] })];
+  assert.equal(B.boardTiles(prs, NOW).needYou.value, 4);
+  assert.equal(B.boardTiles(prs, NOW).needYou.value, prs.filter(B.needsYou).length);
 });
 
 test('the move line of a findings fix: only while it waits for the push', () => {

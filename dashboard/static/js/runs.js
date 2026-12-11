@@ -2,13 +2,16 @@
 // newest message in full, the buttons, the reply box, the facts). Approve, Drop, Close, a reply and Take again are the
 // run's Telegram actions; every press is answered on its card. The field under the board takes tickets by key. The
 // board's model (columns, lines, buttons, the card and panel HTML) is runs-board.js. Above the board, the tickets
-// switch panel and the credentials that need attention, as the Board had them.
+// switch panel and the credentials that need attention, as the Board had them. The board shows the tree's selected
+// node (tree-view.js): its run cards and its organization's To do lists.
 
 import { loadRun, loadRuns, runAct, takeAssigned, takeTickets } from './api.js';
 import { showConfirmDialog } from './actions.js';
 import { esc } from './helpers.js';
 import { renderHealthStrip } from './health-strip.js';
 import { renderSwitchPanel } from './switches.js';
+import { inNode, nodeKey, nodeTitle } from './tree.js';
+import { scopedIn, todoIn, todoPick } from './tree-view.js';
 import {
   COLUMNS, boardColumns, cardHtml, caretAfter, draftAfterAnswer, dropConfirm, nextDraft, panelHtml, replyVersion,
   resultLineHtml, takeAnswerHtml, takeKeys, todoCardHtml, todoReadLine, todoWithAnswered,
@@ -35,12 +38,16 @@ const PHONE = window.matchMedia('(max-width: 760px)');
 const EMPTY = { progress: 'Nothing in progress', done: 'Nothing done in the last seven days', older: 'Nothing done' };
 const BUSY = 'A press on this card still waits for its answer: this one was not sent.';
 
+let node = { org: null, repo: null };  // the tree's selected node, from the router
+let tree = null;         // the last /api/tree answer, from the router: the To do headings name its organizations
+let onRead = () => {};   // app.js's: told each /api/runs answer the board is drawn from
 let cards = [];          // the last /api/runs answer's cards
 let todo = [];           // its To do lists, per project; none: the daemon has no To do column
 const todoRepos = new Map();  // by To do card id: the repo chosen on it, kept across redraws
 const todoAnswered = new Map();  // by To do card id: a pressed card, kept with its answer (todoWithAnswered)
 let available = true;    // false when the daemon has no skill flow (a 404)
 let takeOn = false;      // the overview's `take`: the field under the board is drawn
+let readFailed = false;  // the last /api/runs read failed: a local repaint keeps its error, a good read clears it
 let older = false;       // "show older": the newest 200 Done cards instead of the last seven days
 let openId = null;       // the run in the side panel; null while it is closed
 const NO_DRAFT = { text: '', version: '' };
@@ -81,33 +88,62 @@ function redraw(el, html) {
   }
 }
 
+// The tree's selected node: the board shows its cards and its organization's To do lists. A repo picked on a To do card
+// is forgotten on another node, where the card starts with that node's repo; a run open in the side panel closes
+// there unless its card is in that node.
+export function setTicketsNode(next) {
+  if (nodeKey(next) !== nodeKey(node)) {
+    todoRepos.clear();
+    const open = cards.find(c => c.id === openId);
+    if (openId && !(open && inNode(open.scope, next))) {
+      openId = null;
+      draft = NO_DRAFT;
+    }
+  }
+  node = next;
+}
+
+export function setTicketsTree(next) {
+  tree = next;
+}
+
+// Each answer the board is drawn from, on every load (a press reloads it too): null when the daemon has no skill flow.
+// A failed read is not handed over: the counts keep the last answer. app.js counts the Tickets tab from it.
+export function onRunsRead(fn) {
+  onRead = fn;
+}
+
 // ── Board ──
 
 const todoId = (project, key) => `todo:${project}:${key}`;
 
-// The To do column's body: each project's read line and cards, under the project's name when there are several.
-function todoHtml(now) {
-  const several = todo.length > 1;
-  return todoWithAnswered(todo, todoAnswered).map(p => {
+// The To do column's body: each project's read line and cards, under the organization's name in the tree (else its
+// id) when there are several. On a repo node a card starts with that repo chosen.
+function todoHtml(lists, now) {
+  const several = lists.length > 1;
+  return todoWithAnswered(lists, todoAnswered).map(p => {
     const line = todoReadLine(p, now);
     const cardsHtml = p.cards.map(c => todoCardHtml(c, p.project, {
-      result: shownResult(todoId(p.project, c.key)), repo: todoRepos.get(todoId(p.project, c.key)),
+      result: shownResult(todoId(p.project, c.key)),
+      repo: todoPick(p.project, todoRepos.get(todoId(p.project, c.key)), node),
+      node,
     })).join('');
-    return `${several ? `<h4 class="runs-todo-project">${esc(p.project)}</h4>` : ''}${
+    return `${several ? `<h4 class="runs-todo-project">${esc(nodeTitle(tree, { org: p.project, repo: null }))}</h4>` : ''}${
       line ? `<div class="reviews-col-empty runs-todo-read">${esc(line)}</div>` : ''}${
       cardsHtml || '<div class="reviews-col-empty">Nothing assigned to you</div>'}`;
   }).join('');
 }
 
 function boardHtml(now) {
-  const cols = boardColumns(cards);
+  const cols = boardColumns(scopedIn(cards, node));
   const card = c => cardHtml(c, { now, result: shownResult(c.id) });
-  const todoCount = todo.reduce((n, p) => n + p.cards.length, 0);   // the listed ones, not the answered
-  // The To do column shows only on a daemon that reads it (a served repo on skill).
-  return `<div class="reviews-board runs-board${todo.length ? ' has-todo' : ''}">${COLUMNS.filter(c => c.key !== 'todo' || todo.length).map(c => `<section class="reviews-col is-${c.key}" aria-label="${c.title}">
+  const lists = todoIn(todo, node);
+  const todoCount = lists.reduce((n, p) => n + p.cards.length, 0);   // the listed ones, not the answered
+  // The To do column shows only on a daemon that reads it (a served repo on skill), for a node with a list.
+  return `<div class="reviews-board runs-board${lists.length ? ' has-todo' : ''}">${COLUMNS.filter(c => c.key !== 'todo' || lists.length).map(c => `<section class="reviews-col is-${c.key}" aria-label="${c.title}">
     <header class="reviews-col-head"><span class="reviews-col-dot"></span><h3>${c.title}</h3>
       <span class="reviews-col-count">${c.key === 'todo' ? todoCount : cols[c.key].length}</span></header>
-    ${c.key === 'todo' ? todoHtml(now) : cols[c.key].length ? cols[c.key].map(card).join('') : `<div class="reviews-col-empty">${
+    ${c.key === 'todo' ? todoHtml(lists, now) : cols[c.key].length ? cols[c.key].map(card).join('') : `<div class="reviews-col-empty">${
       EMPTY[c.key === 'done' && older ? 'older' : c.key]}</div>`}
   </section>`).join('')}</div>`;
 }
@@ -122,14 +158,15 @@ function lockRunning(el) {
 }
 
 function paintList(view) {
+  if (readFailed) return;   // the error stays: the last good board is not drawn back over it
   const list = view.querySelector('.reviews-list');
   view.querySelector('.runs-take').hidden = !available || !takeOn;
   if (!available) {
     redraw(list, `<div class="empty-state">
       <div class="empty-state-icon">📋</div>
       <h2>No repo is served</h2>
-      <p>This daemon runs no skill flow: add a project, or a skill_flow section to a repo, and restart it.</p>
-      <button class="btn-primary" data-new-project>+ New Project</button>
+      <p>This daemon runs no skill flow: add an organization, or a skill_flow section to a repo, and restart it.</p>
+      <button class="btn-primary" data-new-project>+ New organization</button>
     </div>${boardHtml(Date.now())}`);
     return;
   }
@@ -261,12 +298,13 @@ async function press(view, id, what, version, text) {
   await finish(id, shown);
 }
 
-// Take again: the take route with the card's ticket.
-async function takeAgain(view, id, ticket) {
+// Take again: the take route with the card's ticket and its scope (a label-free organization's take goes into that
+// repo; a labelled project's goes by key).
+async function takeAgain(view, id, ticket, scope) {
   if (!start(view, id)) return;
   let shown;
   try {
-    const answer = await takeTickets([ticket]);
+    const answer = await takeTickets([ticket], scope);
     shown = answer.taken.length ? { state: 'done', text: `Taken: ${answer.taken.join(', ')}` }
       : { state: 'refused', text: answer.refused.join('\n') || 'Not taken.' };
   } catch (err) {
@@ -280,7 +318,7 @@ function onAct(view, btn) {
   const what = btn.dataset.runAct;
   if (what === 'take') {
     const card = cards.find(c => c.id === id);
-    if (card) takeAgain(view, id, card.ticket_id);
+    if (card) takeAgain(view, id, card.ticket_id, card.scope);
     else {
       results.set(id, { state: 'refused', text: 'This card left the board: nothing was sent.' });
       paintNow(view, id);
@@ -339,7 +377,8 @@ async function onTake(view, form) {
   if (document.querySelector('.runs-view')) await renderRuns();
 }
 
-// Take on a To do card: the ticket labelled for the card's repo, then taken; the answer on the card.
+// Take on a To do card: the ticket labelled for the card's repo (in a label-free organization, not), then taken; the
+// answer on the card.
 async function takeTodo(view, btn) {
   const { project, key, repo } = btn.dataset;
   const id = todoId(project, key);
@@ -413,6 +452,12 @@ function onKey(e) {
   } else if (e.key === 'Enter' && e.target.matches?.('[data-run-card]')) {
     e.preventDefault();  // else the key reaches Back, focused by openRun, and clicks it
     openRun(view, e.target);
+  } else if (e.key === '/') {
+    const take = view.querySelector('.runs-take:not([hidden]) input');
+    if (take) {
+      e.preventDefault();
+      take.focus();
+    }
   }
 }
 
@@ -427,7 +472,7 @@ function mount(content) {
   view.querySelector('[data-run-older]').checked = older;
   view.addEventListener('click', e => {
     if (e.target.closest('[data-new-project]')) {
-      import('./project-wizard.js').then(({ openWizard }) => openWizard());
+      import('./project-wizard.js').then(({ openWizard }) => openWizard({ mode: 'new_project' }));
       return;
     }
     onClick(view, e);
@@ -453,7 +498,7 @@ export async function renderRuns() {
   // Auto-refresh and Refresh redraw the view in place: the open panel, the reply's draft and the take field stay.
   // Once another view has replaced it, it starts afresh.
   const view = content.querySelector('.runs-view') || mount(content);
-  renderSwitchPanel(view.querySelector('#switch-panel-container'), 'tickets');
+  renderSwitchPanel(view.querySelector('#switch-panel-container'), 'tickets', node);
   renderHealthStrip(view.querySelector('#health-strip-container'));
   const seq = ++listLoads;
   let data, error;
@@ -463,12 +508,14 @@ export async function renderRuns() {
     error = e;
   }
   if (seq !== listLoads || !view.isConnected) return;
-  if (error) {
+  readFailed = Boolean(error);
+  if (error) {  // the counts keep the last answer read: no onRead
     view.querySelector('.reviews-list').innerHTML =
       `<div class="state-msg reviews-error">Error: ${esc(error.message || String(error))}</div>`;
     await paintPanel(view);  // the panel loads its own detail: after a press it shows the press's answer
     return;
   }
+  onRead(data);
   available = data !== null;
   cards = data ? data.runs : [];
   todo = (data && data.todo) || [];

@@ -1,21 +1,23 @@
-// reviews.js — Reviews tab: one board of the repos with reviews, in four columns (To review · To fix · With others ·
-// To merge) under a status line per repo, a repo filter, four tiles and a search; a card opens the PR in a side
-// panel (report, replies, verdicts, posts, jobs). Review now, Skip, Fix now, Fix findings…, the reviews switches, and
-// in the panel push, post and reply (also by a typed command), the same actions as Telegram's. The board's model
-// (columns, tiles, cards, buttons) is reviews-board.js, the panel's actions are review-actions.js.
+// reviews.js — Reviews tab: one board of the repos with reviews in the tree's selected node, in four columns (To
+// review · To fix · With others · To merge) under a status line per repo, four tiles and a search; a card opens the PR
+// in a side panel (report, replies, verdicts, posts, jobs). Review now, Skip, Fix now, Fix findings…, the reviews
+// switches, and in the panel push, post and reply (also by a typed command), the same actions as Telegram's. The
+// board's model (columns, tiles, cards, buttons) is reviews-board.js, the panel's actions are review-actions.js.
 
 import {
   fixFindings, fixNow, loadReviewDetail, loadReviews, mergeOptions, prMove, reviewAction, reviewCandidates,
   reviewConfirm, reviewNow, skipReview,
 } from './api.js';
 import { showConfirmDialog } from './actions.js';
-import { renderSwitchPanel } from './switches.js';
+import { clearSwitchPanel, renderSwitchPanel } from './switches.js';
+import { inNode } from './tree.js';
+import { reviewsOf } from './tree-view.js';
 import { EVENTS, mainCommand, prActions, resolveCommand } from './review-actions.js';
 import { esc, fmtIso, timeAgo } from './helpers.js';
 import {
   COLUMNS, againConfirm, avatarsHtml, boardColumns, boardTiles, buttonsHtml, candidatesHtml, cardHtml, cardTitle,
   columnOf, findingsScale, jobLineHtml, mainButtonHtml, mergeHtml, moveText, notInvolved, panelParts,
-  pickedReviewers, repoFilterOf, resultLineHtml, ticketLinkHtml, verdictsHtml,
+  pickedReviewers, resultLineHtml, ticketLinkHtml, verdictsHtml,
 } from './reviews-board.js';
 
 // The board's names for the report's finding kinds (orchestrator/reviewer/service.py's _FINDING_KINDS).
@@ -52,7 +54,6 @@ const VIEW_HTML = `<div class="reviews-view">
       <div class="reviews-status-lines"></div>
       <input class="reviews-search" name="reviews-search" type="search" placeholder="Search #, title, ticket" aria-label="Search PRs">
     </div>
-    <nav class="reviews-repos" aria-label="Repos"></nav>
     <div class="reviews-tiles"></div>
     <div class="reviews-list"><div class="state-msg">Loading…</div></div>
     <div class="reviews-hint"><kbd>j</kbd> <kbd>k</kbd> move · <kbd>Enter</kbd> open · <kbd>Esc</kbd> close ·
@@ -61,11 +62,16 @@ const VIEW_HTML = `<div class="reviews-view">
   <div class="review-panel" hidden></div>
   <div class="reviews-status" role="status" aria-live="polite"></div>
 </div>`;
+// The view's root: the Tickets view's root has the class reviews-view too (it borrows the board's styles), so a switch
+// from the Tickets tab must not take it for this view's.
+const OWN_VIEW = '.reviews-view:not(.runs-view)';
 // At this width the panel covers the screen: a modal dialog rather than a side panel.
 const PHONE = window.matchMedia('(max-width: 760px)');
 
 let repos = [];         // the last /api/reviews answer
-let repoScope = null;   // the repo the hash names (#/reviews/<scope>); null: every repo
+let readFailed = false; // the last /api/reviews read failed: a local repaint keeps its error, a good read clears it
+let node = { org: null, repo: null };  // the tree's selected node, from the router: its repos are shown
+let onRead = () => {};  // app.js's: told each /api/reviews answer the board is drawn from
 let openPr = null;      // {scope, number} of the PR in the side panel; null while it is closed
 let focusKey = null;    // the card the j/k focus is on, as rowKey()
 let panelOpen = {};     // the open PR's <details> as the operator left them, by data-key
@@ -88,9 +94,17 @@ const openKey = () => (openPr ? rowKey(openPr.scope, openPr.number) : null);
 const workingResult = key => ({ key, state: 'running', text: 'Working…', card: true });
 const shownResult = key => (running.has(key) ? workingResult(key) : results.get(key));
 
-// The repo filter, from the router (#/reviews/<scope>); an unknown scope shows every repo.
-export function setReviewsRepo(scope) {
-  repoScope = scope || null;
+// The tree's selected node, from the router (#/reviews/<org>/<repo>): the board shows its repos. A PR open in the side
+// panel closes unless its repo is in the node.
+export function setReviewsNode(next) {
+  node = next;
+  if (openPr && !inNode(openPr.scope, next)) openPr = null;
+}
+
+// Each answer the board is drawn from, on every load (an action reloads it too). A failed read is not handed over: the
+// counts keep the last answer. app.js counts the Reviews tab from it.
+export function onReviewsRead(fn) {
+  onRead = fn;
 }
 
 function localTime(iso) {
@@ -131,16 +145,6 @@ function statusLineHtml(repo) {
     : repo.status === 'doc_missing' ? `reviews are off: ${repo.reason}` : repo.reason;
   return `<div class="reviews-repo-line"><span class="reviews-dot status-${esc(repo.status)}"></span><span>${parts}</span></div>
     ${reason ? `<div class="reviews-reason">${esc(reason)}</div>` : ''}`;
-}
-
-// With more than one repo: All, then each repo with its number of PRs. A chip is a link: the router sets the filter.
-function repoChipsHtml() {
-  if (repos.length < 2) return '';
-  const active = repoFilterOf(repoScope, repos);
-  const chip = (scope, label, count) => `<a class="reviews-repo-chip" href="#/reviews${scope ? `/${esc(scope)}` : ''}"
-    aria-current="${active === scope ? 'page' : 'false'}" data-fk="repo:${esc(scope || 'all')}">${esc(label)} <b>${count}</b></a>`;
-  return chip(null, 'All', repos.reduce((n, r) => n + prsOf(r).length, 0))
-    + repos.map(r => chip(r.scope, r.scope.split('/').pop(), prsOf(r).length)).join('');
 }
 
 function tilesHtml(tiles) {
@@ -193,17 +197,16 @@ function redraw(el, html) {
 }
 
 function paintList(view) {
-  view.querySelector('.reviews-top').hidden = !repos.length;
-  redraw(view.querySelector('.reviews-status-lines'), repos.map(statusLineHtml).join(''));
-  redraw(view.querySelector('.reviews-repos'), repoChipsHtml());
-  const active = repoFilterOf(repoScope, repos);
-  const shown = active ? repos.filter(r => r.scope === active) : repos;
+  if (readFailed) return;   // the error stays: the last good board, its tiles and top bar are not drawn back over it
+  const { shown, empty } = reviewsOf(repos, node);
+  view.querySelector('.reviews-top').hidden = !shown.length;
+  redraw(view.querySelector('.reviews-status-lines'), shown.map(statusLineHtml).join(''));
   const now = Date.now();
-  view.querySelector('.reviews-tiles').innerHTML = repos.length ? tilesHtml(boardTiles(shown.flatMap(prsOf), now)) : '';
+  view.querySelector('.reviews-tiles').innerHTML = shown.length ? tilesHtml(boardTiles(shown.flatMap(prsOf), now)) : '';
   const query = view.querySelector('.reviews-search').value.trim().toLowerCase();
-  redraw(view.querySelector('.reviews-list'), repos.length
+  redraw(view.querySelector('.reviews-list'), shown.length
     ? boardHtml(shown, query, now)
-    : '<div class="state-msg">No repo has reviews enabled.</div>');
+    : `<div class="state-msg">${esc(empty)}</div>`);
   markRows(view);
   // A PR's main button stays disabled, an Auto refresh too, while its push, post or move waits for its answer.
   view.querySelectorAll('[data-main-move]').forEach(btn => {
@@ -531,6 +534,7 @@ async function paintPanel(view) {
   if (!target) {
     panel.hidden = true;
     panel.innerHTML = '';
+    delete panel.dataset.pr;  // a PR opened again is drawn afresh
     return;
   }
   const key = rowKey(target.scope, target.number);
@@ -689,7 +693,7 @@ function start(view, target) {
 async function finish(key, shown) {
   running.delete(key);
   results.set(key, openKey() === key || shown.card ? shown : { ...shown, card: true });
-  if (document.getElementById('content')?.querySelector('.reviews-view')) await renderReviews();
+  if (document.getElementById('content')?.querySelector(OWN_VIEW)) await renderReviews();
 }
 
 async function runPanelCommand(view, jobId, body) {
@@ -713,7 +717,7 @@ const GITHUB_MOVES = ['rerequest', 'request', 'ready', 'merge', 'rerun'];
 // A press on a PR whose push, post or move waits for its answer: its card already says it works; the status line
 // says this press did nothing, never dropped in silence.
 function busy(target) {
-  const view = document.querySelector('.reviews-view');
+  const view = document.querySelector(OWN_VIEW);
   if (view) showStatus(view, `#${target.number} is still working: wait for its answer, then try again.`, true);
 }
 
@@ -933,7 +937,7 @@ function keepTabInPanel(view, e) {
 }
 
 function onKey(e) {
-  const view = document.querySelector('.reviews-view');
+  const view = document.querySelector(OWN_VIEW);
   if (!view || document.querySelector('.dialog-overlay, .modal:not(.hidden)')) return;
   const modal = openPr && PHONE.matches;
   if (e.key === 'Tab' && modal) {
@@ -985,7 +989,7 @@ function mount(content) {
   if (!keysBound) {
     document.addEventListener('keydown', onKey);
     PHONE.addEventListener('change', () => {
-      const panel = document.querySelector('.reviews-view .review-panel');
+      const panel = document.querySelector(`${OWN_VIEW} .review-panel`);
       if (panel && openPr) setPanelRole(panel, openPr);
     });
     keysBound = true;
@@ -997,7 +1001,7 @@ export async function renderReviews() {
   const content = document.getElementById('content');
   // Auto-refresh and Refresh redraw the view in place: the open panel, its expanded findings, the
   // search text and the row focus stay. Once another view has replaced it, it starts afresh.
-  const view = content.querySelector('.reviews-view') || mount(content);
+  const view = content.querySelector(OWN_VIEW) || mount(content);
   const seq = ++listLoads;
   let data, error;
   try {
@@ -1006,15 +1010,23 @@ export async function renderReviews() {
     error = e;
   }
   if (seq !== listLoads || !view.isConnected) return;
+  readFailed = Boolean(error);
   if (error) {
+    // Nothing of the last answer stays beside the error (after a node change it would be another node's), and the
+    // counts keep the last answer: no onRead.
+    view.querySelector('.reviews-top').hidden = true;
+    view.querySelector('.reviews-status-lines').innerHTML = '';
+    view.querySelector('.reviews-tiles').innerHTML = '';
+    clearSwitchPanel(view.querySelector('#switch-panel-container'));
     view.querySelector('.reviews-list').innerHTML =
-      `<div class="state-msg reviews-error">Error: ${esc(String(error))}</div>`;
+      `<div class="state-msg reviews-error">Error: ${esc(error.message || String(error))}</div>`;
     // The panel still loads its own detail: after a command, it unlocks and shows the command's result.
     await paintPanel(view);
     return;
   }
+  onRead(data);
   repos = data.repos;
-  renderSwitchPanel(view.querySelector('#switch-panel-container'), 'reviews');
+  renderSwitchPanel(view.querySelector('#switch-panel-container'), 'reviews', node);
   paintList(view);
   await paintPanel(view);
 }

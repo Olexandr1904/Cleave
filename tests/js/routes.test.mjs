@@ -16,3 +16,9 @@ test('the views that stay keep their hash', () => {
   assert.deepEqual(routeOf('#/eventlog'), { view: 'eventlog', arg: null });
   assert.deepEqual(routeOf('#/settings'), { view: 'settings', arg: null });
 });
+
+test('the tickets hash carries a node of the tree, as the reviews hash does', () => {
+  assert.deepEqual(routeOf('#/tickets/initech'), { view: 'tickets', arg: 'initech' });
+  assert.deepEqual(routeOf('#/tickets/initech/pos'), { view: 'tickets', arg: 'initech/pos' });
+  assert.deepEqual(routeOf('#/reviews/initech'), { view: 'reviews', arg: 'initech' });
+});

@@ -1162,6 +1162,7 @@
 .settings-label-wide { min-width: 200px; }
 .settings-quiet { margin-top: 32px; }
 .settings-quiet .settings-row { flex-wrap: wrap; }
+.settings-attribution { margin-top: 32px; }
 .settings-daemon { margin-top: 32px; }
 .settings-restart .wizard-restart-out { color: #c9d1d9; }
 /* The time fields: as wide as a time, and the browser's clock icon drawn for the dark background. */

@@ -740,3 +740,39 @@ test('unsetVariablesLine: a row whose name is still empty is not counted', () =>
   assert.ok(W.unsetVariablesLine(s, {}).startsWith('1 variable(s)'));
   assert.equal(W.unsetVariablesLine(setup({ variables: [{ name: '', set: false }] }), {}), '');
 });
+
+// --- git.cleave_attribution: the Organization step's checkbox ---
+
+test('emptyForm: the attribution follows the daemon-wide default', () => {
+  assert.deepEqual(W.emptyForm().git, { cleave_attribution: null });
+});
+
+test('attributionValue: a box left at the daemon-wide default sends nothing, else its state', () => {
+  assert.equal(W.attributionValue(true, true), null);
+  assert.equal(W.attributionValue(false, true), false);
+  assert.equal(W.attributionValue(true, false), true);
+  assert.equal(W.attributionValue(false, false), null);
+  assert.equal(W.attributionChecked(W.emptyForm(), true), true);
+  assert.equal(W.attributionChecked(W.emptyForm(), false), false);
+  const form = W.emptyForm();
+  form.git.cleave_attribution = false;
+  assert.equal(W.attributionChecked(form, true), false);
+});
+
+test('buildPayload: a new organization sends git only when its box differs from the default', () => {
+  assert.equal('git' in W.buildPayload(newProjectForm()), false, 'checked, as the default is: nothing sent');
+  const unsigned = newProjectForm();
+  unsigned.git.cleave_attribution = false;
+  assert.deepEqual(W.buildPayload(unsigned).git, { cleave_attribution: false });
+  const signed = newProjectForm();
+  signed.git.cleave_attribution = true;
+  assert.deepEqual(W.buildPayload(signed).git, { cleave_attribution: true });
+  const added = addRepoForm();
+  added.git.cleave_attribution = false;
+  assert.equal('git' in W.buildPayload(added), false, 'a repo added takes its organization\'s');
+});
+
+test('fieldErrors: the attribution is the Organization step\'s', () => {
+  assert.deepEqual(W.fieldErrors({ fields: { 'git.cleave_attribution': 'must be true or false' } }),
+    { project: { 'git.cleave_attribution': 'must be true or false' } });
+});

@@ -229,7 +229,7 @@ def validate_payload(payload: dict[str, Any]) -> None:
     c.string(identity, "repo_display_name", "identity.repo_display_name")
 
     if mode == "add_repo":
-        for section in ("tracker", "telegram"):
+        for section in ("tracker", "telegram", "git"):
             if section in payload:
                 c.errors[section] = "a repo added to an organization that exists takes the organization's"
     else:
@@ -240,6 +240,10 @@ def validate_payload(payload: dict[str, Any]) -> None:
         language = telegram.get("language")
         if language not in (None, "") and not (isinstance(language, str) and language in TELEGRAM_LANGUAGES):
             c.errors["telegram.language"] = f"must be one of {list(TELEGRAM_LANGUAGES)}"
+        # The organization's git.cleave_attribution, given when it is not the daemon-wide default.
+        git = c.section(payload, "git", "git")
+        if "cleave_attribution" in git and not isinstance(git["cleave_attribution"], bool):
+            c.errors["git.cleave_attribution"] = "must be true or false"
 
     label = _check_vcs(c, payload, mode)
     if (mode == "new_project" and "vcs.tracker_label" not in c.errors

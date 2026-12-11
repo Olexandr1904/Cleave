@@ -194,3 +194,78 @@ async def test_a_turn_with_the_slot_hook_may_stay_silent_longer(tmp_path):
             env={"HOME": "/h"}, turn=1, interactive=False, slot_hook=hook,
         )
     assert [call["idle_stall_seconds"] for call in llm.calls] == [SLOTTED_IDLE_STALL_SECONDS, 0]
+
+
+# --- git.cleave_attribution ---
+
+from health.validators import CLAUDE_ENV_KEYS
+from integrations.llm.claude_code_adapter import BASH_TIMEOUT_DEFAULTS
+from orchestrator.reviewer.commands import NO_HOST_GIT_ENV
+from orchestrator.skillflow.session import DENY
+
+AUTHOR = {"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"}
+OFF_KEYS = {"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": False}
+
+
+def test_on_the_env_is_todays():
+    environ = {"HOME": "/h", "PATH": "/bin", "USER": "octo", "JAVA_HOME": "/jdk", "GITHUB_TOKEN": "t"}
+    today = {"HOME": "/h", "PATH": "/bin", "USER": "octo", "JAVA_HOME": "/jdk", **NO_HOST_GIT_ENV,
+             "GIT_AUTHOR_NAME": "Cleave Bot", "GIT_AUTHOR_EMAIL": "cleave@pipeline.local",
+             "GIT_COMMITTER_NAME": "Cleave Bot", "GIT_COMMITTER_EMAIL": "cleave@pipeline.local",
+             **BASH_TIMEOUT_DEFAULTS}
+    assert set(today) - {"JAVA_HOME"} <= {*CLAUDE_ENV_KEYS, *NO_HOST_GIT_ENV, *AUTHOR, *BASH_TIMEOUT_DEFAULTS}
+    assert skill_env(environ, ["JAVA_HOME"], "Cleave Bot", "cleave@pipeline.local") == today
+    assert skill_env(environ, ["JAVA_HOME"], "Cleave Bot", "cleave@pipeline.local", cleave_attribution=True) == today
+
+
+def _commit(tmp_path, env) -> str:
+    """A commit made in a new repo with `env`, as the session's git makes one: its author and committer."""
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "x"], cwd=repo, check=True, env=env)
+    return subprocess.run(["git", "log", "-1", "--format=%an <%ae>|%cn <%ce>"], cwd=repo, check=True, env=env,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def test_off_the_env_sets_no_author_and_git_commits_as_the_host(tmp_path):
+    import os
+    environ = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "JAVA_HOME": "/jdk"}
+    env = skill_env(environ, ["JAVA_HOME"], "Host Person", "host@example.com", cleave_attribution=False)
+    assert not AUTHOR & env.keys()
+    assert {k: env[k] for k in NO_HOST_GIT_ENV} == NO_HOST_GIT_ENV       # still no host config read
+    assert env["JAVA_HOME"] == "/jdk" and env["BASH_MAX_TIMEOUT_MS"] == "1500000"
+    assert _commit(tmp_path, env) == "Host Person <host@example.com>|Host Person <host@example.com>"
+
+
+def test_on_the_settings_are_todays():
+    today = {"permissions": {"deny": list(DENY)}}
+    for settings in (skill_settings_json([], interactive=False),
+                     skill_settings_json([], interactive=False, cleave_attribution=True)):
+        assert json.dumps(settings, indent=2) == json.dumps(today, indent=2)
+
+
+def test_off_the_settings_turn_the_attribution_off():
+    on = skill_settings_json([], interactive=True, slot_hook="hook")
+    off = skill_settings_json([], interactive=True, slot_hook="hook", cleave_attribution=False)
+    assert off == {**on, **OFF_KEYS}
+
+
+@pytest.mark.parametrize("cleave_attribution, extra", [(True, {}), (False, OFF_KEYS)])
+async def test_the_turns_settings_file_carries_the_switch(tmp_path, cleave_attribution, extra):
+    llm = FakeLLM([Response("done")])
+    await run_turn(
+        llm, checkout_dir=tmp_path / "checkout", session_dir=tmp_path / "session", prompt="the prompt",
+        session_id="sid", resume=False, model="claude-opus-5-5", cfg=SkillFlowConfig(), secret_paths=[],
+        env={"HOME": "/h"}, turn=1, interactive=False, cleave_attribution=cleave_attribution,
+    )
+    args = llm.calls[-1]["extra_args"]
+    settings = json.loads(Path(args[args.index("--settings") + 1]).read_text())
+    assert settings == {**skill_settings_json([], interactive=False), **extra}
+
+
+def test_off_a_build_variable_does_not_set_an_author():
+    environ = {"GIT_AUTHOR_NAME": "Cleave Bot", "GIT_COMMITTER_EMAIL": "cleave@pipeline.local", "JAVA_HOME": "/jdk"}
+    env = skill_env(environ, ["GIT_AUTHOR_NAME", "GIT_COMMITTER_EMAIL", "JAVA_HOME"], "Host Person",
+                    "host@example.com", cleave_attribution=False)
+    assert not AUTHOR & env.keys()
+    assert env["JAVA_HOME"] == "/jdk"

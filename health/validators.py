@@ -154,6 +154,56 @@ def check_git_remote(workspace_root: Path, remote: str = "origin") -> ValidatorR
     )
 
 
+_IDENTITY_FIX = 'git config --global user.name "Your Name" && git config --global user.email you@company.com'
+
+
+async def _host_git_config(key: str, timeout: float) -> str:
+    """`git config --get <key>` as the host's git reads it outside any repository; "" when it is not set or git
+    does not answer."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "git", "config", "--get", key, cwd="/",
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+    except OSError:  # no git on PATH
+        return ""
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except BaseException as e:
+        if proc.returncode is None:
+            proc.kill()
+        await proc.wait()
+        if isinstance(e, asyncio.TimeoutError):
+            return ""
+        raise
+    return out.decode("utf-8", errors="replace").strip() if proc.returncode == 0 else ""
+
+
+async def host_git_identity(timeout: float = 10.0) -> tuple[str, str]:
+    """The host's own git identity, (user.name, user.email) from its system and global git config as the daemon's
+    user has them; "" for one that is not set. Cleave's git calls and sessions read no host config: a commit made
+    with git.cleave_attribution off is given this identity."""
+    name, email = await asyncio.gather(_host_git_config("user.name", timeout), _host_git_config("user.email", timeout))
+    return name, email
+
+
+def identity_missing(name: str, email: str) -> str:
+    """What a git identity lacks: "user.name", "user.email", "user.name and user.email", or "" for nothing."""
+    return " and ".join(key for key, value in (("user.name", name), ("user.email", email)) if not value)
+
+
+async def check_git_identity() -> ValidatorResult:
+    """Check that the host's git has the identity commits made with git.cleave_attribution off carry."""
+    missing = identity_missing(*await host_git_identity())
+    if not missing:
+        return ValidatorResult(ok=True, name="git_identity", target="host", reason="", fix_hint="")
+    return ValidatorResult(
+        ok=False, name="git_identity", target="host",
+        reason=f"the host's git has no {missing}: commits with git.cleave_attribution off would fail",
+        fix_hint=_IDENTITY_FIX,
+    )
+
+
 async def check_trello(api_key: str, token: str, board_id: str) -> ValidatorResult:
     """Check Trello API access for a board."""
     try:

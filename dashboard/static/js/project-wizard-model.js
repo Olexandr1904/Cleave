@@ -35,7 +35,20 @@ export function emptyForm() {
     },
     skills: { ...CLEAVE_SKILLS },
     telegram: { bot_token: '', chat_id: '', language: '' },
+    git: { cleave_attribution: null },     // null: the daemon-wide default (Settings)
   };
+}
+
+// The Organization step's "Cleave signs its commits" box: checked as the form has it, else as the daemon-wide
+// default is.
+export function attributionChecked(form, daemonDefault) {
+  return form.git.cleave_attribution ?? daemonDefault;
+}
+
+// The form's git.cleave_attribution for the box's state: null while it is the daemon-wide default (nothing is
+// written), else the state.
+export function attributionValue(checked, daemonDefault) {
+  return checked === daemonDefault ? null : checked;
 }
 
 export function stepsFor(mode) {
@@ -157,6 +170,7 @@ export function vcsCheckToken(form, projects = []) {
 // The payload of POST /api/projects/setup (dashboard/project_create_payload.py). A repo added to a project that exists
 // takes the project's tracker and Telegram, and its forge when it has one and the repo is on it (with no token); else
 // it may borrow a token of one of its repos instead of giving one. A repo of a label-free organization sends no label.
+// A new organization sends git.cleave_attribution only when its box is not the daemon-wide default.
 export function buildPayload(form, projects = []) {
   const add = form.mode === 'add_repo';
   const { identity, vcs } = form;
@@ -181,12 +195,15 @@ export function buildPayload(form, projects = []) {
   if (!add) {
     payload.telegram = Object.fromEntries(
       ['bot_token', 'chat_id', 'language'].filter(k => form.telegram[k]).map(k => [k, form.telegram[k]]));
+    if (typeof form.git.cleave_attribution === 'boolean') {
+      payload.git = { cleave_attribution: form.git.cleave_attribution };
+    }
   }
   return payload;
 }
 
-const STEP_OF_SECTION = { identity: 'project', mode: 'project', tracker: 'tracker', vcs: 'repo', skills: 'repo',
-  telegram: 'telegram' };
+const STEP_OF_SECTION = { identity: 'project', mode: 'project', git: 'project', tracker: 'tracker', vcs: 'repo',
+  skills: 'repo', telegram: 'telegram' };
 
 // A validation_failed body's fields, each under the step that shows it; a path of no form step (the draft's fields,
 // the build values) goes to Draft.

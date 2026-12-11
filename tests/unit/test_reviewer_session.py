@@ -501,3 +501,26 @@ def test_findings_prompt(paths):
     assert "operator's instruction" not in findings_prompt("docs/threads.md", 1712, paths, "octo", "")
     assert str(paths.replies_plan) not in p and "threads.json" not in p
     assert TOKEN not in p and "://" not in p
+
+
+# --- git.cleave_attribution ---
+
+from orchestrator.reviewer.session import ATTRIBUTION_OFF
+
+
+@pytest.mark.parametrize("kind", ["review", "recheck", "address", "findings"])
+def test_settings_carry_the_attribution_off_only_when_it_is_off(clone, paths, kind):
+    on = settings_json([], clone, paths, kind)
+    assert not {"attribution", "includeCoAuthoredBy"} & on.keys()
+    assert settings_json([], clone, paths, kind, cleave_attribution=True) == on
+    assert settings_json([], clone, paths, kind, cleave_attribution=False) == {**on, **ATTRIBUTION_OFF}
+    assert ATTRIBUTION_OFF == {"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": False}
+
+
+async def test_run_session_writes_the_attribution_off(clone, paths):
+    await run_session(
+        FakeLLM(), kind="address", clone_dir=clone, paths=paths, prompt="the prompt", job_cfg=JOB_CFG,
+        helper_scripts=[], secret_paths=[], environ=ENVIRON, cleave_attribution=False,
+    )
+    settings = json.loads((paths.job_dir / "session" / "settings.json").read_text())
+    assert settings == settings_json([], clone, paths, "address", cleave_attribution=False)

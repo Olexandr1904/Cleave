@@ -815,3 +815,13 @@ async def test_stop_background_without_a_reviewer():
         {"Credential health": (task, stop), "Reviewer": (None, asyncio.Event())}, timeout=1.0,
     )
     assert task.done() and not task.cancelled()
+
+
+def test_contexts_carry_the_repos_attribution_switch(tmp_path):
+    on, off = _repo("acme-app", reviews=True), _repo("acme-web", reviews=True)
+    off.git.cleave_attribution = False
+    projects = {"acme": LoadedProject(config=_jira("https://acme.atlassian.net"), repos={"app": on, "web": off})}
+    on_auth_failure, _ = _reporters()
+    contexts = {ctx.repo_id: ctx for ctx in _reviewer_contexts(_global(tmp_path), projects, on_auth_failure)}
+    assert (contexts["app"].cleave_attribution, contexts["web"].cleave_attribution) == (True, False)
+    assert contexts["web"].commit_author == ("Cleave Bot", "cleave@pipeline.local")

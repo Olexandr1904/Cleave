@@ -184,6 +184,7 @@ def _reviewer_contexts(
                 ),
                 allowed_links=_allowed_links(repo_cfg, project.config),
                 commit_author=(repo_cfg.git.commit_author_name, repo_cfg.git.commit_author_email),
+                cleave_attribution=repo_cfg.git.cleave_attribution,
             ))
     return contexts
 

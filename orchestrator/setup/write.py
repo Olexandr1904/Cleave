@@ -122,7 +122,8 @@ def _project_answers(record: SetupRecord, bot_token_var: str) -> ProjectAnswers:
         project_id=record.project_id, display_name=record.answers["identity"]["display_name"],
         tracker={"provider": provider, provider: section}, tracker_vars=tracker_vars,
         bot_token_var=bot_token_var, chat_id=(record.answers.get("telegram") or {}).get("chat_id") or "",
-        forge={"provider": vcs["provider"], "url": url, "token_var": record.token_var})
+        forge={"provider": vcs["provider"], "url": url, "token_var": record.token_var},
+        cleave_attribution=(record.answers.get("git") or {}).get("cleave_attribution"))
 
 
 def _takes_the_org_forge(record: SetupRecord, config_dir: Path) -> bool:

@@ -400,6 +400,9 @@ class ProjectConfig:
     parallelism: ParallelismConfig = field(default_factory=ParallelismConfig)
     defaults: DefaultsConfig = field(default_factory=DefaultsConfig)
     pipeline: PipelineConfig = field(default_factory=PipelineConfig)
+    # The organization's `vcs` and `ci` blocks (env vars resolved), merged under each repo's own at load time.
+    vcs_defaults: dict = field(default_factory=dict)
+    ci_defaults: dict = field(default_factory=dict)
     env_refs: dict[str, str] = field(default_factory=dict)
     env_vars: set[str] = field(default_factory=set)   # every ${VAR} name the file reads (never a value)
 

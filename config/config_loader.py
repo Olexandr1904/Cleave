@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 from config.environment_file import environment_problem
 from config.host_os import SUPPORTED_OS
+from config.url_host import UNREADABLE, url_host
 from config.schemas import (
     AgentBudget,
     ArchitectureConfig,
@@ -530,6 +531,70 @@ def _parse_ci_section(data: dict, file_path: str) -> CIConfig:
         raise ConfigError(f"Invalid fields in 'ci': {e}", file_path=file_path, field="ci") from e
 
 
+# The keys project.yaml's `vcs` and `ci` may hold, the ones every repo shares: a key's sub-keys, or None for a value.
+_ORG_VCS_KEYS = {"provider": None, "default_branch": None, "branch_prefix": None,
+                 "github": {"token"}, "gitlab": {"url", "token"}}
+_ORG_CI_KEYS = {"provider": None, "jenkins": {"url", "username", "token"}}
+
+
+def _org_section(data: dict, name: str, allowed: dict, file_path: str) -> dict:
+    """project.yaml's `name` block, {} when it has none. A key not in `allowed` is refused: a repo's own key there
+    would apply to every repo of the project."""
+    block = data.get(name) or {}
+    if not isinstance(block, dict):
+        raise ConfigError(f"'{name}' must be a mapping", file_path=file_path, field=name)
+    refused = [key for key in block if key not in allowed]
+    for key, sub_keys in allowed.items():
+        value = block.get(key)
+        if sub_keys is None or value is None:
+            continue
+        if not isinstance(value, dict):
+            raise ConfigError(f"'{name}.{key}' must be a mapping", file_path=file_path, field=f"{name}.{key}")
+        refused += [f"{key}.{sub}" for sub in value if sub not in sub_keys]
+    if refused:
+        field_name = f"{name}.{refused[0]}"
+        raise ConfigError(f"'{field_name}' may not be set in project.yaml: it would apply to every repo. Set it in "
+                          "each repo's YAML", file_path=file_path, field=field_name)
+    return block
+
+
+def _merged_vcs(org: dict, repo: dict, file_path: str, org_file: str) -> dict:
+    """The repo's `vcs` over the organization's, key by key. The branch is the repo's: the organization's
+    default_branch and branch_prefix are dropped when the repo sets that key, at the top or in its provider block.
+    An inherited GitLab token goes only to the organization's GitLab host; a host that cannot be read is no host,
+    and the refusal names the file (`org_file` is project.yaml) whose URL it is."""
+    provider = repo.get("provider") or org.get("provider") or "github"
+    base = dict(org)
+    for key in ("default_branch", "branch_prefix"):
+        if key in base and (key in repo or key in (repo.get(provider) or {})):
+            del base[key]
+    merged = merge_dicts(base, repo)
+    org_gitlab, repo_gitlab = org.get("gitlab") or {}, repo.get("gitlab") or {}
+    if provider == "gitlab" and org_gitlab.get("token") and "url" in repo_gitlab and "token" not in repo_gitlab:
+        org_host = url_host(str(org_gitlab.get("url") or GitLabConfig().url))
+        repo_host = url_host(str(repo_gitlab["url"] or ""))
+        if not org_host or org_host != repo_host:
+            raise ConfigError(f"the organization's token is for {org_host or UNREADABLE}, not for "
+                              f"{repo_host or UNREADABLE}", file_path=file_path if org_host else org_file,
+                              field="vcs.gitlab.url")
+    return merged
+
+
+def _yaml_sets(data: dict, path: str) -> bool:
+    """Whether the YAML sets the dotted `path`, to any value."""
+    node: Any = data
+    for part in path.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return False
+        node = node[part]
+    return True
+
+
+def _merged_ci(org: dict, repo: dict) -> dict:
+    """The repo's `ci` over the organization's, key by key."""
+    return merge_dicts(org, repo)
+
+
 def _load_project_config(project_dir: Path, global_defaults: dict) -> ProjectConfig:
     """Load a single project.yaml and merge with global defaults."""
     project_yaml = project_dir / "project.yaml"
@@ -545,6 +610,8 @@ def _load_project_config(project_dir: Path, global_defaults: dict) -> ProjectCon
         telegram=_parse_telegram_section(data, file_str),
         parallelism=_parse_section(data, "parallelism", ParallelismConfig, file_str),
         defaults=_parse_defaults_section(data, file_str),
+        vcs_defaults=_org_section(data, "vcs", _ORG_VCS_KEYS, file_str),
+        ci_defaults=_org_section(data, "ci", _ORG_CI_KEYS, file_str),
         env_refs=env_refs,
         env_vars=env_vars,
     )
@@ -1025,8 +1092,9 @@ def _load_repo_config(repo_path: Path, project_config: ProjectConfig, global_def
 
     repo_cfg = RepoConfig(
         repo=_parse_section(data, "repo", RepoInfo, file_str),
-        vcs=_parse_vcs_section(data, file_str),
-        ci=_parse_ci_section(data, file_str),
+        vcs=_parse_vcs_section({"vcs": _merged_vcs(project_config.vcs_defaults, data.get("vcs") or {}, file_str,
+                                                   str(repo_path.parent.parent / "project.yaml"))}, file_str),
+        ci=_parse_ci_section({"ci": _merged_ci(project_config.ci_defaults, data.get("ci") or {})}, file_str),
         git=_parse_section(data, "git", GitConfig, file_str),
         architecture=_parse_section(data, "architecture", ArchitectureConfig, file_str),
         linting=_parse_section(data, "linting", LintConfig, file_str),
@@ -1041,7 +1109,10 @@ def _load_repo_config(repo_path: Path, project_config: ProjectConfig, global_def
         tracker=project_config.tracker,
         telegram=project_config.telegram if project_config.telegram.default_chat_id or project_config.telegram.bot_token else TelegramConfig(),
         defaults=_parse_defaults_section(data, file_str) if data.get("defaults") else project_config.defaults,
-        env_refs=env_refs,
+        # The organization's `vcs` and `ci` refs come with its blocks; the repo's own win, and a key the repo sets
+        # (to a value with no variable, say) is no longer the organization's.
+        env_refs={**{path: name for path, name in project_config.env_refs.items()
+                     if path.startswith(("vcs.", "ci.")) and not _yaml_sets(data, path)}, **env_refs},
     )
 
     repo_cfg.reviewer = _parse_reviewer_section(data, repo_cfg.vcs, file_str, repo_cfg.repo.enabled)

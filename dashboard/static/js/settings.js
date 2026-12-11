@@ -231,6 +231,7 @@ async function renderAttribution(el) {
           throw new Error(err.error || `HTTP ${resp.status}`);
         }
         baseline = (await resp.json()).enabled;
+        save.disabled = on.checked === baseline;  // the box may have been changed while the save was on its way
         setPill(pill, 'Saved ✓ — restart the daemon to apply', 'pill-saved');
       } catch (e) {
         setPill(pill, `Error: ${e.message}`, 'pill-error');

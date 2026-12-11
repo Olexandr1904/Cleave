@@ -16,6 +16,7 @@ import re
 import shlex
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -576,7 +577,7 @@ def _org_section(data: dict, name: str, allowed: dict, file_path: str) -> dict:
 def _merged_vcs(org: dict, repo: dict, file_path: str, org_file: str) -> dict:
     """The repo's `vcs` over the organization's, key by key. The branch is the repo's: the organization's
     default_branch and branch_prefix are dropped when the repo sets that key, at the top or in its provider block.
-    An inherited GitLab token goes only to the organization's GitLab host; a host that cannot be read is no host,
+    An inherited GitLab token goes only to the organization's GitLab host, over its scheme; a host that cannot be read is no host,
     and the refusal names the file (`org_file` is project.yaml) whose URL it is."""
     provider = repo.get("provider") or org.get("provider") or "github"
     base = dict(org)
@@ -586,13 +587,21 @@ def _merged_vcs(org: dict, repo: dict, file_path: str, org_file: str) -> dict:
     merged = merge_dicts(base, repo)
     org_gitlab, repo_gitlab = org.get("gitlab") or {}, repo.get("gitlab") or {}
     if provider == "gitlab" and org_gitlab.get("token") and "url" in repo_gitlab and "token" not in repo_gitlab:
-        org_host = url_host(str(org_gitlab.get("url") or GitLabConfig().url))
-        repo_host = url_host(str(repo_gitlab["url"] or ""))
+        org_url, repo_url = str(org_gitlab.get("url") or GitLabConfig().url), str(repo_gitlab["url"] or "")
+        org_host, repo_host = url_host(org_url), url_host(repo_url)
+        if org_host and org_host == repo_host and _scheme(org_url) != _scheme(repo_url):
+            raise ConfigError(f"the organization's token is for {_scheme(org_url)}://{org_host}, not for "
+                              f"{_scheme(repo_url)}://{repo_host}", file_path=file_path, field="vcs.gitlab.url")
         if not org_host or org_host != repo_host:
             raise ConfigError(f"the organization's token is for {org_host or UNREADABLE}, not for "
                               f"{repo_host or UNREADABLE}", file_path=file_path if org_host else org_file,
                               field="vcs.gitlab.url")
     return merged
+
+
+def _scheme(url: str) -> str:
+    """The scheme of a URL url_host could read."""
+    return urlsplit(url).scheme.lower()
 
 
 def _yaml_sets(data: dict, path: str) -> bool:

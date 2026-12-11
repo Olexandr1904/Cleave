@@ -41,7 +41,12 @@ function paint(container, mode, snap, node) {
         const next = await setSwitch(mode, OPPOSITE[pill.dataset.state], pill.dataset.scope);
         // The press's answer wins over a load that started before it (its read may have come before the PUT), but
         // not over a node change: the pills of the node before must not come back.
-        if (nodeOf(nodes.get(container)) !== nodeOf(node)) return;
+        const current = nodes.get(container);
+        if (nodeOf(current) !== nodeOf(node)) {
+          // The newer node's read may have come before this PUT: read it again.
+          if (current !== undefined) renderSwitchPanel(container, mode, current);
+          return;
+        }
         floors.set(container, loads.get(container) || 0);
         paint(container, mode, next, node);
       } catch (err) {

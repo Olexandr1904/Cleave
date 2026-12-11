@@ -73,8 +73,13 @@ def skill_env(
                     "GIT_COMMITTER_NAME": author_name, "GIT_COMMITTER_EMAIL": author_email}
     else:
         # The session's git reads no host config (NO_HOST_GIT_ENV): the host's identity is handed to it here.
-        identity = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": author_name,
-                    "GIT_CONFIG_KEY_1": "user.email", "GIT_CONFIG_VALUE_1": author_email}
+        # author.* and committer.* too: in the checkout's own config, which the session can write, they would win
+        # over user.*.
+        pairs = [(f"{who}.name", author_name) for who in ("user", "author", "committer")]
+        pairs += [(f"{who}.email", author_email) for who in ("user", "author", "committer")]
+        identity = {"GIT_CONFIG_COUNT": str(len(pairs))}
+        for i, (key, value) in enumerate(pairs):
+            identity |= {f"GIT_CONFIG_KEY_{i}": key, f"GIT_CONFIG_VALUE_{i}": value}
         # ... and a build variable does not set an author either.
         build_env = [name for name in build_env if not name.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_"))]
     return {

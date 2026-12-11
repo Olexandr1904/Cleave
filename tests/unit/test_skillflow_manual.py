@@ -381,8 +381,17 @@ async def test_a_scope_on_a_labelled_ticket_is_ignored(rig):
     assert taken(rig) == [("ACME-1", "acme", "app")]
 
 async def test_a_scope_goes_with_one_key_and_a_served_repo(rig):
-    """Otherwise each key is taken as without it: SHOP-1 has two served repos and is refused."""
+    """With more keys each is taken as without it: SHOP-1 has two served repos and is refused. A scope whose repo is
+    no longer served is refused: the ticket does not go to the organization's other repo."""
     assert await rig.take(["SHOP-1", "ACME-1"], scope="initech/kds") == {"valid": ["ACME-1"], "invalid": [REFUSAL]}
     rig.served.discard("initech/kds")
-    assert await rig.take(["SHOP-1"], scope="initech/kds") == {"valid": ["SHOP-1"], "invalid": []}
-    assert taken(rig) == [("ACME-1", "acme", "app"), ("SHOP-1", "initech", "pos")]
+    assert await rig.take(["SHOP-1"], scope="initech/kds") == {
+        "valid": [], "invalid": ["SHOP-1: no skill runner serves initech/kds"]}
+    assert taken(rig) == [("ACME-1", "acme", "app")]
+
+
+async def test_take_into_refuses_a_ticket_jira_answers_under_another_projects_key(rig):
+    """A ticket moved to another Jira project still answers to its old key."""
+    rig.initech_tracker.tickets["SHOP-9"] = shop("MOVED-3")
+    assert await rig.take_into("SHOP-9", "initech", "pos") == {"valid": [], "invalid": ["MOVED-3: not a ticket of Initech"]}
+    assert rig.intake.calls == []

@@ -72,6 +72,9 @@
   .tree-org-link { flex: 1; min-width: 0; margin-left: 0; padding-left: 4px; }
   .tree-repo { padding-left: 32px; }
   .tree-toggle, .tree-add-repo, .tree-new-org { background: none; border: 0; border-radius: 6px; font: inherit; }
+  .tree-toggle:focus-visible, .tree-add-repo:focus-visible, .tree-new-org:focus-visible {
+    outline: 2px solid #58a6ff; outline-offset: -2px;
+  }
   .tree-toggle { flex-shrink: 0; width: 28px; margin-left: 8px; padding: 0 0 0 14px; text-align: left; color: #8b949e; }
   .tree-toggle:hover { color: #c9d1d9; }
   .tree-add-repo {

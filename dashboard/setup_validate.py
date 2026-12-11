@@ -24,6 +24,9 @@ from dashboard.project_create_payload import (
     forge_token_var,
     gitlab_url_refusal,
     is_plain_branch,
+    jira_project_note,
+    org_token_refusal,
+    shared_forge,
     validate_payload,
 )
 from health import validators
@@ -65,7 +68,8 @@ def build_validate_routes(*, config_dir: Path, global_chat_id: str, global_bot_t
 
     def forge_token(data: dict[str, Any]) -> tuple[str, str]:
         """(token, "") from the step's data, or ("", why there is none). A GitLab URL that is not plain https gets
-        no token, typed or borrowed."""
+        no token, typed or borrowed. `token_from` names a project and one of its repos (that repo's token), or the
+        project only (its organization's shared token)."""
         url = data.get("url") or "https://gitlab.com"
         if data.get("provider") == "gitlab" and (refusal := gitlab_url_refusal(url)):
             return "", refusal
@@ -74,20 +78,27 @@ def build_validate_routes(*, config_dir: Path, global_chat_id: str, global_bot_t
             return data.get("token", ""), ""
         project_id = token_from.get("project_id") if isinstance(token_from, dict) else None
         repo_id = token_from.get("repo_id") if isinstance(token_from, dict) else None
-        if not project_id or not repo_id:
-            return "", "token_from needs a project and one of its repos"
+        if not project_id:
+            return "", "token_from needs an organization"
         provider = data.get("provider")
         try:
-            repos = read_project_config(str(config_dir), project_id)["repos"]
+            config = read_project_config(str(config_dir), project_id)
         except (ValueError, FileNotFoundError):
-            return "", f"no project '{project_id}'"
-        name = forge_token_var({"mode": "add_repo", "identity": {"project_id": project_id},
-                                "vcs": {"provider": provider, "token_from_repo": repo_id}}, config_dir)
-        if not name:
-            return "", f"repo '{repo_id}' has no {provider} token variable"
-        if refusal := borrowed_token_refusal(provider, repo_id, repos.get(repo_id) or {},
-                                             data.get("url") or "https://gitlab.com"):
-            return "", refusal
+            return "", f"no organization '{project_id}'"
+        if not repo_id:
+            forge = shared_forge(config["project"], provider)
+            if forge is None:
+                return "", f"organization '{project_id}' has no shared token"
+            if refusal := org_token_refusal(project_id, forge, url):
+                return "", refusal
+            name = forge["token_var"]
+        else:
+            name = forge_token_var({"mode": "add_repo", "identity": {"project_id": project_id},
+                                    "vcs": {"provider": provider, "token_from_repo": repo_id}}, config_dir)
+            if not name:
+                return "", f"repo '{repo_id}' has no {provider} token variable"
+            if refusal := borrowed_token_refusal(provider, repo_id, config["repos"].get(repo_id) or {}, url):
+                return "", refusal
         if not environ.get(name):
             return "", f"{name} is not set in the daemon's environment"
         return environ[name], ""
@@ -115,7 +126,9 @@ def build_validate_routes(*, config_dir: Path, global_chat_id: str, global_bot_t
                                  or path.startswith("identity."))
         if shape_errors:
             return JSONResponse({"ok": False, "errors": shape_errors, "note": ""})
-        label = data["vcs"]["tracker_label"]
+        # A label-free organization's repo sends no label.
+        vcs = data.get("vcs")
+        label = (vcs.get("tracker_label") if isinstance(vcs, dict) else None) or ""
         # The chat is the telegram step's (a later one): a placeholder keeps its refusal from hiding the note.
         telegram = {**(data.get("telegram") or {}), "chat_id": "-"}
         payload = {**data, "vcs": {"tracker_label": label}, "telegram": telegram}
@@ -197,10 +210,12 @@ def build_validate_routes(*, config_dir: Path, global_chat_id: str, global_bot_t
         data = body.get("data", {})
 
         if step == "jira":
+            # A new organization's tracker step: the note, not an error, names another organization on its Jira project.
+            note = jira_project_note({"tracker": {"provider": "jira", "jira": data}}, config_dir)
             return _answer(await validators.check_jira(
                 url=data.get("url", ""), email=data.get("email", ""),
                 token=data.get("token", ""), project_key=data.get("project_key", ""),
-            ))
+            ), note=note.get("tracker.jira.project_key", ""))
         if step == "trello":
             r = await validators.check_trello(
                 api_key=data.get("api_key", ""), token=data.get("token", ""), board_id=data.get("board_id", ""),

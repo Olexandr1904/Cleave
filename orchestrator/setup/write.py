@@ -11,14 +11,14 @@ import shutil
 import sys
 from collections.abc import Awaitable, Callable, MutableMapping
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import yaml
 
 from config.config_loader import env_var_names
 from config.schemas import CLEAVE_SKILLS
+from config.url_host import url_host
 from dashboard.env_writer import EnvCollisionError, EnvValueError, append_vars, read_existing_vars, remove_vars
-from dashboard.project_create_payload import telegram_language
+from dashboard.project_create_payload import shared_forge, telegram_language
 from dashboard.telegram_language import YamlEditError, set_yaml_language
 from integrations.config.config_tools import (
     read_project_config,
@@ -93,16 +93,17 @@ def _required_files(record: SetupRecord) -> tuple[str, ...]:
     return tuple(item["path"] for item in record.fields.get("required_files", []))
 
 
-def _repo_answers(record: SetupRecord) -> RepoAnswers:
+def _repo_answers(record: SetupRecord, config_dir: Path) -> RepoAnswers:
     identity, vcs = record.answers["identity"], record.answers["vcs"]
     github, gitlab = vcs.get("github") or {}, vcs.get("gitlab") or {}
     bug_skill, task_skill = _skills(record)
     bug_types = [name.strip() for name in record.fields.get("bug_types") or FIELD_DEFAULTS["bug_types"]]
     return RepoAnswers(
         repo_id=identity["repo_id"], repo_display_name=identity["repo_display_name"],
-        tracker_label=vcs["tracker_label"], provider=vcs["provider"], token_var=record.token_var,
+        tracker_label=vcs.get("tracker_label", ""), provider=vcs["provider"], token_var=record.token_var,
         default_branch=vcs["default_branch"], owner=github.get("owner", ""), repo_name=github.get("repo", ""),
         gitlab_url=gitlab.get("url", ""), gitlab_project_path=gitlab.get("project_path", ""),
+        shared_forge=_takes_the_org_forge(record, config_dir),
         bug_skill=bug_skill, task_skill=task_skill, bug_types=tuple(name for name in bug_types if name),
         required_files=_required_files(record), build_env=tuple(record.fields.get("build_env", [])),
         test_command=record.fields.get("test_all", ""), lint_command=record.fields.get("lint", ""),
@@ -110,31 +111,33 @@ def _repo_answers(record: SetupRecord) -> RepoAnswers:
 
 
 def _project_answers(record: SetupRecord, bot_token_var: str) -> ProjectAnswers:
-    tracker = record.answers["tracker"]
+    """A new organization's project.yaml answers, its forge included: its repos take the token from there."""
+    tracker, vcs = record.answers["tracker"], record.answers["vcs"]
     provider = tracker["provider"]
     section = dict(tracker[provider])
     secret_keys = [key for key, value in section.items() if isinstance(value, dict) and "var" in value]
     tracker_vars = {key: section.pop(key)["var"] for key in secret_keys}
+    url = (vcs.get("gitlab") or {}).get("url", "") if vcs["provider"] == "gitlab" else ""
     return ProjectAnswers(
         project_id=record.project_id, display_name=record.answers["identity"]["display_name"],
         tracker={"provider": provider, provider: section}, tracker_vars=tracker_vars,
-        bot_token_var=bot_token_var, chat_id=(record.answers.get("telegram") or {}).get("chat_id") or "")
+        bot_token_var=bot_token_var, chat_id=(record.answers.get("telegram") or {}).get("chat_id") or "",
+        forge={"provider": vcs["provider"], "url": url, "token_var": record.token_var})
 
 
-def _host(url: str) -> str:
-    """The URL's host, with its port when it has one; never a user or a password."""
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    try:
-        port = parts.port
-    except ValueError:           # a port that is not a number
-        port = None
-    return f"{host}:{port}" if port else host
+def _takes_the_org_forge(record: SetupRecord, config_dir: Path) -> bool:
+    """The repo's YAML leaves its token (and GitLab's URL) to project.yaml: a new organization writes its forge
+    there; a repo added to an organization whose shared token is the one this setup holds inherits it."""
+    if record.mode == "new_project":
+        return True
+    project = read_project_config(str(config_dir), record.project_id)["project"]
+    forge = shared_forge(project, record.answers["vcs"]["provider"])
+    return forge is not None and forge["token_var"] == record.token_var
 
 
 def _tracker_line(tracker: dict) -> str:
     if tracker.get("provider") == "jira":
-        return f"Jira at {_host((tracker.get('jira') or {}).get('url', ''))}"
+        return f"Jira at {url_host((tracker.get('jira') or {}).get('url', ''))}"
     return "Trello"
 
 
@@ -142,7 +145,7 @@ def _environment_facts(record: SetupRecord, config_dir: Path) -> EnvironmentFact
     vcs = record.answers["vcs"]
     if vcs["provider"] == "gitlab":
         repo_name = vcs["gitlab"]["project_path"]
-        forge = f"GitLab at {_host(vcs['gitlab']['url'])}, {repo_name}"
+        forge = f"GitLab at {url_host(vcs['gitlab']['url'])}, {repo_name}"
     else:
         repo_name = f"{vcs['github']['owner']}/{vcs['github']['repo']}"
         forge = f"GitHub, {repo_name}"
@@ -283,7 +286,8 @@ def _build(record: SetupRecord, staging: Path, config_dir: Path, env_path: Path,
     preview = environment_preview(record, config_dir, template)
     if preview is not None:
         _ok(write_environment_file(str(staging), p, r, preview), live_repos / f"{r}.environment.md")
-    _ok(write_repo_config(str(staging), p, r, repo_yaml(_repo_answers(record))), live_repos / f"{r}.yaml")
+    _ok(write_repo_config(str(staging), p, r, repo_yaml(_repo_answers(record, config_dir))),
+        live_repos / f"{r}.yaml")
 
 
 def _checked(result: dict, staging: Path, config_dir: Path) -> None:

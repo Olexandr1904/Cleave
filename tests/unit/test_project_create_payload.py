@@ -5,17 +5,21 @@ from pathlib import Path
 import pytest
 import yaml
 
+from config.config_loader import load_config
 from dashboard.project_create_payload import (
     MODES,
     PayloadValidationError,
+    borrowed_token_refusal,
     check_against_config,
     derive_env_vars,
     existing_projects,
     forge_token_var,
+    raw_label_free,
     redacted,
     telegram_language,
     validate_payload,
 )
+from orchestrator.skillflow.labelfree import is_label_free
 
 JIRA_SECRET = "jira-secret-1"
 FORGE_SECRET = "forge-secret-2"
@@ -94,15 +98,17 @@ def write_repo(config_dir: Path, project: str, repo: str, *, label: str, provide
 
 
 def config_with(config_dir: Path, *, project="acme", trigger_labels=("ai-pipeline",), chat_id="-100",
-                repos=(("app", "app"),)) -> Path:
-    """A config with one Jira project and its repos (repo id, tracker label)."""
+                repos=(("app", "app"),), vcs=None, jira=None) -> Path:
+    """A config with one Jira project and its repos (repo id, tracker label); `vcs`: project.yaml's block, `jira`:
+    more keys of its Jira section."""
     pdir = config_dir / "projects" / project
     pdir.mkdir(parents=True, exist_ok=True)
     (pdir / "project.yaml").write_text(yaml.safe_dump({
         "project": {"id": project, "name": project.title()},
         "tracker": {"provider": "jira", "jira": {"token": "${ACME_JIRA_TOKEN}",
-                                                 "trigger_labels": list(trigger_labels)}},
+                                                 "trigger_labels": list(trigger_labels), **(jira or {})}},
         "telegram": {"default_chat_id": chat_id},
+        **({"vcs": vcs} if vcs is not None else {}),
     }))
     for repo, label in repos:
         write_repo(config_dir, project, repo, label=label)
@@ -197,10 +203,26 @@ def test_a_new_project_needs_a_tracker():
     assert "tracker.provider" in refusal(validate_payload, p)
 
 
-def test_empty_trigger_labels_are_refused():
+def test_jira_trigger_labels_may_be_empty_trello_ones_may_not():
+    p = new_project(trigger_labels=())
+    del p["vcs"]["tracker_label"]
+    validate_payload(p)
+    t = _trello_project()
+    t["tracker"]["trello"]["trigger_labels"] = []
+    assert refusal(validate_payload, t) == {"tracker.trello.trigger_labels": "must be a non-empty list"}
+
+
+def test_a_label_free_new_org_takes_no_repo_label():
+    p = new_project(trigger_labels=())
+    assert refusal(validate_payload, p) == {"vcs.tracker_label": "a label-free organization takes no repo label"}
+    p["vcs"]["tracker_label"] = ""
+    validate_payload(p)
+
+
+def test_a_labelled_new_org_needs_one():
     p = new_project()
-    p["tracker"]["jira"]["trigger_labels"] = []
-    assert "tracker.jira.trigger_labels" in refusal(validate_payload, p)
+    del p["vcs"]["tracker_label"]
+    assert refusal(validate_payload, p) == {"vcs.tracker_label": "required"}
 
 
 def test_a_trello_list_is_required():
@@ -250,9 +272,12 @@ def gitlab_payload(url="https://gitlab.example.com", path="acme/app"):
 
 
 @pytest.mark.parametrize("url", ["http://gitlab.example.com", "https://user:pw@gitlab.example.com",
-                                 "https://user@gitlab.example.com", "gitlab.example.com", "https://"])
+                                 "https://user@gitlab.example.com", "gitlab.example.com", "https://",
+                                 "https://[bad", "https://tok/en@gitlab.example.com", "https://gitlab.example.com:x",
+                                 "https://:8080", "https://@:443"])
 def test_the_gitlab_url_is_https_without_credentials(url):
-    assert "vcs.gitlab.url" in refusal(validate_payload, gitlab_payload(url=url))
+    assert refusal(validate_payload, gitlab_payload(url=url))["vcs.gitlab.url"] == (
+        "must be an https URL with a host that can be read and no user or password")
 
 
 def test_the_gitlab_project_path_is_not_a_numeric_id():
@@ -268,8 +293,14 @@ def test_both_token_and_token_from_repo_is_refused():
     assert "vcs.token" in refusal(validate_payload, add_repo(token=FORGE_SECRET, token_from_repo="app"))
 
 
-def test_no_token_is_refused():
-    assert "vcs.token" in refusal(validate_payload, add_repo(token=None))
+def test_a_new_project_without_a_token_is_refused():
+    p = new_project()
+    del p["vcs"]["token"]
+    assert refusal(validate_payload, p) == {"vcs.token": "required"}
+
+
+def test_an_added_repo_may_name_no_token_by_its_shape():
+    validate_payload(add_repo(token=None))
 
 
 def test_token_from_repo_only_with_add_repo():
@@ -320,20 +351,33 @@ def test_a_free_new_project_has_no_refusal(tmp_path):
 
 def test_a_new_project_that_is_on_disk_is_refused(tmp_path):
     errors = refusal(check_against_config, new_project(), config_with(tmp_path), global_chat_id="1")
-    assert errors["identity.project_id"] == "Project ID 'acme' is taken (projects/acme/project.yaml)."
+    assert errors["identity.project_id"] == "Organization ID 'acme' is taken (projects/acme/project.yaml)."
 
 
 def test_add_repo_to_a_project_not_on_disk_is_refused(tmp_path):
     errors = refusal(check_against_config, add_repo(project="other"), config_with(tmp_path), global_chat_id="1")
-    assert errors == {"identity.project_id": "no such project"}
+    assert errors == {"identity.project_id": "no such organization"}
 
 
 def test_add_repo_to_a_project_without_any_chat_is_refused(tmp_path):
     config = config_with(tmp_path, chat_id="")
     errors = refusal(check_against_config, add_repo(), config, global_chat_id="")
     assert errors["identity.project_id"] == (
-        "Project 'acme' has no Telegram chat and global.yaml has none (telegram.default_chat_id): "
+        "Organization 'acme' has no Telegram chat and global.yaml has none (telegram.default_chat_id): "
         "a repo added to it would not be served.")
+
+
+def test_the_shape_refusals_name_the_organization():
+    p = add_repo()
+    p["tracker"], p["telegram"] = jira_tracker(), {"chat_id": "-100"}
+    errors = refusal(validate_payload, p)
+    assert errors["tracker"] == errors["telegram"] == (
+        "a repo added to an organization that exists takes the organization's")
+    borrowing = new_project()
+    borrowing["vcs"]["token_from_repo"] = "app"
+    del borrowing["vcs"]["token"]
+    assert refusal(validate_payload, borrowing) == {
+        "vcs.token_from_repo": "only for a repo added to an organization that exists"}
 
 
 def test_add_repo_to_a_project_without_a_chat_passes_with_a_global_chat(tmp_path):
@@ -441,6 +485,132 @@ def test_the_label_note_of_a_new_project_uses_the_payloads_labels(tmp_path):
     assert notes == {"vcs.tracker_label": R5.format(labels="ai-pipeline, team", label="backend")}
 
 
+# --- organizations: a shared forge, no labels ---------------------------------------------------------------
+
+NAYAX_FORGE = {"provider": "gitlab", "gitlab": {"url": "https://gitlab.nayax.net", "token": "${NAYAX_GITLAB_TOKEN}"}}
+
+
+def add_to_nayax(**vcs) -> dict:
+    """A GitLab repo added to organization nayax, with no token."""
+    return {
+        "mode": "add_repo",
+        "identity": {"project_id": "nayax", "repo_id": "app", "repo_display_name": "App"},
+        "vcs": {"provider": "gitlab", "gitlab": {"url": "https://gitlab.nayax.net", "project_path": "retail/app"},
+                "default_branch": "develop", "tracker_label": "app", **vcs},
+    }
+
+
+def test_add_repo_to_a_shared_forge_org_takes_no_token(tmp_path):
+    config = config_with(tmp_path, project="nayax", trigger_labels=["ai-pipeline", "app"], repos=[],
+                         vcs=NAYAX_FORGE)
+    for key, value in (("token", FORGE_SECRET), ("token_from_repo", "pos")):
+        payload = add_to_nayax(**{key: value})
+        validate_payload(payload)
+        errors = refusal(check_against_config, payload, config, global_chat_id="1")
+        assert errors == {f"vcs.{key}": "the organization's token is used"}
+    payload = add_to_nayax()
+    validate_payload(payload)
+    assert check_against_config(payload, config, global_chat_id="1") == {}
+    assert forge_token_var(payload, config) == "NAYAX_GITLAB_TOKEN"
+    assert derive_env_vars(payload) == {} and redacted(payload, config) == payload
+
+
+def test_add_repo_to_a_shared_forge_org_on_another_host_is_refused(tmp_path):
+    config = config_with(tmp_path, project="nayax", trigger_labels=["ai-pipeline", "app"], repos=[],
+                         vcs=NAYAX_FORGE)
+    payload = add_to_nayax()
+    payload["vcs"]["gitlab"]["url"] = "https://user:pw@GitLab.Example.com:8443/"
+    assert refusal(check_against_config, payload, config, global_chat_id="1") == {
+        "vcs.gitlab.url": "organization 'nayax' has its token for gitlab.nayax.net, not for gitlab.example.com:8443"}
+    payload["vcs"]["gitlab"]["url"] = "https://GitLab.Nayax.net/"
+    assert check_against_config(payload, config, global_chat_id="1") == {}
+
+
+def test_a_repo_on_another_forge_than_the_orgs_brings_its_own_token(tmp_path):
+    config = config_with(tmp_path, project="nayax", trigger_labels=["ai-pipeline", "web"], repos=[],
+                         vcs=NAYAX_FORGE)
+    payload = add_repo(project="nayax", token=None)
+    assert refusal(check_against_config, payload, config, global_chat_id="1") == {"vcs.token": "required"}
+    payload = add_repo(project="nayax")
+    assert check_against_config(payload, config, global_chat_id="1") == {}
+    assert forge_token_var(payload, config) == "NAYAX_WEB_GITHUB_TOKEN"
+
+
+def test_add_repo_to_an_old_project_still_needs_a_token(tmp_path):
+    config = config_with(tmp_path, trigger_labels=["ai-pipeline", "web"])
+    payload = add_repo(token=None)
+    validate_payload(payload)
+    assert refusal(check_against_config, payload, config, global_chat_id="1") == {"vcs.token": "required"}
+    assert check_against_config(add_repo(), config, global_chat_id="1") == {}
+    assert check_against_config(add_repo(token=None, token_from_repo="app"), config, global_chat_id="1") == {}
+
+
+def test_a_labelled_org_needs_a_repo_label(tmp_path):
+    payload = add_repo()
+    del payload["vcs"]["tracker_label"]
+    validate_payload(payload)
+    errors = refusal(check_against_config, payload, config_with(tmp_path), global_chat_id="1")
+    assert errors == {"vcs.tracker_label": "required"}
+
+
+def test_a_label_free_org_skips_the_label_checks(tmp_path):
+    config = config_with(tmp_path, trigger_labels=[], repos=[("app", "")])
+    payload = add_repo()
+    del payload["vcs"]["tracker_label"]
+    assert check_against_config(payload, config, global_chat_id="1") == {}
+    assert refusal(check_against_config, add_repo(label="web"), config, global_chat_id="1") == {
+        "vcs.tracker_label": "a label-free organization takes no repo label"}
+    new = new_project(trigger_labels=())
+    del new["vcs"]["tracker_label"]
+    assert check_against_config(new, tmp_path / "elsewhere", global_chat_id="1") == {}
+
+
+@pytest.mark.parametrize("raw, free", [
+    ({"tracker": {"provider": "jira", "jira": {"trigger_labels": []}}}, True),
+    ({"tracker": {"provider": "jira", "jira": {"trigger_labels": None}}}, True),     # the key with no value
+    ({"tracker": {"jira": {"trigger_labels": []}}}, True),                           # no provider: Jira
+    ({"jira": {"trigger_labels": []}}, True),                                        # the legacy top-level block
+    ({"jira": {"trigger_labels": ["ai-pipeline"]}}, False),
+    ({"jira": {"project_key": "RTL"}}, False),                                       # absent: ["ai-pipeline"]
+    ({"tracker": {"provider": "jira", "jira": {}}, "jira": {"trigger_labels": []}}, False),   # tracker: wins
+    ({"tracker": {"provider": "trello", "trello": {"trigger_labels": []}}}, False),
+])
+def test_raw_label_free_reads_the_yaml_as_the_config_loader_does(tmp_path, raw, free):
+    assert raw_label_free(raw) is free
+    (tmp_path / "global.yaml").write_text("os: mac\n")
+    (tmp_path / "projects" / "n").mkdir(parents=True)
+    (tmp_path / "projects" / "n" / "project.yaml").write_text(yaml.safe_dump({"project": {"id": "n"}, **raw}))
+    assert is_label_free(load_config(str(tmp_path))[1]["n"]) is free
+
+
+def test_a_second_org_on_the_same_jira_project_gets_a_note(tmp_path):
+    config_with(tmp_path, project="nayax", repos=[],
+                jira={"url": "https://nayax-cloud.atlassian.net", "project_key": "RTL"})
+    config_with(tmp_path, project="other", repos=[],
+                jira={"url": "https://other.atlassian.net", "project_key": "RTL"})
+    p = new_project()
+    p["identity"]["project_id"] = "retail"
+    p["tracker"]["jira"]["url"] = "https://Nayax-Cloud.atlassian.net/"
+    p["tracker"]["jira"]["project_key"] = "rtl"
+    assert check_against_config(p, tmp_path, global_chat_id="1") == {"tracker.jira.project_key": (
+        "Organization nayax also reads rtl: your assigned tickets will be listed in both To do columns.")}
+    p["tracker"]["jira"]["project_key"] = "POS"
+    assert check_against_config(p, tmp_path, global_chat_id="1") == {}
+
+
+@pytest.mark.parametrize("layout", [
+    {"jira": {"url": "https://nayax-cloud.atlassian.net", "project_key": "RTL"}},              # the legacy block
+    {"tracker": {"jira": {"url": "https://nayax-cloud.atlassian.net", "project_key": "RTL"}}},  # no provider: Jira
+])
+def test_the_note_reads_an_organization_as_the_loader_does(tmp_path, layout):
+    (tmp_path / "projects" / "nayax").mkdir(parents=True)
+    (tmp_path / "projects" / "nayax" / "project.yaml").write_text(yaml.safe_dump({"project": {"id": "nayax"}, **layout}))
+    p = new_project()
+    p["tracker"]["jira"].update(url="https://nayax-cloud.atlassian.net", project_key="RTL")
+    assert check_against_config(p, tmp_path, global_chat_id="1") == {"tracker.jira.project_key": (
+        "Organization nayax also reads RTL: your assigned tickets will be listed in both To do columns.")}
+
+
 # --- variables ----------------------------------------------------------------------------------------------
 
 
@@ -514,13 +684,73 @@ def test_existing_projects_lists_repos_with_variable_names_only(tmp_path):
     projects = existing_projects(config, global_chat_id="")
     assert projects == [
         {"id": "acme", "name": "Acme", "has_chat": False, "trigger_labels": ["ai-pipeline", "app"],
-         "tracker": "jira",
+         "tracker": "jira", "label_free": False, "forge": None,
          "repos": [{"id": "app", "provider": "github", "tracker_label": "app", "token_var": "ACME_GITHUB_TOKEN"},
                    {"id": "web", "provider": "gitlab", "tracker_label": "web", "token_var": ""}]},
         {"id": "beta", "name": "Beta", "has_chat": True, "trigger_labels": ["ai-pipeline"], "tracker": "jira",
-         "repos": []},
+         "label_free": False, "forge": None, "repos": []},
     ]
     assert "literal-secret-6" not in json.dumps(projects)
+
+
+def test_existing_projects_report_forge_and_label_free(tmp_path):
+    config = config_with(tmp_path, project="nayax", trigger_labels=[], repos=[], vcs=NAYAX_FORGE)
+    config_with(tmp_path, project="octo", repos=[], vcs={"provider": "github", "github": {"token": "${OCTO_GH}"}})
+    config_with(tmp_path, project="hub", repos=[], vcs={"provider": "gitlab", "gitlab": {"token": "${HUB_GL}"}})
+    config_with(tmp_path, project="lit", repos=[], vcs={"provider": "gitlab", "gitlab": {"token": "literal-7"}})
+    config_with(tmp_path, project="acme", repos=[], vcs={"default_branch": "develop"})
+    projects = {p["id"]: (p["label_free"], p["forge"]) for p in existing_projects(config, global_chat_id="")}
+    assert projects == {
+        "acme": (False, None),
+        "hub": (False, {"provider": "gitlab", "url": "https://gitlab.com", "token_var": "HUB_GL"}),
+        "lit": (False, None),
+        "nayax": (True, {"provider": "gitlab", "url": "https://gitlab.nayax.net", "token_var": "NAYAX_GITLAB_TOKEN"}),
+        "octo": (False, {"provider": "github", "url": "", "token_var": "OCTO_GH"}),
+    }
+    assert "literal-7" not in json.dumps(existing_projects(config, global_chat_id=""))
+
+
+@pytest.mark.parametrize("url", ["https://bot:s3cret@gitlab.nayax.net", "https://bot@gitlab.nayax.net",
+                                 "http://gitlab.nayax.net", "https://bot:s3/cret@gitlab.nayax.net",
+                                 "https://gitlab.nayax.net:x", "https://[bad", "https://:8080"])
+def test_an_org_whose_gitlab_url_gets_no_token_has_no_shared_forge(tmp_path, url):
+    """Its URL never reaches the page: not with a password (one with a '/' included), nor with a host that cannot be
+    read."""
+    vcs = {"provider": "gitlab", "gitlab": {"url": url, "token": "${NAYAX_GITLAB_TOKEN}"}}
+    config = config_with(tmp_path, project="nayax", trigger_labels=["ai-pipeline", "app"], repos=[], vcs=vcs)
+    projects = existing_projects(config, global_chat_id="")
+    assert projects[0]["forge"] is None
+    assert "s3" not in json.dumps(projects) and "bot@" not in json.dumps(projects) and url not in json.dumps(projects)
+    payload = add_to_nayax()
+    assert refusal(check_against_config, payload, config, global_chat_id="1") == {"vcs.token": "required"}
+    assert check_against_config(add_to_nayax(token=FORGE_SECRET), config, global_chat_id="1") == {}
+    assert forge_token_var(add_to_nayax(token=FORGE_SECRET), config) == "NAYAX_APP_GITLAB_TOKEN"
+
+
+UNREADABLE = "a URL whose host cannot be read"
+UNREADABLE_URLS = ["https://bot:pw1#pw2@gitlab.example.com", "https://bot:pw1/pw2@gitlab.example.com",
+                   "https://bot:pw1?pw2@gitlab.example.com", "https://bot:12#pw2@gitlab.example.com",
+                   "https://bot:s3cret@GitLab.Example.com:x/", "https://[bad"]
+
+
+@pytest.mark.parametrize("source_url", UNREADABLE_URLS)
+def test_a_borrowed_token_whose_host_cannot_be_read_goes_to_no_host(source_url):
+    """The text names no piece of a user or a password; two hosts that cannot be read are not one host."""
+    source = {"vcs": {"gitlab": {"url": source_url}}}
+    assert borrowed_token_refusal("gitlab", "app", source, "https://gitlab.example.com") == (
+        f"repo 'app' has its token for {UNREADABLE}, not for gitlab.example.com")
+    assert borrowed_token_refusal("gitlab", "app", source, source_url) == (
+        f"repo 'app' has its token for {UNREADABLE}, not for {UNREADABLE}")
+
+
+@pytest.mark.parametrize("url", ["https://gitlab.nayax.net:x", "https://[bad"])
+def test_add_repo_to_a_shared_forge_org_at_a_url_whose_host_cannot_be_read_is_refused(tmp_path, url):
+    config = config_with(tmp_path, project="nayax", trigger_labels=["ai-pipeline", "app"], repos=[],
+                         vcs=NAYAX_FORGE)
+    payload = add_to_nayax()
+    payload["vcs"]["gitlab"]["url"] = url
+    assert refusal(check_against_config, payload, config, global_chat_id="1") == {
+        "vcs.gitlab.url": f"organization 'nayax' has its token for gitlab.nayax.net, not for {UNREADABLE}"}
 
 
 def test_existing_projects_has_chat_from_the_global_chat(tmp_path):

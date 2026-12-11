@@ -1,6 +1,10 @@
 """The files a new repo on the skill flow needs, built from the operator's answers as `/add-project` writes them
 (`.claude/project-setup-agent.md`: S9 for the environment file, S10's skeletons for the repo's YAML, the skeleton of
-`project.yaml` in S10), and the checks of the operator's fields. Pure functions: nothing here reads or writes a file."""
+`project.yaml` in S10), and the checks of the operator's fields. Pure functions: nothing here reads or writes a file.
+
+Two things only the dashboard's wizard writes, `/add-project` never: an organization's shared forge, a `vcs` block in
+`project.yaml` (`ProjectAnswers.forge`), with no token and no GitLab URL in the YAML of a repo on it
+(`RepoAnswers.shared_forge`); and a label-free organization's repo, with no `tracker_label` (an empty one)."""
 from __future__ import annotations
 
 import json
@@ -17,7 +21,7 @@ from integrations.llm.claude_code_adapter import API_KEY_VARS
 class RepoAnswers:
     repo_id: str
     repo_display_name: str
-    tracker_label: str
+    tracker_label: str                 # "" writes none: a label-free organization's repo
     provider: str                      # "github" | "gitlab"
     token_var: str                     # the variable's name, never a token
     default_branch: str
@@ -25,6 +29,7 @@ class RepoAnswers:
     repo_name: str = ""                # GitHub
     gitlab_url: str = ""               # GitLab
     gitlab_project_path: str = ""      # GitLab
+    shared_forge: bool = False         # the token, and GitLab's URL, come from the organization's project.yaml
     bug_skill: str = CLEAVE_SKILLS[0]
     task_skill: str = CLEAVE_SKILLS[1]
     bug_types: tuple[str, ...] = ("Bug",)
@@ -43,6 +48,7 @@ class ProjectAnswers:
     tracker_vars: dict[str, str]       # jira: {"token": NAME}; trello: {"api_key": NAME, "token": NAME}
     bot_token_var: str = ""            # "" leaves telegram.bot_token out
     chat_id: str = ""
+    forge: dict | None = None          # {"provider", "url", "token_var"}: the organization's forge, its `vcs` block
 
 
 @dataclass(frozen=True)
@@ -96,23 +102,23 @@ def _list(items) -> str:
 
 def repo_yaml(a: RepoAnswers) -> str:
     """The repo's YAML: S10's skeleton of its forge, filled."""
-    token = _q("${" + a.token_var + "}")
+    token = [] if a.shared_forge else [f"    token: {_q('${' + a.token_var + '}')}"]
     if a.provider == "github":
-        vcs = ['  provider: "github"', "  github:", f"    token: {token}", f"    owner: {_q(a.owner)}",
+        vcs = ['  provider: "github"', "  github:", *token, f"    owner: {_q(a.owner)}",
                f"    repo: {_q(a.repo_name)}"]
     elif a.provider == "gitlab":
-        vcs = ['  provider: "gitlab"', "  gitlab:", f"    token: {token}", f"    url: {_q(a.gitlab_url)}",
-               f"    project_id: {_q(a.gitlab_project_path)}"]
+        url = [] if a.shared_forge else [f"    url: {_q(a.gitlab_url)}"]
+        vcs = ['  provider: "gitlab"', "  gitlab:", *token, *url, f"    project_id: {_q(a.gitlab_project_path)}"]
     else:
         raise ValueError(f"unknown forge {a.provider!r}")
+    label = [f"tracker_label: {_q(a.tracker_label)}", ""] if a.tracker_label else []
     lines = [
         "repo:",
         f"  id: {_q(a.repo_id)}",
         f"  name: {_q(a.repo_display_name)}",
         "  enabled: true",
         "",
-        f"tracker_label: {_q(a.tracker_label)}",
-        "",
+        *label,
         "vcs:",
         *vcs,
         f"    default_branch: {_q(a.default_branch)}",
@@ -144,7 +150,8 @@ def repo_yaml(a: RepoAnswers) -> str:
 
 
 def project_yaml(a: ProjectAnswers) -> str:
-    """`project.yaml` of a new project: the skeleton's `project` and `tracker` sections, then `telegram:`."""
+    """`project.yaml` of a new project: the skeleton's `project` and `tracker` sections, the organization's `vcs`
+    when it has one, then `telegram:`."""
     provider = a.tracker["provider"]
     t = a.tracker[provider]
     lines = [
@@ -174,6 +181,12 @@ def project_yaml(a: ProjectAnswers) -> str:
               f"    ignore_labels: {_list(t.get('ignore_labels') or [])}",
               f"    {states_key}:"]
     lines += [f"      {state}: {_q(states[state])}" for state in ("todo", "in_progress", "in_review", "done")]
+    if a.forge:
+        forge = a.forge["provider"]
+        lines += ["", "vcs:", f"  provider: {forge}", f"  {forge}:"]
+        if forge == "gitlab":
+            lines.append(f"    url: {_q(a.forge['url'])}")
+        lines.append(f"    token: {_q('${' + a.forge['token_var'] + '}')}")
     lines += ["", "telegram:"]
     if a.bot_token_var:
         lines.append(f"  bot_token: {_q('${' + a.bot_token_var + '}')}")

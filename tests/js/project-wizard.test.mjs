@@ -61,8 +61,30 @@ function setup(over = {}) {
 const rowsOf = groups => groups.flatMap(g => g.rows);
 const row = (groups, key) => rowsOf(groups).find(r => r.key === key);
 
+// The organizations on disk as GET /api/projects/setup lists them: one made before shared forges, one with a shared
+// GitLab, one with a shared GitHub, one label-free.
+const PROJECTS = [
+  { id: 'acme', name: 'Acme', has_chat: true, trigger_labels: ['ai-pipeline'], tracker: 'jira', label_free: false,
+    forge: null, repos: [{ id: 'app', provider: 'github', tracker_label: 'app', token_var: 'ACME_GITHUB_TOKEN' }] },
+  { id: 'nayax', name: 'Nayax', has_chat: true, trigger_labels: ['ai-pipeline'], tracker: 'jira', label_free: false,
+    forge: { provider: 'gitlab', url: 'https://gitlab.nayax.net', token_var: 'NAYAX_GITLAB_TOKEN' },
+    repos: [{ id: 'pos', provider: 'gitlab', tracker_label: 'pos', token_var: '' }] },
+  { id: 'globex', name: 'Globex', has_chat: true, trigger_labels: ['ai-pipeline'], tracker: 'jira', label_free: false,
+    forge: { provider: 'github', url: '', token_var: 'GLOBEX_GITHUB_TOKEN' }, repos: [] },
+  { id: 'quiet', name: 'Quiet', has_chat: true, trigger_labels: [], tracker: 'jira', label_free: true, forge: null,
+    repos: [{ id: 'svc', provider: 'github', tracker_label: '', token_var: 'QUIET_GITHUB_TOKEN' }] },
+];
+
+// A repo added to `projectId`, as the page chooses the organization: its forge's provider preselected.
+function addRepoTo(projectId) {
+  const form = addRepoForm();
+  form.identity.project_id = projectId;
+  form.vcs.provider = W.startingProvider(PROJECTS, projectId, form.vcs.provider);
+  return form;
+}
+
 test('STEPS: the six steps of the wizard', () => {
-  assert.deepEqual(W.STEPS, [{ id: 'project', title: 'Project' }, { id: 'tracker', title: 'Tracker' },
+  assert.deepEqual(W.STEPS, [{ id: 'project', title: 'Organization' }, { id: 'tracker', title: 'Tracker' },
     { id: 'repo', title: 'Repository' }, { id: 'telegram', title: 'Notifications' }, { id: 'draft', title: 'Draft' },
     { id: 'done', title: 'Done' }]);
 });
@@ -131,6 +153,223 @@ test('buildPayload: a borrowed token sends token_from_repo and no token', () => 
   assert.equal('token_from_repo' in np.vcs, false);
 });
 
+test('buildPayload: an added repo of a shared-forge organization sends its URL and no token', () => {
+  const form = addRepoTo('nayax');
+  Object.assign(form.vcs.gitlab, { url: 'https://other.example.com', project_path: 'retail/web' });
+  form.vcs.token_from_repo = 'pos';    // left over: the organization's token is used
+  assert.deepEqual(W.buildPayload(form, PROJECTS).vcs, { provider: 'gitlab',
+    gitlab: { url: 'https://gitlab.nayax.net', project_path: 'retail/web' }, default_branch: 'main',
+    tracker_label: 'web' });
+
+  const github = addRepoTo('globex');
+  assert.deepEqual(W.buildPayload(github, PROJECTS).vcs, { provider: 'github',
+    github: { owner: 'acme', repo: 'app' }, default_branch: 'main', tracker_label: 'web' });
+});
+
+test('buildPayload: a repo on another forge than its organization\'s brings its own token, back and forth', () => {
+  const form = addRepoTo('nayax');                 // the organization shares a GitLab token
+  Object.assign(form.vcs.gitlab, { project_path: 'retail/web' });
+  form.vcs.provider = 'github';
+  assert.deepEqual(W.buildPayload(form, PROJECTS).vcs, { provider: 'github',
+    github: { owner: 'acme', repo: 'app' }, default_branch: 'main', tracker_label: 'web', token: 'forge-secret-1' });
+  form.vcs.provider = 'gitlab';                    // back on the organization's forge: its URL, no token
+  assert.deepEqual(W.buildPayload(form, PROJECTS).vcs, { provider: 'gitlab',
+    gitlab: { url: 'https://gitlab.nayax.net', project_path: 'retail/web' }, default_branch: 'main',
+    tracker_label: 'web' });
+
+  const onGitlab = addRepoTo('globex');            // the organization shares a GitHub token
+  onGitlab.vcs.provider = 'gitlab';
+  Object.assign(onGitlab.vcs.gitlab, { url: 'https://gitlab.example.com', project_path: 'acme/web' });
+  assert.deepEqual(W.buildPayload(onGitlab, PROJECTS).vcs, { provider: 'gitlab',
+    gitlab: { url: 'https://gitlab.example.com', project_path: 'acme/web' }, default_branch: 'main',
+    tracker_label: 'web', token: 'forge-secret-1' });
+});
+
+test('startingProvider: the organization\'s shared forge, else the forge chosen so far', () => {
+  assert.equal(W.startingProvider(PROJECTS, 'nayax', 'github'), 'gitlab');
+  assert.equal(W.startingProvider(PROJECTS, 'globex', 'gitlab'), 'github');
+  assert.equal(W.startingProvider(PROJECTS, 'acme', 'gitlab'), 'gitlab', 'no shared forge');
+  assert.equal(W.startingProvider(PROJECTS, 'gone', 'github'), 'github');
+});
+
+test('withProvider: the forge set, GitLab\'s URL filled with https://gitlab.com when its field is empty', () => {
+  const vcs = W.emptyForm().vcs;
+  const gitlab = W.withProvider(vcs, 'gitlab');
+  assert.equal(gitlab.provider, 'gitlab');
+  assert.equal(gitlab.gitlab.url, 'https://gitlab.com');
+  assert.equal(vcs.gitlab.url, '', 'the form given is not changed');
+  const typed = { ...vcs, gitlab: { url: 'https://gitlab.example.com', project_path: 'a/b' } };
+  assert.deepEqual(W.withProvider(typed, 'gitlab').gitlab, { url: 'https://gitlab.example.com', project_path: 'a/b' });
+  const github = W.withProvider(vcs, 'github');
+  assert.equal(github.provider, 'github');
+  assert.equal(github.gitlab.url, '', 'GitHub fills no GitLab URL');
+});
+
+test('buildPayload: a label-free organization sends no tracker_label', () => {
+  const fresh = newProjectForm();
+  fresh.tracker.jira.trigger_labels = [];
+  const p = W.buildPayload(fresh, PROJECTS);
+  assert.deepEqual(p.tracker.jira.trigger_labels, []);
+  assert.equal('tracker_label' in p.vcs, false);
+
+  const added = W.buildPayload(addRepoTo('quiet'), PROJECTS);
+  assert.equal('tracker_label' in added.vcs, false);
+  assert.equal(added.vcs.token, 'forge-secret-1');
+
+  const trello = newProjectForm();
+  trello.tracker.provider = 'trello';
+  trello.tracker.jira.trigger_labels = [];
+  Object.assign(trello.tracker.trello, { trigger_labels: ['ai'] });
+  assert.equal(W.buildPayload(trello, PROJECTS).vcs.tracker_label, 'app', 'Trello is never label-free');
+  assert.equal(W.buildPayload(addRepoTo('acme'), PROJECTS).vcs.tracker_label, 'web');
+});
+
+test('buildPayload: a label-free new organization sends its empty trigger labels, never no key', () => {
+  const fresh = newProjectForm();
+  fresh.tracker.jira.trigger_labels = [];
+  const sent = JSON.parse(JSON.stringify(W.buildPayload(fresh, PROJECTS)));
+  assert.ok(Object.hasOwn(sent.tracker.jira, 'trigger_labels'), 'an absent key is refused as required');
+  assert.deepEqual(sent.tracker.jira.trigger_labels, []);
+});
+
+test('buildPayload: an organization without a shared forge still sends token or token_from_repo', () => {
+  const own = W.buildPayload(addRepoTo('acme'), PROJECTS);
+  assert.deepEqual(own.vcs, { provider: 'github', github: { owner: 'acme', repo: 'app' }, default_branch: 'main',
+    tracker_label: 'web', token: 'forge-secret-1' });
+
+  const form = addRepoTo('acme');
+  form.vcs.token_from_repo = 'app';
+  const borrowed = W.buildPayload(form, PROJECTS);
+  assert.equal(borrowed.vcs.token_from_repo, 'app');
+  assert.equal('token' in borrowed.vcs, false);
+
+  const fresh = newProjectForm();
+  fresh.identity.project_id = 'nayax';    // a new organization has no forge yet, whatever its id
+  assert.equal(W.buildPayload(fresh, PROJECTS).vcs.token, 'forge-secret-1');
+});
+
+test('sharedForge: the chosen organization\'s forge, only for a repo added to it on that forge', () => {
+  const form = addRepoTo('nayax');
+  const nayax = { provider: 'gitlab', url: 'https://gitlab.nayax.net', token_var: 'NAYAX_GITLAB_TOKEN' };
+  assert.deepEqual(W.sharedForge(form, PROJECTS), nayax);
+  form.vcs.provider = 'github';
+  assert.equal(W.sharedForge(form, PROJECTS), null, 'a repo on GitHub in a GitLab organization');
+  assert.equal(W.sharedForgeLine(form, PROJECTS), '');
+  assert.deepEqual(W.vcsCheckToken(form, PROJECTS), { token: 'forge-secret-1' });
+  form.vcs.provider = 'gitlab';
+  assert.deepEqual(W.sharedForge(form, PROJECTS), nayax, 'back on the organization\'s forge');
+  assert.deepEqual(W.vcsCheckToken(form, PROJECTS), { token_from: { project_id: 'nayax' } });
+  assert.equal(W.sharedForge(addRepoTo('acme'), PROJECTS), null);
+  assert.equal(W.sharedForge(addRepoTo('gone'), PROJECTS), null);
+  assert.equal(W.sharedForge(addRepoTo('nayax')), null, 'no organizations listed');
+  const fresh = newProjectForm();
+  fresh.identity.project_id = 'nayax';
+  assert.equal(W.sharedForge(fresh, PROJECTS), null);
+});
+
+test('sharedForgeLine: the organization, the forge, its variable and its host', () => {
+  assert.equal(W.sharedForgeLine(addRepoTo('nayax'), PROJECTS),
+    'Uses Nayax\'s GitLab token (NAYAX_GITLAB_TOKEN) at gitlab.nayax.net.');
+  assert.equal(W.sharedForgeLine(addRepoTo('globex'), PROJECTS),
+    'Uses Globex\'s GitHub token (GLOBEX_GITHUB_TOKEN) at github.com.');
+  assert.equal(W.sharedForgeLine(addRepoTo('acme'), PROJECTS), '');
+  const userinfo = structuredClone(PROJECTS);
+  userinfo[1].forge.url = 'https://bot:s3cret@GitLab.Example.com:8443/';
+  const shown = W.sharedForgeLine(addRepoTo('nayax'), userinfo);
+  assert.ok(shown.endsWith(' at gitlab.example.com:8443.'), shown);
+  assert.ok(!shown.includes('s3cret') && !shown.includes('bot'), shown);
+});
+
+test('vcsCheckToken: the three cases', () => {
+  assert.deepEqual(W.vcsCheckToken(addRepoTo('acme'), PROJECTS), { token: 'forge-secret-1' });
+  const borrowed = addRepoTo('acme');
+  borrowed.vcs.token_from_repo = 'app';
+  assert.deepEqual(W.vcsCheckToken(borrowed, PROJECTS), { token_from: { project_id: 'acme', repo_id: 'app' } });
+  const shared = addRepoTo('nayax');
+  shared.vcs.token_from_repo = 'pos';    // left over: the organization's token is used
+  assert.deepEqual(W.vcsCheckToken(shared, PROJECTS), { token_from: { project_id: 'nayax' } });
+
+  const fresh = newProjectForm();
+  fresh.vcs.token_from_repo = 'app';    // left over from add_repo
+  assert.deepEqual(W.vcsCheckToken(fresh, PROJECTS), { token: 'forge-secret-1' });
+});
+
+test('isLabelFree: new and added', () => {
+  const fresh = newProjectForm();
+  assert.equal(W.isLabelFree(fresh, PROJECTS), false);
+  fresh.tracker.jira.trigger_labels = [];
+  assert.equal(W.isLabelFree(fresh, PROJECTS), true);
+  fresh.tracker.provider = 'trello';
+  assert.equal(W.isLabelFree(fresh, PROJECTS), false, 'Trello is never label-free');
+
+  assert.equal(W.isLabelFree(addRepoTo('quiet'), PROJECTS), true);
+  assert.equal(W.isLabelFree(addRepoTo('acme'), PROJECTS), false);
+  assert.equal(W.isLabelFree(addRepoTo('gone'), PROJECTS), false);
+  const emptyJira = addRepoTo('acme');
+  emptyJira.tracker.jira.trigger_labels = [];    // the form's tracker is not the added repo's
+  assert.equal(W.isLabelFree(emptyJira, PROJECTS), false);
+});
+
+test('openRefusal: "+ repo" on an organization the wizard could not read opens no form', () => {
+  assert.equal(W.openRefusal(PROJECTS, null, { mode: 'add_repo', projectId: 'my org' }),
+    'my org: the wizard cannot read this organization\'s config.');
+  assert.equal(W.openRefusal(PROJECTS, null, { mode: 'add_repo', projectId: 'nayax' }), '');
+  assert.equal(W.openRefusal(PROJECTS, null, { mode: 'new_project' }), '');
+  assert.equal(W.openRefusal(PROJECTS, null), '');
+  assert.equal(W.openRefusal(PROJECTS, setup(), { mode: 'add_repo', projectId: 'my org' }), '',
+    'a setup under way opens at its step, as always');
+  for (const evil of HOSTILE) {
+    assert.ok(W.openRefusal([], null, { mode: 'add_repo', projectId: evil }).startsWith(`${evil}: `), 'text, not markup');
+  }
+});
+
+test('preselection: what opening the wizard does to the form', () => {
+  // "+ New organization" after an abandoned "+ repo": back to a new organization.
+  assert.deepEqual(W.preselection(addRepoTo('acme'), PROJECTS, null, { mode: 'new_project' }),
+    { mode: 'new_project', projectId: '' });
+  // "+ repo" on an organization: add-repo mode on it.
+  assert.deepEqual(W.preselection(newProjectForm(), PROJECTS, null, { mode: 'add_repo', projectId: 'nayax' }),
+    { mode: 'add_repo', projectId: 'nayax' });
+  assert.deepEqual(W.preselection(addRepoTo('acme'), PROJECTS, null, { mode: 'add_repo', projectId: 'nayax' }),
+    { mode: 'add_repo', projectId: 'nayax' });
+  // A form already there is resumed as it is.
+  assert.equal(W.preselection(addRepoTo('nayax'), PROJECTS, null, { mode: 'add_repo', projectId: 'nayax' }), null);
+  assert.equal(W.preselection(newProjectForm(), PROJECTS, null, { mode: 'new_project' }), null);
+  // No options, an organization not listed: unchanged.
+  assert.equal(W.preselection(addRepoTo('acme'), PROJECTS, null), null);
+  assert.equal(W.preselection(addRepoTo('acme'), PROJECTS, null, {}), null);
+  assert.equal(W.preselection(newProjectForm(), PROJECTS, null, { mode: 'add_repo', projectId: 'gone' }), null);
+  // A setup under way: the options are ignored.
+  assert.equal(W.preselection(addRepoTo('acme'), PROJECTS, setup(), { mode: 'new_project' }), null);
+  assert.equal(W.preselection(newProjectForm(), PROJECTS, setup(), { mode: 'add_repo', projectId: 'nayax' }), null);
+});
+
+test('jiraNote: the Jira check\'s note while the URL and the key are the ones checked', () => {
+  const jira = newProjectForm().tracker.jira;
+  const text = 'Organization nayax also reads ACME: your assigned tickets will be listed in both To do columns.';
+  const note = { url: jira.url, key: jira.project_key, text };
+  assert.equal(W.jiraNote(note, jira), text);
+  assert.equal(W.jiraNote(null, jira), '', 'no check yet');
+  assert.equal(W.jiraNote({ ...note, text: '' }, jira), '', 'the check gave none');
+  assert.equal(W.jiraNote(note, { ...jira, project_key: 'POS' }), '', 'another key since the check');
+  assert.equal(W.jiraNote(note, { ...jira, url: 'https://other.atlassian.net' }), '', 'another Jira since the check');
+});
+
+test('wizardTitle: a new organization, or the organization a repo is added to', () => {
+  assert.equal(W.wizardTitle(newProjectForm(), PROJECTS), 'New organization');
+  assert.equal(W.wizardTitle(addRepoTo('nayax'), PROJECTS), 'Add a repo to Nayax');
+  assert.equal(W.wizardTitle(addRepoTo('gone'), PROJECTS), 'Add a repo to gone', 'not listed: its id');
+  const unnamed = [{ ...PROJECTS[0], name: '' }];
+  assert.equal(W.wizardTitle(addRepoTo('acme'), unnamed), 'Add a repo to acme');
+  // A setup under way: its mode and organization, whatever the form holds.
+  assert.equal(W.wizardTitle(newProjectForm(), PROJECTS, setup({ mode: 'add_repo', project_id: 'nayax' })),
+    'Add a repo to Nayax');
+  assert.equal(W.wizardTitle(addRepoTo('nayax'), PROJECTS, setup({ mode: 'new_project' })), 'New organization');
+  for (const evil of HOSTILE) {
+    assert.equal(W.wizardTitle(addRepoTo('acme'), [{ ...PROJECTS[0], name: evil }]), `Add a repo to ${evil}`);
+  }
+});
+
 test('buildPayload: GitLab sends url and project_path', () => {
   const form = newProjectForm();
   form.vcs.provider = 'gitlab';
@@ -171,8 +410,8 @@ test('fieldErrors: paths are sorted to their steps', () => {
 test('refusalText: every code has a line that names what the server named', () => {
   const cases = [
     [409, { error: 'busy', project_id: 'acme', repo_id: 'app', state: 'drafting' }, ['acme/app', 'drafting']],
-    [409, { error: 'project_exists' }, ['project']],
-    [409, { error: 'repo_exists' }, ['repo']],
+    [409, { error: 'project_exists' }, ['The organization is already on disk.']],
+    [409, { error: 'repo_exists' }, ['The repo is already on disk in this organization.']],
     [409, { error: 'env_var_conflict', vars: ['ACME_JIRA_TOKEN', 'ACME_GITHUB_TOKEN'] },
       ['ACME_JIRA_TOKEN, ACME_GITHUB_TOKEN', '.env']],
     [409, { error: 'state', state: 'cloning' }, ['cloning']],

@@ -14,7 +14,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import yaml
+
 from config.schemas import CLEAVE_SKILLS, TELEGRAM_LANGUAGES, is_cleave_skill
+from config.url_host import UNREADABLE, url_host
 from integrations.config.config_tools import read_project_config
 
 logger = logging.getLogger(__name__)
@@ -32,6 +35,9 @@ VAR_REF = "must not hold ${: the config would replace ${NAME} with a variable's 
 STRING = "must be a string"
 STRINGS = "must be a list of strings"
 STATES = ("todo", "in_progress", "in_review", "done")
+LABEL_FREE = "a label-free organization takes no repo label"
+GITLAB_URL = "must be an https URL with a host that can be read and no user or password"
+ORG_TOKEN = "the organization's token is used"
 
 
 @dataclass
@@ -124,21 +130,29 @@ def _check_tracker(c: _Checker, payload: dict) -> None:
     else:
         c.errors["tracker.provider"] = "must be 'jira' or 'trello'"
         return
-    c.strings(j, "trigger_labels", f"tracker.{provider}.trigger_labels", required=True)
+    # Jira's may be an empty list, which makes a label-free organization; it is given all the same.
+    if provider == "jira" and j.get("trigger_labels") is None:
+        c.errors["tracker.jira.trigger_labels"] = "required"
+    c.strings(j, "trigger_labels", f"tracker.{provider}.trigger_labels", required=provider == "trello")
     c.strings(j, "ignore_labels", f"tracker.{provider}.ignore_labels", required=False)
     for state in STATES:
         c.string(states, state, f"{states_path}.{state}")
 
 
 def gitlab_url_refusal(url: str) -> str:
-    """Why a token may not go to this GitLab URL, or "" when it may: only https, with no user or password."""
+    """Why a token may not go to this GitLab URL, or "" when it may: only https, to a host url_host can read (so no
+    password with an unencoded '/', '?' or '#', no port that is not a number), with no user or password."""
+    if not url_host(url):       # checked first: urlsplit raises on what url_host cannot read
+        return GITLAB_URL
     parts = urlsplit(url)
-    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
-        return "must be an https URL with no user or password"
+    if parts.scheme != "https" or parts.username or parts.password:
+        return GITLAB_URL
     return ""
 
 
-def _check_vcs(c: _Checker, payload: dict, mode: Any) -> None:
+def _check_vcs(c: _Checker, payload: dict, mode: Any) -> str | None:
+    """The forge's checks by shape; the repo label, None when none is given. A repo added to a project that exists
+    may give no token: whether it needs one is the project's (`check_against_config`)."""
     vcs = c.section(payload, "vcs", "vcs")
     provider = vcs.get("provider")
     if not isinstance(provider, str) or provider not in VCS_PROVIDERS:
@@ -158,7 +172,7 @@ def _check_vcs(c: _Checker, payload: dict, mode: Any) -> None:
     branch = c.string(vcs, "default_branch", "vcs.default_branch")
     if branch is not None and not is_plain_branch(branch):
         c.errors["vcs.default_branch"] = PLAIN_BRANCH
-    c.string(vcs, "tracker_label", "vcs.tracker_label")
+    label = c.string(vcs, "tracker_label", "vcs.tracker_label", required=False)
 
     token = c.string(vcs, "token", "vcs.token", required=False, written=False)
     from_repo = c.string(vcs, "token_from_repo", "vcs.token_from_repo", required=False, written=False)
@@ -166,10 +180,19 @@ def _check_vcs(c: _Checker, payload: dict, mode: Any) -> None:
     has_from_repo = from_repo is not None or "vcs.token_from_repo" in c.errors
     if has_token and has_from_repo:
         c.errors["vcs.token"] = "give a token or the token of a repo, not both"
-    elif not has_token and not has_from_repo:
-        c.errors["vcs.token"] = "required"
     elif has_from_repo and mode != "add_repo":
-        c.errors["vcs.token_from_repo"] = "only for a repo added to a project that exists"
+        c.errors["vcs.token_from_repo"] = "only for a repo added to an organization that exists"
+    elif not has_token and not has_from_repo and mode != "add_repo":
+        c.errors["vcs.token"] = "required"
+    return label
+
+
+def _label_refusal(label_free: bool, label: str | None) -> str:
+    """Why the repo label may not be as given, or "": a label-free organization takes none, a labelled one needs
+    one."""
+    if label_free:
+        return LABEL_FREE if label else ""
+    return "" if label else "required"
 
 
 def _check_skills(c: _Checker, payload: dict) -> None:
@@ -208,7 +231,7 @@ def validate_payload(payload: dict[str, Any]) -> None:
     if mode == "add_repo":
         for section in ("tracker", "telegram"):
             if section in payload:
-                c.errors[section] = "a repo added to a project that exists takes the project's"
+                c.errors[section] = "a repo added to an organization that exists takes the organization's"
     else:
         _check_tracker(c, payload)
         telegram = c.section(payload, "telegram", "telegram")
@@ -218,7 +241,10 @@ def validate_payload(payload: dict[str, Any]) -> None:
         if language not in (None, "") and not (isinstance(language, str) and language in TELEGRAM_LANGUAGES):
             c.errors["telegram.language"] = f"must be one of {list(TELEGRAM_LANGUAGES)}"
 
-    _check_vcs(c, payload, mode)
+    label = _check_vcs(c, payload, mode)
+    if (mode == "new_project" and "vcs.tracker_label" not in c.errors
+            and (refusal := _label_refusal(raw_label_free(payload), label))):
+        c.errors["vcs.tracker_label"] = refusal
     _check_skills(c, payload)
     c.var_refs()
 
@@ -241,27 +267,70 @@ def _token_var_of(repo: dict, provider: str) -> str:
     return match.group(1) if match else ""
 
 
-def _host(url: str) -> str:
-    """The URL's host, lower-cased, with its port when it has one."""
-    parts = urlsplit(url)
-    try:
-        port = parts.port
-    except ValueError:
-        return parts.netloc.lower()   # a port that is not a number: matches no repo's host
-    host = (parts.hostname or "").lower()
-    return f"{host}:{port}" if port else host
-
-
 def borrowed_token_refusal(provider: str, from_repo: str, source: dict, url: str) -> str:
     """Why a token borrowed from repo `from_repo` (its raw YAML: `source`) may not go to `url`, or "" when it may.
-    A stored token goes only to the forge host of the repo it is borrowed from; GitHub's host is fixed."""
+    A stored token goes only to the forge host of the repo it is borrowed from, a host that can be read; GitHub's
+    host is fixed."""
     if provider != "gitlab":
         return ""
     source_url = ((source.get("vcs") or {}).get("gitlab") or {}).get("url") or "https://gitlab.com"
-    source_host, request_host = _host(str(source_url)), _host(str(url))
-    if source_host == request_host:
+    source_host, request_host = url_host(str(source_url)), url_host(str(url))
+    if source_host and source_host == request_host:
         return ""
-    return f"repo '{from_repo}' has its token for {source_host}, not for {request_host}"
+    return f"repo '{from_repo}' has its token for {source_host or UNREADABLE}, not for {request_host or UNREADABLE}"
+
+
+def org_forge(project_raw: dict) -> dict | None:
+    """The organization's shared forge, from project.yaml's `vcs` (`{"provider", "url", "token_var"}`, `url` ""
+    for GitHub), or None when it holds no token of one `${NAME}`, or a GitLab URL a token may not go to
+    (gitlab_url_refusal: not https, a host that cannot be read, or a user or a password, which would reach the
+    page)."""
+    vcs = project_raw.get("vcs")
+    provider = vcs.get("provider") if isinstance(vcs, dict) else None
+    if not (isinstance(provider, str) and provider in VCS_PROVIDERS and isinstance(vcs.get(provider), dict)):
+        return None
+    token_var = _token_var_of(project_raw, provider)
+    if not token_var:
+        return None
+    url = str(vcs[provider].get("url") or "https://gitlab.com") if provider == "gitlab" else ""
+    if url and gitlab_url_refusal(url):
+        return None
+    return {"provider": provider, "url": url, "token_var": token_var}
+
+
+def shared_forge(project_raw: dict, provider: Any) -> dict | None:
+    """The organization's shared forge when a repo on `provider` takes it: a repo on another forge brings its own
+    token."""
+    forge = org_forge(project_raw)
+    return forge if forge is not None and forge["provider"] == provider else None
+
+
+def org_token_refusal(project_id: str, forge: dict, url: str) -> str:
+    """Why the organization's shared token may not go to `url`, or "" when it may: only to the organization's
+    host, a host that can be read. GitHub's host is fixed."""
+    if forge["provider"] != "gitlab":
+        return ""
+    org_host, request_host = url_host(forge["url"]), url_host(str(url))
+    if org_host and org_host == request_host:
+        return ""
+    return (f"organization '{project_id}' has its token for {org_host or UNREADABLE}, not for "
+            f"{request_host or UNREADABLE}")
+
+
+def _raw_jira(project_raw: dict) -> Any:
+    """The Jira block of a raw YAML (or the wizard's payload), as the config loader reads it: `tracker.jira` when
+    `tracker:` names provider jira or none, else the legacy top-level `jira:`; None when it is not on Jira."""
+    tracker = project_raw.get("tracker")
+    if tracker is None:
+        return project_raw.get("jira")
+    return tracker.get("jira") if isinstance(tracker, dict) and tracker.get("provider", "jira") == "jira" else None
+
+
+def raw_label_free(project_raw: dict) -> bool:
+    """A label-free organization, from its raw YAML (or the wizard's payload), read as the config loader reads it:
+    Jira (`_raw_jira`), and its trigger labels given with no label (`[]`, or the key with no value)."""
+    jira = _raw_jira(project_raw)
+    return isinstance(jira, dict) and "trigger_labels" in jira and not jira["trigger_labels"]
 
 
 def _trigger_labels(project: dict) -> list[str]:
@@ -280,41 +349,96 @@ def _project_on_disk(config_dir: Path, project_id: str) -> dict | None:
     return read_project_config(str(config_dir), project_id)
 
 
+def _check_token(errors: dict[str, str], project_id: str, on_disk: dict, vcs: dict) -> None:
+    """The forge token of a repo added to a project that exists: none in an organization with a shared forge, whose
+    token goes to its own host only; else a token of its own or one borrowed from a repo of the project."""
+    provider = vcs["provider"]
+    if forge := shared_forge(on_disk["project"], provider):
+        for key in ("token", "token_from_repo"):
+            if vcs.get(key):
+                errors[f"vcs.{key}"] = ORG_TOKEN
+        if refusal := org_token_refusal(project_id, forge, (vcs.get("gitlab") or {}).get("url", "")):
+            errors["vcs.gitlab.url"] = refusal
+        return
+    from_repo = vcs.get("token_from_repo")
+    if from_repo:
+        source = on_disk["repos"].get(from_repo) or {}
+        if not _token_var_of(source, provider):
+            errors["vcs.token_from_repo"] = f"repo '{from_repo}' has no {provider} token variable"
+        elif refusal := borrowed_token_refusal(provider, from_repo, source,
+                                               (vcs.get("gitlab") or {}).get("url", "")):
+            errors["vcs.token_from_repo"] = refusal
+    elif not vcs.get("token"):
+        errors["vcs.token"] = "required"
+
+
+def _jira_project(project: dict) -> tuple[str, str] | None:
+    """(host, KEY) of the Jira project a project's raw YAML (or the wizard's payload) reads, as the loader reads it
+    (`_raw_jira`), or None."""
+    jira = _raw_jira(project)
+    url, key = (jira.get("url"), jira.get("project_key")) if isinstance(jira, dict) else (None, None)
+    if not (isinstance(url, str) and isinstance(key, str)):
+        return None
+    host = url_host(url)
+    return (host, key.upper()) if host and key else None
+
+
+def jira_project_note(payload: dict[str, Any], config_dir: Path) -> dict[str, str]:
+    """The note for a new organization whose Jira project another organization reads: the ticket assigned to Cleave's
+    account is in both To do columns. The tracker step's check gives it too."""
+    mine = _jira_project(payload)
+    if mine is None:
+        return {}
+    others = []
+    for path in sorted((config_dir / "projects").glob("*/project.yaml")):
+        try:
+            other = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):   # a project that does not read is left out
+            continue
+        if isinstance(other, dict) and _jira_project(other) == mine:
+            others.append(path.parent.name)
+    if not others:
+        return {}
+    key = payload["tracker"]["jira"]["project_key"]
+    return {"tracker.jira.project_key": f"Organization {', '.join(others)} also reads {key}: your assigned tickets "
+                                        "will be listed in both To do columns."}
+
+
 def check_against_config(payload: dict[str, Any], config_dir: Path, *, global_chat_id: str) -> dict[str, str]:
     """Check a valid payload against the config on disk. Raises PayloadValidationError for what the config
-    refuses; returns the notes (`{"vcs.tracker_label": R5}` or `{}`)."""
+    refuses; returns the notes (R5 at `vcs.tracker_label`, the other organization on the same Jira project at
+    `tracker.jira.project_key`, or `{}`). A payload whose `vcs` names no provider (a step's check of its label or
+    identity) is not checked for its token."""
     errors: dict[str, str] = {}
     identity, vcs = payload["identity"], payload["vcs"]
-    project_id, repo_id, label = identity["project_id"], identity["repo_id"], vcs["tracker_label"]
+    project_id, repo_id, label = identity["project_id"], identity["repo_id"], vcs.get("tracker_label") or ""
     on_disk = _project_on_disk(config_dir, project_id)
 
     if payload["mode"] == "new_project":
         if on_disk is not None:
-            errors["identity.project_id"] = f"Project ID '{project_id}' is taken (projects/{project_id}/project.yaml)."
+            errors["identity.project_id"] = (
+                f"Organization ID '{project_id}' is taken (projects/{project_id}/project.yaml).")
         if not (payload.get("telegram") or {}).get("chat_id") and not global_chat_id:
             errors["telegram.chat_id"] = (
                 "No Telegram chat: give one here, or set telegram.default_chat_id in global.yaml.")
-        trigger_labels = _trigger_labels(payload)
+        project = payload
     else:
         if on_disk is None:
-            raise PayloadValidationError(field_errors={"identity.project_id": "no such project"})
-        if not (on_disk["project"].get("telegram") or {}).get("default_chat_id") and not global_chat_id:
+            raise PayloadValidationError(field_errors={"identity.project_id": "no such organization"})
+        project = on_disk["project"]
+        if not (project.get("telegram") or {}).get("default_chat_id") and not global_chat_id:
             errors["identity.project_id"] = (
-                f"Project '{project_id}' has no Telegram chat and global.yaml has none (telegram.default_chat_id): "
+                f"Organization '{project_id}' has no Telegram chat and global.yaml has none (telegram.default_chat_id): "
                 "a repo added to it would not be served.")
-        for other_id, other in on_disk["repos"].items():
-            if other.get("tracker_label") == label:
-                errors["vcs.tracker_label"] = f"Label '{label}' already routes tickets to repo '{other_id}'."
-                break
-        from_repo = vcs.get("token_from_repo")
-        if from_repo:
-            source = on_disk["repos"].get(from_repo) or {}
-            if not _token_var_of(source, vcs["provider"]):
-                errors["vcs.token_from_repo"] = f"repo '{from_repo}' has no {vcs['provider']} token variable"
-            elif refusal := borrowed_token_refusal(vcs["provider"], from_repo, source,
-                                                   (vcs.get("gitlab") or {}).get("url", "")):
-                errors["vcs.token_from_repo"] = refusal
-        trigger_labels = _trigger_labels(on_disk["project"])
+        if refusal := _label_refusal(raw_label_free(project), label):
+            errors["vcs.tracker_label"] = refusal
+        elif label:
+            for other_id, other in on_disk["repos"].items():
+                if other.get("tracker_label") == label:
+                    errors["vcs.tracker_label"] = f"Label '{label}' already routes tickets to repo '{other_id}'."
+                    break
+        if "provider" in vcs:
+            _check_token(errors, project_id, on_disk, vcs)
 
     for taken in sorted((config_dir / "projects").glob(f"*/repos/{repo_id}.yaml")):
         errors["identity.repo_id"] = (
@@ -324,10 +448,12 @@ def check_against_config(payload: dict[str, Any], config_dir: Path, *, global_ch
 
     if errors:
         raise PayloadValidationError(field_errors=errors)
-    if label in trigger_labels:
-        return {}
+    notes = jira_project_note(payload, config_dir) if payload["mode"] == "new_project" else {}
+    trigger_labels = _trigger_labels(project)
+    if raw_label_free(project) or label in trigger_labels:
+        return notes
     return {"vcs.tracker_label": "A ticket is taken for this repo only when it carries every trigger label of the "
-                                 f"project ({', '.join(trigger_labels)}) and also '{label}'."}
+                                 f"project ({', '.join(trigger_labels)}) and also '{label}'.", **notes}
 
 
 def _var_part(slug: str) -> str:
@@ -343,13 +469,18 @@ def _own_token_var(payload: dict[str, Any]) -> str:
 
 
 def forge_token_var(payload: dict[str, Any], config_dir: Path) -> str:
-    """The name of the variable that holds the repo's forge token."""
+    """The name of the variable that holds the repo's forge token: its own, the repo's it borrows, or, for a repo
+    added with neither to an organization with a shared forge, the organization's."""
     vcs = payload["vcs"]
     from_repo = vcs.get("token_from_repo")
-    if not from_repo:
-        return _own_token_var(payload)
-    repos = read_project_config(str(config_dir), payload["identity"]["project_id"])["repos"]
-    return _token_var_of(repos.get(from_repo) or {}, vcs["provider"])
+    if from_repo:
+        repos = read_project_config(str(config_dir), payload["identity"]["project_id"])["repos"]
+        return _token_var_of(repos.get(from_repo) or {}, vcs["provider"])
+    if payload["mode"] == "add_repo" and not vcs.get("token"):
+        on_disk = _project_on_disk(config_dir, payload["identity"]["project_id"])
+        if on_disk is not None and (forge := shared_forge(on_disk["project"], vcs["provider"])):
+            return forge["token_var"]
+    return _own_token_var(payload)
 
 
 def _secret_paths(payload: dict[str, Any]) -> list[tuple[tuple[str, ...], str]]:
@@ -408,6 +539,8 @@ def _existing_project(config_dir: Path, project_id: str, global_chat_id: str) ->
         "has_chat": bool((project.get("telegram") or {}).get("default_chat_id") or global_chat_id),
         "trigger_labels": _trigger_labels(project),
         "tracker": (project.get("tracker") or {}).get("provider") or "",
+        "label_free": raw_label_free(project),
+        "forge": org_forge(project),
         "repos": repos,
     }
 

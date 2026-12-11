@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import os
 from pathlib import Path
 
@@ -169,14 +170,60 @@ async def test_a_repo_is_added_to_a_project_that_exists(config_with_project, env
     assert not (config_with_project / STAGING).exists()
 
 
-async def test_the_written_repo_yaml_is_the_builders(config, env):
-    await _write(_new_project_record(), config, env)
-    expected = repo_yaml(RepoAnswers(
+def _app_answers(**changes) -> RepoAnswers:
+    """The RepoAnswers of the records' repo `app`."""
+    return dataclasses.replace(RepoAnswers(
         repo_id="app", repo_display_name="App", tracker_label="app", provider="github",
         token_var="ACME_GITHUB_TOKEN", default_branch="main", owner="acme", repo_name="app", bug_types=("Bug",),
         required_files=("local.properties",), build_env=("JAVA_HOME",), test_command="make test",
-        lint_command="make lint", build_command="make build"))
+        lint_command="make lint", build_command="make build"), **changes)
+
+
+async def test_the_written_repo_yaml_is_the_builders(config, env):
+    await _write(_new_project_record(), config, env)
+    expected = repo_yaml(_app_answers(shared_forge=True))
     assert (config / "projects" / "acme" / "repos" / "app.yaml").read_text(encoding="utf-8") == expected
+
+
+async def test_a_repo_added_to_a_project_without_a_forge_is_written_as_before(config_with_project, env):
+    await _write(_add_repo_record(), config_with_project, env)
+    written = (config_with_project / "projects" / "acme" / "repos" / "app.yaml").read_text(encoding="utf-8")
+    assert written == repo_yaml(_app_answers())
+    assert 'token: "${ACME_GITHUB_TOKEN}"' in written
+
+
+async def test_a_repo_whose_setup_holds_another_token_than_the_orgs_keeps_its_own(config_with_project, env):
+    project = config_with_project / "projects" / "acme" / "project.yaml"
+    project.write_text(project.read_text(encoding="utf-8")
+                       + 'vcs:\n  provider: github\n  github:\n    token: "${ACME_ORG_GITHUB_TOKEN}"\n',
+                       encoding="utf-8")
+    with env.open("a", encoding="utf-8") as f:
+        f.write("export ACME_ORG_GITHUB_TOKEN=org-secret-6\n")
+    await _write(_add_repo_record(), config_with_project, env)
+    written = (config_with_project / "projects" / "acme" / "repos" / "app.yaml").read_text(encoding="utf-8")
+    assert written == repo_yaml(_app_answers())
+
+
+async def test_a_repo_on_another_forge_than_the_orgs_writes_its_own_forge(config_with_project, env, monkeypatch):
+    """The organization shares a GitLab token; a GitHub repo added to it writes its own vcs block and token."""
+    project = config_with_project / "projects" / "acme" / "project.yaml"
+    project.write_text(project.read_text(encoding="utf-8") + 'vcs:\n  provider: gitlab\n  gitlab:\n'
+                       '    url: "https://gitlab.nayax.net"\n    token: "${ACME_GITLAB_TOKEN}"\n', encoding="utf-8")
+    secrets = {**SECRETS, "ACME_GITLAB_TOKEN": "gitlab-secret-5", "ACME_APP_GITHUB_TOKEN": "own-secret-7"}
+    env.write_text("".join(f"export {name}={value}\n" for name, value in secrets.items()), encoding="utf-8")
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+    record = _add_repo_record()
+    del record.answers["vcs"]["token_from_repo"]
+    record.answers["vcs"]["token"] = {"var": "ACME_APP_GITHUB_TOKEN"}
+    record.token_var = "ACME_APP_GITHUB_TOKEN"
+    await _write(record, config_with_project, env)
+    written = (config_with_project / "projects" / "acme" / "repos" / "app.yaml").read_text(encoding="utf-8")
+    assert written == repo_yaml(_app_answers(token_var="ACME_APP_GITHUB_TOKEN"))
+    assert 'provider: "github"' in written and 'token: "${ACME_APP_GITHUB_TOKEN}"' in written
+    vcs = load_config(str(config_with_project))[1]["acme"].repos["app"].vcs
+    assert (vcs.provider, vcs.github.token, vcs.github.owner, vcs.github.repo) == ("github", "own-secret-7", "acme",
+                                                                                  "app")
 
 
 async def test_the_written_project_yaml_is_the_builders_with_the_language(config, env):
@@ -185,9 +232,52 @@ async def test_the_written_project_yaml_is_the_builders_with_the_language(config
     expected = yaml.safe_load(project_yaml(ProjectAnswers(
         project_id="acme", display_name="Acme",
         tracker={"provider": "jira", "jira": {k: v for k, v in JIRA["jira"].items() if k != "token"}},
-        tracker_vars={"token": "ACME_JIRA_TOKEN"}, bot_token_var="ACME_TELEGRAM_BOT_TOKEN", chat_id="-100")))
+        tracker_vars={"token": "ACME_JIRA_TOKEN"}, bot_token_var="ACME_TELEGRAM_BOT_TOKEN", chat_id="-100",
+        forge={"provider": "github", "url": "", "token_var": "ACME_GITHUB_TOKEN"})))
     expected["telegram"]["language"] = "en"
     assert written == expected
+
+
+def _gitlab_new_org_record() -> SetupRecord:
+    """A new organization on GitLab whose Jira labels are left empty: label-free."""
+    record = _new_project_record()
+    record.answers["tracker"]["jira"]["trigger_labels"] = []
+    record.answers["vcs"] = {"provider": "gitlab", "default_branch": "develop",
+                             "gitlab": {"url": "https://gitlab.nayax.net", "project_path": "retail/app"},
+                             "token": {"var": "ACME_GITLAB_TOKEN"}}
+    record.token_var = "ACME_GITLAB_TOKEN"
+    return record
+
+
+def _added_to_the_gitlab_org() -> SetupRecord:
+    answers = {
+        "mode": "add_repo",
+        "identity": {"project_id": "acme", "repo_id": "web", "repo_display_name": "Web"},
+        "vcs": {"provider": "gitlab", "default_branch": "main",
+                "gitlab": {"url": "https://gitlab.nayax.net", "project_path": "retail/web"}},
+    }
+    return SetupRecord(project_id="acme", repo_id="web", mode="add_repo", state="review", answers=answers,
+                       token_var="ACME_GITLAB_TOKEN", fields=_fields())
+
+
+async def test_a_new_org_writes_a_config_that_loads_with_the_inherited_forge(config, env, secrets_set, monkeypatch):
+    monkeypatch.setenv("ACME_GITLAB_TOKEN", "gitlab-secret-5")
+    with env.open("a", encoding="utf-8") as f:
+        f.write("export ACME_GITLAB_TOKEN=gitlab-secret-5\n")
+    await _write(_gitlab_new_org_record(), config, env)
+    project = (config / "projects" / "acme" / "project.yaml").read_text(encoding="utf-8")
+    assert 'gitlab:\n    url: "https://gitlab.nayax.net"\n    token: "${ACME_GITLAB_TOKEN}"\n' in project
+    assert "    trigger_labels: []\n" in project
+
+    await _write(_added_to_the_gitlab_org(), config, env)
+    loaded = load_config(str(config))[1]["acme"]
+    for repo_id, path, branch in (("app", "retail/app", "develop"), ("web", "retail/web", "main")):
+        text = (config / "projects" / "acme" / "repos" / f"{repo_id}.yaml").read_text(encoding="utf-8")
+        assert "token" not in text and "url:" not in text and "tracker_label" not in text
+        gitlab = loaded.repos[repo_id].vcs.gitlab
+        assert (gitlab.url, gitlab.token, gitlab.project_id) == ("https://gitlab.nayax.net", "gitlab-secret-5", path)
+        assert loaded.repos[repo_id].vcs.default_branch == branch
+    assert loaded.config.tracker.jira.trigger_labels == []
 
 
 @pytest.mark.parametrize("mode", ["new_project", "add_repo"])
@@ -468,6 +558,15 @@ def test_the_tracker_host_has_no_user_and_keeps_its_port(config):
     record.answers["tracker"]["jira"]["url"] = "https://user:secret@tracker.example.com:8443/x"
     preview = environment_preview(record, config, TEMPLATE)
     assert "Jira at tracker.example.com:8443" in preview and "secret" not in preview
+
+
+@pytest.mark.parametrize("url", ["https://zqbot:zqpw1#zqpw2@tracker.example.com",
+                                 "https://zqbot:12#zqpw2@tracker.example.com", "https://[bad"])
+def test_a_tracker_host_that_cannot_be_read_names_no_user_or_password(config, url):
+    record = _new_project_record()
+    record.answers["tracker"]["jira"]["url"] = url
+    preview = environment_preview(record, config, TEMPLATE)
+    assert "Jira at . " in preview and "zq" not in preview
 
 
 async def test_a_new_project_that_appeared_during_the_check_is_not_written_over(config, env):

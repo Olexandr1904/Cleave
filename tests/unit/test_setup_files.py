@@ -121,6 +121,22 @@ def test_one_cleave_skill_keeps_the_environment_file_line():
     assert "environment_file" in repo_yaml(dataclasses.replace(SAMPLE, bug_skill="fix-bug"))
 
 
+def test_repo_yaml_with_a_shared_forge_has_no_token_or_url():
+    text = repo_yaml(dataclasses.replace(GITLAB_SAMPLE, shared_forge=True, gitlab_project_path="retail/app"))
+    assert "token" not in text and "url:" not in text
+    assert 'project_id: "retail/app"' in text
+    assert yaml.safe_load(text)["vcs"] == {"provider": "gitlab",
+                                           "gitlab": {"project_id": "retail/app", "default_branch": "main"}}
+    github = yaml.safe_load(repo_yaml(dataclasses.replace(SAMPLE, shared_forge=True)))["vcs"]
+    assert github == {"provider": "github", "github": {"owner": "acme", "repo": "app", "default_branch": "main"}}
+
+
+def test_repo_yaml_without_a_label_has_no_tracker_label_line():
+    text = repo_yaml(dataclasses.replace(SAMPLE, tracker_label=""))
+    assert "tracker_label" not in text
+    assert '  enabled: true\n\nvcs:\n  provider: "github"\n' in text
+
+
 def test_a_quote_and_a_backslash_in_a_command_round_trip():
     command = 'grep "a\\b" x'
     text = repo_yaml(dataclasses.replace(SAMPLE, test_command=command, repo_display_name='The "App"'))
@@ -148,6 +164,19 @@ def test_project_yaml_for_trello_loads(tmp_path, monkeypatch):
     _write_config(tmp_path, text, repo_yaml(SAMPLE), environment_text(_template(), FACTS))
     project = load_config(str(tmp_path))[1]["acme"]
     assert project.config.tracker.provider == "trello" and "app" in project.repos
+
+
+def test_project_yaml_writes_the_org_forge_and_empty_labels():
+    tracker = {"provider": "jira", "jira": {**JIRA.tracker["jira"], "trigger_labels": []}}
+    text = project_yaml(dataclasses.replace(JIRA, tracker=tracker, forge={
+        "provider": "gitlab", "url": "https://gitlab.nayax.net", "token_var": "NAYAX_GITLAB_TOKEN"}))
+    assert "    trigger_labels: []\n" in text
+    assert ('vcs:\n  provider: gitlab\n  gitlab:\n    url: "https://gitlab.nayax.net"\n'
+            '    token: "${NAYAX_GITLAB_TOKEN}"\n') in text
+    assert text.index("tracker:") < text.index("vcs:") < text.index("telegram:")
+    github = project_yaml(dataclasses.replace(JIRA, forge={"provider": "github", "url": "",
+                                                           "token_var": "ACME_GITHUB_TOKEN"}))
+    assert '\n\nvcs:\n  provider: github\n  github:\n    token: "${ACME_GITHUB_TOKEN}"\n\ntelegram:\n' in github
 
 
 def _step_28(provider: str, answers: ProjectAnswers) -> dict:

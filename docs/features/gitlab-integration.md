@@ -38,7 +38,7 @@ end-to-end: clone → branch → push → MR → review-comment loop → CI gate
 ## Configuration
 
 `vcs.provider: gitlab` plus a `vcs.gitlab` block — see `GitLabConfig`
-in `config/schemas.py`. The dashboard's `+ New Project` wizard renders
+in `config/schemas.py`. The dashboard's `+ New organization` wizard renders
 the GitLab fields, validates them against the live API via
 `validate_gitlab`, and writes the YAML for you.
 

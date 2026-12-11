@@ -246,7 +246,7 @@ The label scan takes the repo's tickets. It runs beside the skill runner, every 
 2. Of those, it keeps the tickets routed to a served repo whose tickets are running (`tickets pause` or `tickets pause app` holds them).
 3. It takes them one at a time, in that order, until the project's queue is full (below). Before each take it asks again whether the repo's tickets are running, so a `tickets pause` sent while the scan works stops the takes after it.
 
-A tracker that fails costs only its own project the cycle (`Label scan of <project> failed: …` in the log). The `Last Jira poll` line of `/status` says when a tracker last answered the scan.
+A tracker that fails costs only its own project the cycle (`Label scan of <project> failed: …` in the log). The `Last Jira poll` line of `/status` says when a tracker last answered the scan, or the [To do](dashboard.md#to-do) read of a label-free organization, which the scan never reads.
 
 A take goes in this order, each step done before the next:
 
@@ -275,6 +275,14 @@ A ticket taken by the scan first shows in Telegram as its run's first message: a
 
 Send `analyze ACME-1` (or `pick up ACME-1`; several keys at once work too; a [free-text command](telegram.md#free-text-commands)). Each key is looked up in the trackers and routed as the scan routes it, to the repo whose `tracker_label` is the first of the ticket's labels that names a repo; no trigger label is needed. So a ticket that carries the labels of two repos goes to the same repo by `analyze` as by the scan.
 
+**A label-free organization** ([labels.md](labels.md#a-label-free-organization)). A ticket that no labelled project's repo label routes belongs to the label-free organization on the Jira that returned it (the host of `tracker.jira.url`; an empty URL, or one whose host cannot be read, is on no Jira) whose `project_key` is the key's prefix (`RTL-1` → `RTL`). A label-free organization's repo labels route nothing, no label is written to the ticket, and, unless the daemon serves no repo, it never gets the `not found, or its repo is not on the skill flow` line. It is taken:
+
+1. into the repo of its latest run in the organization, when that repo is still served;
+2. else into the organization's served repo, when it serves only one;
+3. else not: `RTL-1: Nayax works without labels — take it from To do, where you pick the repo.`, with the organization's `project.name` (else its id). When two label-free organizations read the same Jira project, the ticket is refused the same way and both are named: `RTL-1: Nayax, Nayax Two works without labels — …`.
+
+The take is made with the organization's own tracker, whichever tracker answered first, so the move to in progress follows its workflow. A ticket that carries a repo label of a labelled project still goes there, as above. The dashboard's take field takes a key the same way.
+
 The take's steps are the scan's, but it differs in four ways: it runs again a ticket whose runs have all ended (`dropped` or `failed`); it ignores skips and Cleave's PR comment; it ignores the project's queue limit (`max_concurrent_tickets`); and it needs no trigger label and ignores the ignore labels. It refuses a ticket that has a run that has not ended under any repo of its project.
 
 A ticket with a `pr_open` run cannot be run again with `analyze`: that run never ends, since neither Approve nor Drop is taken in that state. A `no_change` run takes no Drop either; a reply sets it working again, and Drop is taken from its next message that carries the button. Or close it on the dashboard ([The run's card on the dashboard](#the-runs-card-on-the-dashboard)): it ends as `dropped`.
@@ -286,14 +294,20 @@ The answer has `Queued 1 ticket(s) for analysis: ACME-1` for the keys taken and 
 | `ACME-1: tickets are paused globally — send "tickets start"` | The tickets switch is paused. |
 | `ACME-1: tickets are paused for acme/app — send "tickets start acme/app"` | The repo's tickets are paused. |
 | `ACME-1: already has a run (<state>)` | The ticket has a run that has not ended, one in any state but `dropped` or `failed`, under any repo of its project; the state is its newest run's. Work it through its messages; once you drop it (where [Drop](#replies-and-buttons) is taken), `analyze` runs the ticket again. A `pr_open` or `no_change` run counts as not ended (above). |
+| `RTL-1: Retail A already has a run for it` | Another organization that reads the same Jira project (the same host and `project_key`; one of the two label-free) has a run of the ticket that has not ended: a ticket gets one run between them. It is refused this way whatever the way in, the label scan included; once that run ends (`dropped` or `failed`), the ticket can be taken here. Two labelled projects on one Jira project are not held to this: each takes a ticket by its own labels. |
 | `ACME-1: ticket not fetched` | `ticket.md` could not be written: the tracker did not answer. Nothing was stored; send it again. |
 | `ACME-1: no skill runner serves acme/app` | The ticket is routed to a repo the daemon does not serve: the repo has no `skill_flow` section, it was skipped at start (its startup line says why), or its project was added while the daemon runs (served after a restart). |
-| `ACME-1: not found, or its repo is not on the skill flow` | No tracker knows the key, or the ticket carries no repo's label; and every key on a daemon that serves no repo (a dry run, say). |
+| `ACME-1: not found, or its repo is not on the skill flow` | No tracker knows the key, or the ticket carries no repo's label and is of no label-free organization; and every key on a daemon that serves no repo (a dry run, say). |
+| `RTL-1: Nayax works without labels — take it from To do, where you pick the repo.` | A ticket of a label-free organization (Nayax here) that it cannot place: its latest run's repo is not served, or it has none, and the organization does not serve exactly one repo; or two label-free organizations read its Jira project. Take it from [To do](dashboard.md#to-do), where you pick the repo. |
+| `RTL-1: not a ticket of Nayax` | **Take again** in a label-free organization: the key is not of the organization's Jira project (`project_key`). |
+| `RTL-1: not found` | A ticket of a label-free organization the daemon has no tracker for; or, on **Take again**, one the organization's tracker did not return. |
 | `ACME-1: internal error (<class>)` | An error in Cleave; the log has `Skill run not taken for ACME-1 (acme/app): …`. |
 
 ### From the dashboard's To do column
 
 A third way in, beside the label scan and `analyze`: the [Tickets view's To do column](dashboard.md#to-do) lists your Jira tickets in the To Do category that Cleave does not take, and its **Take** adds the trigger labels and the repo's label to the ticket in Jira, then takes it as `analyze` does. Only served repos are offered. The list is read with the Jira account Cleave signs in with, so it is that account's tickets. A Trello project has no To do column.
+
+In a [label-free organization](labels.md#a-label-free-organization) To do is the way in: every card offers every served repo of the organization, and **Take** writes no label. It takes the ticket straight into the repo picked on the card (`ManualTake.take_into`), under the same pauses, answered `Taken.` or `Not taken: <why>.` ([To do](dashboard.md#to-do)). A refused Take puts the card back, to be taken again, unless the ticket has a run by then (`Not taken: already has a run (queued).`, say), in this organization or in another that reads the same Jira project (`Not taken: Retail A already has a run for it.`): it is not offered again while that run has not ended, and To do leaves such a ticket out at its next read. The label scan never reads the organization, so it never races this Take ([Known limits](#known-limits)).
 
 ### What the run publishes
 
@@ -338,7 +352,7 @@ A run has a card in the dashboard's [Tickets view](dashboard.md#tickets-view): *
 
 - A run with a PR goes to Done and stays there: Cleave does not follow it to its merge. From there the PR is run from the [Reviews view](dashboard.md#reviews-view): the card links there when reviewer mode serves the repo, else to the PR on the forge.
 - A run that ended without a change (`no_change`) stays In progress until you reply to it or close it. **Close** is the dashboard's alone (the run's Telegram message has no such button): the run becomes `dropped` with the reason `closed by the operator`, its worktree is removed as any dropped run's, and nothing is written to the tracker.
-- The field under the board takes tickets by key, as `analyze` does ([Taking a ticket by hand](#taking-a-ticket-by-hand)), and a Done card that was dropped or failed has **Take again** when its key has the shape the field takes (`ACME-1`). Both are there only when the daemon serves a repo.
+- The field under the board takes tickets by key, as `analyze` does ([Taking a ticket by hand](#taking-a-ticket-by-hand)), and a Done card that was dropped or failed has **Take again** when its key has the shape the field takes (`ACME-1`). Both are there only when the daemon serves a repo. In a label-free organization Take again takes the ticket into the card's repo (its run's), and writes no label; a labelled project's Take again takes it by key, as the field does.
 
 To list every run, whatever its age, use the query in [Where things live on the host](#where-things-live-on-the-host).
 

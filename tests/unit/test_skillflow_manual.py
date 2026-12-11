@@ -6,7 +6,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from config.schemas import LoadedProject, ProjectConfig, ProjectInfo, RepoConfig, RepoInfo
+from config.schemas import (
+    JiraConfig,
+    LoadedProject,
+    ProjectConfig,
+    ProjectInfo,
+    RepoConfig,
+    RepoInfo,
+    TrackerConfig,
+)
 from integrations.base.tracker import TicketData
 from orchestrator.reviewer.db import connect
 from orchestrator.skillflow.intake import Taken
@@ -16,6 +24,8 @@ from orchestrator.switches import scope_of
 from orchestrator.ticket_prioritizer import route_tickets
 
 NOW = "2026-12-01T10:00:00+00:00"
+NAYAX_JIRA = "https://nayax-cloud.atlassian.net"
+REFUSAL = "RTL-1: Nayax works without labels — take it from To do, where you pick the repo."
 
 
 class FakeTracker:
@@ -69,37 +79,64 @@ def ticket(key: str, repo_id: str | None = "app") -> TicketData:
     return TicketData(id=key, url=f"https://acme.example/browse/{key}", summary=key, description="", labels=labels)
 
 
+def label_free(project_id: str, name: str) -> LoadedProject:
+    """A label-free project on the Nayax Jira, project key RTL, with repos pos and kds and no repo labels."""
+    jira = JiraConfig(url=NAYAX_JIRA, project_key="RTL", trigger_labels=[])
+    return LoadedProject(config=ProjectConfig(project=ProjectInfo(id=project_id, name=name),
+                                              tracker=TrackerConfig(jira=jira)),
+                         repos={repo_id: RepoConfig(repo=RepoInfo(id=repo_id)) for repo_id in ("pos", "kds")})
+
+
+def rtl(key: str, *labels: str) -> TicketData:
+    return TicketData(id=key, url=f"{NAYAX_JIRA}/browse/{key}", summary=key, description="", labels=list(labels))
+
+
+def taken(rig) -> list[tuple[str, str, str]]:
+    return [(key, project_id, repo_id) for key, project_id, repo_id, *_ in rig.intake.calls]
+
+
 @pytest.fixture
 def rig(tmp_path):
-    """Project acme: app served, web and api not. Its tracker knows ACME-1, of app. The staged path
-    answers every key it is given as queued, but those in `staged_refusing` with their reason."""
+    """Project acme: app served, web and api not. Its tracker knows ACME-1, of app. Project nayax (Nayax) is
+    label-free on the Nayax Jira, project key RTL, its repos pos and kds served; its own tracker knows RTL-1, which has
+    no label. `served` are the scopes a skill runner serves. The staged path answers every key it is given as queued,
+    but those in `staged_refusing` with their reason."""
     store = SkillStore(connect(tmp_path / "reviewer.db"))
     tracker = FakeTracker(ticket("ACME-1"))
-    r = SimpleNamespace(store=store, intake=FakeIntake(store), tracker=tracker, trackers={"acme": tracker},
+    nayax_tracker = FakeTracker(rtl("RTL-1"))
+    r = SimpleNamespace(store=store, intake=FakeIntake(store), tracker=tracker, nayax_tracker=nayax_tracker,
+                        trackers={"acme": tracker, "nayax": nayax_tracker},
+                        served={"acme/app", "nayax/pos", "nayax/kds"},
                         paused=set(), globally=False, staged_calls=[], staged_refusing={})
     r.projects = {"acme": LoadedProject(config=ProjectConfig(project=ProjectInfo(id="acme")),
                                         repos={cfg.repo.id: cfg for cfg in (repo("app"), repo("web", served=False),
-                                                                            repo("api", served=False))})}
+                                                                            repo("api", served=False))}),
+                  "nayax": label_free("nayax", "Nayax")}
 
     async def staged(ticket_ids):
         r.staged_calls.append(list(ticket_ids))
         return {"valid": [key for key in ticket_ids if key not in r.staged_refusing],
                 "invalid": [f"{key}: {r.staged_refusing[key]}" for key in ticket_ids if key in r.staged_refusing]}
 
-    async def take(ticket_ids):
-        manual = ManualTake(r.projects, r.trackers, r.intake, staged=staged,
-                            is_running=lambda project_id, repo_id: (not r.globally
-                                                                    and scope_of(project_id, repo_id) not in r.paused),
-                            paused_globally=lambda: r.globally)
-        return await manual(ticket_ids)
+    def manual():
+        return ManualTake(r.projects, r.trackers, r.intake, staged=staged,
+                          is_running=lambda project_id, repo_id: (not r.globally
+                                                                  and scope_of(project_id, repo_id) not in r.paused),
+                          paused_globally=lambda: r.globally, runs=r.store, served=frozenset(r.served))
 
-    def run(scope, ticket_id, state):
-        stored = r.store.add_run(scope, ticket_id, NOW, skill="fix-this")
+    async def take(ticket_ids, **kwargs):
+        return await manual()(ticket_ids, **kwargs)
+
+    async def take_into(key, project_id, repo_id):
+        return await manual().take_into(key, project_id, repo_id)
+
+    def run(scope, ticket_id, state, at=NOW):
+        stored = r.store.add_run(scope, ticket_id, at, skill="fix-this")
         stored.state = state
-        r.store.save(stored, NOW)
+        r.store.save(stored, at)
         return stored
 
-    r.take, r.run = take, run
+    r.take, r.take_into, r.run = take, take_into, run
     return r
 
 
@@ -177,3 +214,175 @@ async def test_a_ticket_with_two_repo_labels_goes_where_the_scan_sends_it(rig, a
     await rig.take(["ACME-5"])
     # Served or not, backend's: the entrance refuses a repo no runner serves.
     assert [repo_id for _, _, repo_id, *_ in rig.intake.calls] == ["backend"] and rig.staged_calls == []
+
+
+async def test_a_label_free_ticket_with_one_served_repo_is_taken_into_it(rig):
+    rig.served.discard("nayax/kds")
+    assert await rig.take(["RTL-1"]) == {"valid": ["RTL-1"], "invalid": []}
+    [(key, project_id, repo_id, repo_cfg, given, explicit)] = rig.intake.calls
+    assert (key, project_id, repo_id, explicit) == ("RTL-1", "nayax", "pos", True)
+    assert repo_cfg is rig.projects["nayax"].repos["pos"] and given is rig.nayax_tracker
+
+async def test_a_label_free_ticket_with_several_repos_is_refused(rig):
+    assert await rig.take(["RTL-1"]) == {"valid": [], "invalid": [REFUSAL]}
+    assert rig.intake.calls == []
+
+@pytest.mark.parametrize("newest, older", [("kds", "pos"), ("pos", "kds")])
+async def test_a_label_free_ticket_goes_to_the_repo_of_its_latest_run(rig, newest, older):
+    """The newest run by created_at: not the last one stored, nor the first or last repo of the config (pos, kds)."""
+    rig.run(f"nayax/{newest}", "RTL-1", "dropped")
+    rig.run(f"nayax/{older}", "RTL-1", "failed", at="2026-12-01T09:00:00+00:00")
+    await rig.take(["RTL-1"])
+    assert taken(rig) == [("RTL-1", "nayax", newest)]
+
+@pytest.mark.parametrize("kds_served", [True, False])
+async def test_a_label_free_ticket_never_reaches_the_staged_path(rig, kds_served):
+    if not kds_served:
+        rig.served.discard("nayax/kds")
+    await rig.take(["RTL-1"])
+    assert rig.staged_calls == []
+
+@pytest.mark.parametrize("kds_served", [True, False])
+async def test_a_lower_case_key_is_owned(rig, kds_served):
+    if not kds_served:
+        rig.served.discard("nayax/kds")
+    answer = await rig.take(["rtl-1"])
+    assert answer == ({"valid": [], "invalid": [REFUSAL]} if kds_served else {"valid": ["RTL-1"], "invalid": []})
+    assert rig.staged_calls == []
+
+async def test_a_labelled_projects_repo_label_still_wins(rig):
+    """A ticket of the label-free organization's Jira that carries acme's repo label goes to acme/app, with the
+    tracker that found it, as before."""
+    rig.nayax_tracker.tickets["RTL-2"] = rtl("RTL-2", "ai-pipeline", "repo-app")
+    assert await rig.take(["RTL-2"]) == {"valid": ["RTL-2"], "invalid": []}
+    [(key, project_id, repo_id, _, given, _)] = rig.intake.calls
+    assert (key, project_id, repo_id) == ("RTL-2", "acme", "app") and given is rig.nayax_tracker
+
+async def test_a_label_free_projects_repo_label_does_not_route(rig):
+    rig.projects["nayax"].repos["pos"].tracker_label = "repo-pos"
+    rig.nayax_tracker.tickets["RTL-1"] = rtl("RTL-1", "repo-pos")
+    assert await rig.take(["RTL-1"]) == {"valid": [], "invalid": [REFUSAL]}
+    assert rig.intake.calls == []
+
+async def test_a_latest_run_in_a_repo_no_longer_served_falls_back(rig):
+    rig.run("nayax/kds", "RTL-1", "dropped")
+    rig.served.discard("nayax/kds")
+    await rig.take(["RTL-1"])
+    assert taken(rig) == [("RTL-1", "nayax", "pos")]
+
+async def test_the_owners_tracker_makes_the_take(rig):
+    """acme's tracker is on the same Jira site and is asked first: it finds RTL-1, but the take (and its move to in
+    progress) is made with nayax's."""
+    rig.projects["acme"].config.tracker.jira.url = NAYAX_JIRA
+    rig.tracker.tickets["RTL-1"] = rig.nayax_tracker.tickets["RTL-1"]
+    rig.served.discard("nayax/kds")
+    assert await rig.take(["RTL-1"]) == {"valid": ["RTL-1"], "invalid": []}
+    assert rig.tracker.asked == ["RTL-1"] and rig.nayax_tracker.asked == []
+    [(*_, given, _)] = rig.intake.calls
+    assert given is rig.nayax_tracker
+
+async def test_a_finder_on_another_jira_host_sends_the_ticket_to_the_staged_path(rig):
+    """acme's tracker, on another Jira, is asked first and returns an unlabelled RTL-1: nayax does not own it there."""
+    rig.projects["acme"].config.tracker.jira.url = "https://acme.atlassian.net"
+    rig.tracker.tickets["RTL-1"] = rtl("RTL-1")
+    assert await rig.take(["RTL-1"]) == {"valid": ["RTL-1"], "invalid": []}    # the staged path's answer
+    assert rig.staged_calls == [["RTL-1"]] and rig.intake.calls == [] and rig.nayax_tracker.asked == []
+
+
+@pytest.mark.parametrize("acme_url, nayax_url", [("", ""), ("https://[bad", NAYAX_JIRA)])
+async def test_a_finder_with_no_host_finds_no_owner(rig, acme_url, nayax_url):
+    """acme's Jira URL is empty as nayax's is, or cannot be read: a host that is not there is no host."""
+    rig.projects["acme"].config.tracker.jira.url = acme_url
+    rig.projects["nayax"].config.tracker.jira.url = nayax_url
+    rig.tracker.tickets["RTL-1"] = rtl("RTL-1")
+    assert await rig.take(["RTL-1"]) == {"valid": ["RTL-1"], "invalid": []}    # the staged path's answer
+    assert rig.staged_calls == [["RTL-1"]] and rig.intake.calls == []
+
+
+@pytest.mark.parametrize("field", ["url", "project_key"])
+async def test_a_label_free_jira_url_or_key_with_no_value_owns_nothing(rig, field):
+    """`url:` or `project_key:` left with no value in nayax's project.yaml loads as None: a key no repo label routes
+    still goes to the staged path, as before, and take_into refuses."""
+    setattr(rig.projects["nayax"].config.tracker.jira, field, None)
+    rig.projects["acme"].config.tracker.jira.url = NAYAX_JIRA if field == "project_key" else "https://acme.atlassian.net"
+    rig.tracker.tickets["ACME-7"] = ticket("ACME-7", repo_id=None)
+    assert await rig.take(["ACME-7"]) == {"valid": ["ACME-7"], "invalid": []}    # the staged path's answer
+    assert rig.staged_calls == [["ACME-7"]] and rig.intake.calls == []
+    if field == "project_key":
+        assert await rig.take_into("RTL-1", "nayax", "pos") == {"valid": [], "invalid": ["RTL-1: not a ticket of Nayax"]}
+
+
+async def test_an_owner_without_a_tracker_is_refused(rig):
+    """nayax owns RTL-1, found by acme's tracker on its Jira, but no tracker was built for nayax: nothing is taken."""
+    rig.projects["acme"].config.tracker.jira.url = NAYAX_JIRA
+    rig.tracker.tickets["RTL-1"] = rtl("RTL-1")
+    rig.served.discard("nayax/kds")
+    del rig.trackers["nayax"]
+    assert await rig.take(["RTL-1"]) == {"valid": [], "invalid": ["RTL-1: not found"]}
+    assert rig.intake.calls == [] and rig.staged_calls == []
+
+
+@pytest.mark.parametrize("name, names", [("Nayax Two", "Nayax, Nayax Two"), ("", "Nayax, nayax2")])
+async def test_two_label_free_owners_refuse(rig, name, names):
+    rig.projects["nayax2"] = label_free("nayax2", name)
+    rig.served.discard("nayax/kds")    # nayax alone would take it into pos
+    assert await rig.take(["RTL-1"]) == {
+        "valid": [], "invalid": [f"RTL-1: {names} works without labels — take it from To do, where you pick the repo."]}
+    assert rig.intake.calls == [] and rig.staged_calls == []
+
+async def test_take_into_takes_into_the_named_repo(rig):
+    assert await rig.take_into("RTL-1", "nayax", "kds") == {"valid": ["RTL-1"], "invalid": []}
+    [(key, project_id, repo_id, repo_cfg, given, explicit)] = rig.intake.calls
+    assert (key, project_id, repo_id, explicit) == ("RTL-1", "nayax", "kds", True)
+    assert repo_cfg is rig.projects["nayax"].repos["kds"] and given is rig.nayax_tracker
+
+@pytest.mark.parametrize("globally", [True, False])
+async def test_take_into_keeps_the_pause_refusals(rig, globally):
+    if globally:
+        rig.globally = True
+        reason = 'tickets are paused globally — send "tickets start"'
+    else:
+        rig.paused.add("nayax/kds")
+        reason = 'tickets are paused for nayax/kds — send "tickets start nayax/kds"'
+    assert await rig.take_into("RTL-1", "nayax", "kds") == {"valid": [], "invalid": [f"RTL-1: {reason}"]}
+    assert rig.intake.calls == []
+
+async def test_take_into_refuses_another_projects_key(rig):
+    assert await rig.take_into("ACME-1", "nayax", "pos") == {"valid": [], "invalid": ["ACME-1: not a ticket of Nayax"]}
+    assert rig.intake.calls == [] and rig.nayax_tracker.asked == []
+
+async def test_take_into_refuses_a_labelled_project_and_an_unserved_repo(rig):
+    rig.served.discard("nayax/kds")
+    assert await rig.take_into("ACME-1", "acme", "app") == {"valid": [],
+                                                           "invalid": ["ACME-1: acme takes its tickets by label"]}
+    assert await rig.take_into("RTL-1", "nayax", "kds") == {"valid": [],
+                                                           "invalid": ["RTL-1: no skill runner serves nayax/kds"]}
+    assert rig.intake.calls == [] and rig.tracker.asked == rig.nayax_tracker.asked == []
+
+async def test_take_into_refuses_a_project_this_daemon_does_not_know(rig):
+    assert await rig.take_into("RTL-1", "ghost", "pos") == {
+        "valid": [], "invalid": ["RTL-1: organization 'ghost' is not known to this daemon"]}
+    assert rig.intake.calls == [] and rig.nayax_tracker.asked == []
+
+
+async def test_take_into_answers_a_key_its_tracker_does_not_know(rig):
+    assert await rig.take_into("RTL-9", "nayax", "pos") == {"valid": [], "invalid": ["RTL-9: not found"]}
+    assert rig.nayax_tracker.asked == ["RTL-9"]
+    del rig.trackers["nayax"]    # no tracker was built for it (a Jira URL left empty)
+    assert await rig.take_into("RTL-1", "nayax", "pos") == {"valid": [], "invalid": ["RTL-1: not found"]}
+    assert rig.intake.calls == []
+
+async def test_a_scope_takes_a_label_free_ticket_into_its_repo(rig):
+    assert await rig.take(["RTL-1"], scope="nayax/kds") == {"valid": ["RTL-1"], "invalid": []}
+    assert taken(rig) == [("RTL-1", "nayax", "kds")]
+
+async def test_a_scope_on_a_labelled_ticket_is_ignored(rig):
+    assert await rig.take(["ACME-1"], scope="acme/web") == {"valid": ["ACME-1"], "invalid": []}
+    assert taken(rig) == [("ACME-1", "acme", "app")]
+
+async def test_a_scope_goes_with_one_key_and_a_served_repo(rig):
+    """Otherwise each key is taken as without it: RTL-1 has two served repos and is refused."""
+    assert await rig.take(["RTL-1", "ACME-1"], scope="nayax/kds") == {"valid": ["ACME-1"], "invalid": [REFUSAL]}
+    rig.served.discard("nayax/kds")
+    assert await rig.take(["RTL-1"], scope="nayax/kds") == {"valid": ["RTL-1"], "invalid": []}
+    assert taken(rig) == [("ACME-1", "acme", "app"), ("RTL-1", "nayax", "pos")]

@@ -210,9 +210,9 @@ async function renderAttribution(el) {
         <span id="attribution-status" class="settings-pill pill-idle"></span>
       </div>
     `;
-    const on = document.getElementById('attribution-on');
-    const save = document.getElementById('attribution-save');
-    const pill = document.getElementById('attribution-status');
+    const on = el.querySelector('#attribution-on');
+    const save = el.querySelector('#attribution-save');
+    const pill = el.querySelector('#attribution-status');
     on.addEventListener('change', () => {
       save.disabled = on.checked === baseline;
       setPill(pill, '', 'pill-idle');

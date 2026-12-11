@@ -575,12 +575,12 @@ function openRow(view, row) {
 }
 
 function closePanel(view) {
-  const key = rowKey(openPr.scope, openPr.number);
+  const key = openKey();  // none: a node change closed the PR and the panel is not redrawn yet
   openPr = null;
   delete view.querySelector('.review-panel').dataset.pr;
   markRows(view);
   paintPanel(view);
-  view.querySelector(`[data-review-row="${CSS.escape(key)}"]`)?.focus();
+  if (key) view.querySelector(`[data-review-row="${CSS.escape(key)}"]`)?.focus();
 }
 
 // ── Events ──

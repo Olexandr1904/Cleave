@@ -241,3 +241,10 @@ def test_a_repos_own_token_that_is_no_variable_is_not_named_by_the_orgs(tmp_path
     repo = load(tmp_path, ORG, {"vcs": {"gitlab": {"project_id": "retail/app", "token": token}}})
     assert repo.vcs.gitlab.token == token
     assert "vcs.gitlab.token" not in repo.env_refs
+
+
+def test_the_org_token_does_not_go_to_its_host_over_another_scheme(tmp_path):
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, ORG, {"vcs": {"gitlab": {"url": "http://gitlab.nayax.net", "project_id": "retail/app"}}})
+    assert e.value.field == "vcs.gitlab.url"
+    assert "the organization's token is for https://gitlab.nayax.net, not for http://gitlab.nayax.net" in str(e.value)

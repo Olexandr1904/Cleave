@@ -44,12 +44,11 @@ class ManualTake:
 
     async def __call__(self, ticket_ids: list[str], *, scope: str | None = None) -> dict[str, list[str]]:
         """`scope` ("<project>/<repo>", sent by Take again) takes one key into that repo when the project is label-free
-        and the repo served; otherwise it is not used."""
+        (a repo no runner serves is refused, not swapped for another); otherwise it is not used."""
         if scope is not None and len(ticket_ids) == 1:
             project_id, _, repo_id = scope.partition("/")
             project = self._projects.get(project_id)
-            if (project is not None and is_label_free(project)
-                    and repo_id in served_repo_ids(project, project_id, self._served)):
+            if project is not None and is_label_free(project):
                 return await self.take_into(ticket_ids[0], project_id, repo_id)
         valid: list[str] = []
         invalid: list[str] = []
@@ -91,7 +90,10 @@ class ManualTake:
             if ticket is None:
                 return {"valid": [], "invalid": [f"{key}: not found"]}
             key = ticket.id
-            reason = await self._take(ticket, project_id, repo_id, project.repos[repo_id], tracker)
+            if key_prefix(key) != (project.config.tracker.jira.project_key or "").upper():
+                reason = f"not a ticket of {name}"      # Jira answered a moved ticket under its new key
+            else:
+                reason = await self._take(ticket, project_id, repo_id, project.repos[repo_id], tracker)
         return {"valid": [], "invalid": [f"{key}: {reason}"]} if reason else {"valid": [key], "invalid": []}
 
     async def _find(self, key: str) -> tuple[TicketData, TrackerInterface, str] | None:

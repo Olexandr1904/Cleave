@@ -1442,8 +1442,9 @@ async def test_with_the_switch_off_the_session_commits_as_the_host(tmp_path, mon
     run = await rig.go()
     env = rig.llm.calls[0]["env"]
     assert run.state == "no_change" and not AUTHOR_VARS & env.keys()
-    assert [env[f"GIT_CONFIG_{part}_{i}"] for i in (0, 1) for part in ("KEY", "VALUE")] == [
-        "user.name", "Host Person", "user.email", "host@example.com"]
+    config = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))}
+    assert config == {f"{who}.{what}": value for who in ("user", "author", "committer")
+                      for what, value in (("name", "Host Person"), ("email", "host@example.com"))}
     settings = _settings(rig.llm.calls[0])
     assert settings["attribution"] == {"commit": "", "pr": ""} and settings["includeCoAuthoredBy"] is False
 

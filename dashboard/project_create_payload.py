@@ -290,7 +290,7 @@ def org_forge(project_raw: dict) -> dict | None:
     (gitlab_url_refusal: not https, a host that cannot be read, or a user or a password, which would reach the
     page)."""
     vcs = project_raw.get("vcs")
-    provider = vcs.get("provider") if isinstance(vcs, dict) else None
+    provider = (vcs.get("provider") or "github") if isinstance(vcs, dict) else None   # the loader's default
     if not (isinstance(provider, str) and provider in VCS_PROVIDERS and isinstance(vcs.get(provider), dict)):
         return None
     token_var = _token_var_of(project_raw, provider)
@@ -316,6 +316,10 @@ def org_token_refusal(project_id: str, forge: dict, url: str) -> str:
         return ""
     org_host, request_host = url_host(forge["url"]), url_host(str(url))
     if org_host and org_host == request_host:
+        # The repo's YAML leaves the URL to project.yaml: another path on the host would be dropped unseen.
+        if urlsplit(forge["url"]).path.rstrip("/") != urlsplit(str(url)).path.rstrip("/"):
+            return (f"organization '{project_id}' has its GitLab at {org_host}{urlsplit(forge['url']).path}; "
+                    "a repo at another path of the host is written in its YAML by hand")
         return ""
     return (f"organization '{project_id}' has its token for {org_host or UNREADABLE}, not for "
             f"{request_host or UNREADABLE}")

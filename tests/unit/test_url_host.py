@@ -11,6 +11,9 @@ from config.url_host import url_host
     ("https://jira.local:8443", "jira.local:8443"),
     ("https://bot:s3cret@GitLab.Example.com/", "gitlab.example.com"),
     ("https://gitlab.example.com/gitlab/", "gitlab.example.com"),
+    ("https://[::1]:8080/", "[::1]:8080"),       # not the host of https://[::1:8080]
+    ("https://[::1:8080]/", "[::1:8080]"),
+    ("https://gitlab.example.com:0", "gitlab.example.com:0"),
     ("gitlab.example.com", ""),                  # no scheme: no host
     ("", ""),
 ])

@@ -381,8 +381,17 @@ async def test_a_scope_on_a_labelled_ticket_is_ignored(rig):
     assert taken(rig) == [("ACME-1", "acme", "app")]
 
 async def test_a_scope_goes_with_one_key_and_a_served_repo(rig):
-    """Otherwise each key is taken as without it: RTL-1 has two served repos and is refused."""
+    """With more keys each is taken as without it: RTL-1 has two served repos and is refused. A scope whose repo is
+    no longer served is refused: the ticket does not go to the organization's other repo."""
     assert await rig.take(["RTL-1", "ACME-1"], scope="nayax/kds") == {"valid": ["ACME-1"], "invalid": [REFUSAL]}
     rig.served.discard("nayax/kds")
-    assert await rig.take(["RTL-1"], scope="nayax/kds") == {"valid": ["RTL-1"], "invalid": []}
-    assert taken(rig) == [("ACME-1", "acme", "app"), ("RTL-1", "nayax", "pos")]
+    assert await rig.take(["RTL-1"], scope="nayax/kds") == {
+        "valid": [], "invalid": ["RTL-1: no skill runner serves nayax/kds"]}
+    assert taken(rig) == [("ACME-1", "acme", "app")]
+
+
+async def test_take_into_refuses_a_ticket_jira_answers_under_another_projects_key(rig):
+    """A ticket moved to another Jira project still answers to its old key."""
+    rig.nayax_tracker.tickets["RTL-9"] = rtl("MOVED-3")
+    assert await rig.take_into("RTL-9", "nayax", "pos") == {"valid": [], "invalid": ["MOVED-3: not a ticket of Nayax"]}
+    assert rig.intake.calls == []

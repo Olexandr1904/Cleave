@@ -980,3 +980,10 @@ def test_a_repo_added_to_an_organization_takes_its_attribution():
     p["git"] = {"cleave_attribution": False}
     assert refusal(validate_payload, p) == {
         "git": "a repo added to an organization that exists takes the organization's"}
+
+
+def test_the_org_token_refuses_another_path_of_its_host():
+    from dashboard.project_create_payload import org_token_refusal
+    forge = {"provider": "gitlab", "url": "https://gitlab.nayax.net", "token_var": "NAYAX_GITLAB_TOKEN"}
+    assert org_token_refusal("nayax", forge, "https://gitlab.nayax.net/") == ""
+    assert "another path" in org_token_refusal("nayax", forge, "https://gitlab.nayax.net/second")

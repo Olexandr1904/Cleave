@@ -269,3 +269,18 @@ def test_off_a_build_variable_does_not_set_an_author():
                     "host@example.com", cleave_attribution=False)
     assert not AUTHOR & env.keys()
     assert env["JAVA_HOME"] == "/jdk"
+
+
+def test_off_the_checkouts_own_author_does_not_win(tmp_path):
+    import os
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    environ = {"HOME": str(tmp_path), "PATH": os.environ["PATH"]}
+    env = skill_env(environ, [], "Host Person", "host@example.com", cleave_attribution=False)
+    git = partial(subprocess.run, cwd=repo, env=env, check=True, capture_output=True, text=True)
+    git(["git", "init", "-q"])
+    git(["git", "config", "author.name", "Someone Else"])
+    git(["git", "config", "committer.email", "else@example.com"])
+    git(["git", "commit", "-q", "--allow-empty", "-m", "x"])
+    assert git(["git", "log", "-1", "--format=%an <%ae> %cn <%ce>"]).stdout.strip() == (
+        "Host Person <host@example.com> Host Person <host@example.com>")

@@ -40,7 +40,7 @@ telegram:
   language: uk        # en (default) or uk
 ```
 
-A project without `telegram.language` follows `telegram.language` in `global.yaml`, and English when that has none too. Any other value stops the config from loading (`'telegram.language' must be one of ('en', 'uk')`). Set it in the dashboard (**Settings → Telegram language**, or the **+ New Project** wizard's Notifications step), or in the YAML. A change made in Settings applies to the next message; one made in the YAML by hand, after a restart.
+A project without `telegram.language` follows `telegram.language` in `global.yaml`, and English when that has none too. Any other value stops the config from loading (`'telegram.language' must be one of ('en', 'uk')`). Set it in the dashboard (**Settings → Telegram language**, or the **+ New organization** wizard's Notifications step), or in the YAML. A change made in Settings applies to the next message; one made in the YAML by hand, after a restart.
 
 **Which language a message takes:**
 
@@ -113,7 +113,7 @@ The switches are stored in `~/CleaveData/reviewer/reviewer.db` and survive resta
 
 ### The status summary
 
-The summary has the mode, the uptime and `Last Jira poll`, when a tracker last answered the [label scan](skill-flow.md#when-a-ticket-is-taken). Then comes a block of the [skill runs](skill-flow.md): those that wait for you, a line each with what it waits on (`a question`, `stopped: <reason>`, `stopped by the skill`, `interrupted by a restart`, `no change: <outcome>`), and those that work, by key on one line. A run with a PR is not counted. No block when no run waits or works; `Skill runs: not read (<error>)` when the runs cannot be read.
+The summary has the mode, the uptime and `Last Jira poll`, when a tracker last answered the [label scan](skill-flow.md#when-a-ticket-is-taken) (or, for a [label-free organization](labels.md#a-label-free-organization), the To do column's read). Then comes a block of the [skill runs](skill-flow.md): those that wait for you, a line each with what it waits on (`a question`, `stopped: <reason>`, `stopped by the skill`, `interrupted by a restart`, `no change: <outcome>`), and those that work, by key on one line. A run with a PR is not counted. No block when no run waits or works; `Skill runs: not read (<error>)` when the runs cannot be read.
 
 ```
 Cleave Status

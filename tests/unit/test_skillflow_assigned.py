@@ -328,3 +328,113 @@ async def test_a_take_that_raises_is_refused(rig, acme):
 
     answer = await _take(rig, boom)("acme", "ACME-1", "app")
     assert answer == TakeAnswer("refused", "Labelled; not taken: RuntimeError. The label scan takes it when it can.")
+
+
+# --- a label-free organization ---
+
+class FakeTakeInto:
+    def __init__(self, answer=None):
+        self.calls: list[tuple[str, str, str]] = []
+        self.answer = answer
+
+    async def __call__(self, key, project_id, repo_id):
+        self.calls.append((key, project_id, repo_id))
+        return self.answer or {"valid": [key], "invalid": []}
+
+
+@pytest.fixture
+def free(rig):
+    """initech, label-free (trigger_labels: []): `pos` and `kds` served (`kds` without a repo label), `web` not."""
+    kds = repo("kds")
+    kds.tracker_label = ""
+    tracker = rig.add("initech", repo("pos"), kds, repo("web", served=False))
+    rig.projects["initech"].config.tracker.jira.trigger_labels = []
+    return tracker
+
+
+def _take_free(rig, take_into, take=None):
+    return AssignedTake(rig.projects, rig.trackers.get, rig.store, take or FakeTake(), runs=rig.runs,
+                        served=frozenset(rig.served), take_into=take_into)
+
+
+async def test_label_free_lists_every_assigned_ticket_offering_every_served_repo(rig, free):
+    free.tickets = [ticket("SHOP-1"), ticket("SHOP-2", "ai-pipeline", "repo-pos")]
+    await rig.poll().cycle()
+    assert [(t.key, t.offers, t.blocked) for t in listed(rig, "initech").values()] == [
+        ("SHOP-1", ("pos", "kds"), ""), ("SHOP-2", ("pos", "kds"), "")]
+
+
+async def test_label_free_take_writes_no_label(rig, free):
+    await _listed(rig, free, ticket("SHOP-1"))
+    take, take_into = FakeTake(), FakeTakeInto()
+    answer = await _take_free(rig, take_into, take)("initech", "SHOP-1", "kds")
+    assert answer == TakeAnswer("done", "Taken.")
+    assert free.labelled == [] and take.calls == []
+    assert take_into.calls == [("SHOP-1", "initech", "kds")]
+    assert listed(rig, "initech") == {}
+
+
+async def test_label_free_refused_take(rig, free):
+    await _listed(rig, free, ticket("SHOP-1"))
+    take_into = FakeTakeInto({"valid": [], "invalid": [
+        'SHOP-1: tickets are paused for initech/kds — send "tickets start initech/kds"']})
+    answer = await _take_free(rig, take_into)("initech", "SHOP-1", "kds")
+    assert answer == TakeAnswer(
+        "refused", 'Not taken: tickets are paused for initech/kds — send "tickets start initech/kds".')
+    assert free.labelled == []
+    assert list(listed(rig, "initech")) == ["SHOP-1"]
+
+
+async def test_label_free_take_refused_for_a_run_does_not_bring_the_card_back(rig, free):
+    """The ticket got a run since the poll (taken by hand, say): take_into refuses it, and the card stays away."""
+    await _listed(rig, free, ticket("SHOP-1"))
+    rig.runs.add_run("initech/pos", "SHOP-1", NOW.isoformat(), skill="fix-this")
+    take_into = FakeTakeInto({"valid": [], "invalid": ["SHOP-1: already has a run (queued)"]})
+    answer = await _take_free(rig, take_into)("initech", "SHOP-1", "kds")
+    assert answer == TakeAnswer("refused", "Not taken: already has a run (queued).")
+    assert free.labelled == [] and listed(rig, "initech") == {}
+
+
+async def test_label_free_ignore_label_keeps_a_ticket_out(rig, free):
+    free.tickets = [ticket("SHOP-1", "blocked"), ticket("SHOP-2")]
+    await rig.poll().cycle()
+    assert list(listed(rig, "initech")) == ["SHOP-2"]
+
+
+async def test_label_free_take_that_raises_is_refused_and_keeps_the_card(rig, free):
+    await _listed(rig, free, ticket("SHOP-1"))
+
+    async def boom(key, project_id, repo_id):
+        raise RuntimeError("intake down")
+
+    assert await _take_free(rig, boom)("initech", "SHOP-1", "pos") == TakeAnswer("refused", "Not taken: RuntimeError.")
+    assert list(listed(rig, "initech")) == ["SHOP-1"]
+
+
+async def test_label_free_unserved_repo_is_refused(rig, free):
+    await _listed(rig, free, ticket("SHOP-1"))
+    take_into = FakeTakeInto()
+    assert await _take_free(rig, take_into)("initech", "SHOP-1", "web") is None
+    assert free.labelled == [] and take_into.calls == []
+    assert list(listed(rig, "initech")) == ["SHOP-1"]
+
+
+async def test_the_poll_reports_the_tracker_answered(rig, free):
+    polled: list[int] = []
+    poll = AssignedPoll(rig.projects, rig.trackers.get, rig.store, rig.runs, frozenset(rig.served), now=lambda: NOW,
+                        on_polled=lambda: polled.append(1))
+    free.tickets = [ticket("SHOP-1")]
+    await poll.cycle()
+    assert polled == [1]
+    free.error = httpx.ConnectTimeout("slow")
+    await poll.cycle()
+    assert polled == [1]
+
+
+async def test_a_labelled_projects_poll_leaves_the_report_to_the_label_scan(rig, acme):
+    polled: list[int] = []
+    poll = AssignedPoll(rig.projects, rig.trackers.get, rig.store, rig.runs, frozenset(rig.served), now=lambda: NOW,
+                        on_polled=lambda: polled.append(1))
+    acme.tickets = [ticket("ACME-1")]
+    await poll.cycle()
+    assert acme.reads == 1 and polled == []

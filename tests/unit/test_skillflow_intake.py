@@ -78,14 +78,16 @@ def standalone_rig(tmp_path):
                           skill_flow=SkillFlowConfig(bug_skill="fix-this", task_skill="implement-this"))
     conn = connect(tmp_path / "reviewer.db")
     r = SimpleNamespace(repo_cfg=repo_cfg, conn=conn, store=SkillStore(conn),
-                        runs_dir=tmp_path / "runs", tracker=FakeTracker(), woken=0, served=True, repos={"acme": ["app"]})
+                        runs_dir=tmp_path / "runs", tracker=FakeTracker(), woken=0, served=True, repos={"acme": ["app"]},
+                        co_readers={})
 
     def wake():
         r.woken += 1
 
     r.intake = SkillIntake(r.store, r.runs_dir, lambda cfg: cfg.telegram.default_chat_id, wake, now=lambda: T0,
                            serves=lambda scope: r.served,
-                           default_model=lambda: "claude-haiku-5-5", project_repos=lambda project_id: r.repos.get(project_id, []))
+                           default_model=lambda: "claude-haiku-5-5", project_repos=lambda project_id: r.repos.get(project_id, []),
+                           co_readers=lambda project_id: r.co_readers.get(project_id, []))
 
     async def take(*, explicit, repo_id="app", **ticket_fields):
         """A take of ACME-1, routed to `repo_id` of project acme."""
@@ -106,6 +108,50 @@ def standalone_rig(tmp_path):
 
 def runs_of(rig):
     return rig.store.runs_for_ticket("acme/app", "ACME-1")
+
+
+# --- two organizations on one Jira project: one run between them ---
+
+def _beta_reads_it_too(rig):
+    """beta (repo pos) reads acme's Jira project, and acme beta's."""
+    rig.repos["beta"] = ["pos"]
+    rig.co_readers.update(acme=[("beta", "Beta")], beta=[("acme", "Acme")])
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+async def test_a_run_of_an_organization_on_the_same_jira_project_refuses_the_take(standalone_rig, explicit):
+    rig = standalone_rig
+    _beta_reads_it_too(rig)
+    rig.add_run("waiting", scope="beta/pos")
+    assert await rig.take(explicit=explicit) == Taken(None, "Beta already has a run for it")
+    assert runs_of(rig) == [] and rig.tracker.calls == []
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize("state", ["dropped", "failed"])
+async def test_an_ended_run_of_the_other_organization_does_not_refuse(standalone_rig, explicit, state):
+    rig = standalone_rig
+    _beta_reads_it_too(rig)
+    rig.add_run(state, scope="beta/pos")
+    assert (await rig.take(explicit=explicit)).run is not None
+
+
+async def test_a_run_of_a_project_that_does_not_read_the_jira_project_is_not_looked_at(standalone_rig):
+    rig = standalone_rig
+    rig.repos["beta"] = ["pos"]          # beta is not one of acme's co-readers
+    rig.add_run("waiting", scope="beta/pos")
+    assert (await rig.take(explicit=True)).run is not None
+
+
+async def test_two_takes_in_two_organizations_at_once_make_one_run(standalone_rig):
+    rig = standalone_rig
+    _beta_reads_it_too(rig)
+    ticket = TicketData(id="ACME-1", url="https://acme.example/browse/ACME-1", summary="Login crashes", description="")
+    rig.tracker.tickets[ticket.id] = ticket
+    taken = await asyncio.gather(rig.intake.take(ticket, "acme", "app", rig.repo_cfg, rig.tracker, explicit=True),
+                                 rig.intake.take(ticket, "beta", "pos", rig.repo_cfg, rig.tracker, explicit=True))
+    assert sorted(t.reason for t in taken) == ["", "Acme already has a run for it"]
+    assert len(runs_of(rig) + rig.store.runs_for_ticket("beta/pos", "ACME-1")) == 1
 
 
 async def test_a_take_stores_a_standalone_run_with_the_tickets_files(standalone_rig):

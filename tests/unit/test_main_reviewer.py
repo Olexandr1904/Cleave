@@ -523,6 +523,23 @@ def test_the_dashboard_gets_the_runs_and_the_setup_service(tmp_path, monkeypatch
     assert "rescan" not in kwargs and "atlas_fn" not in kwargs
 
 
+def test_the_dashboard_tree_reads_the_live_projects_with_their_reviewed_repos(tmp_path, monkeypatch):
+    """A daemon that serves no repo has the tree too; a project hot reload adds shows on the next read."""
+    apps: list[dict] = []
+    monkeypatch.setattr(dashboard.web, "create_app", lambda *args, **kwargs: apps.append(kwargs) or "app")
+    monkeypatch.setattr(uvicorn, "Config", lambda app, **kwargs: app)
+    monkeypatch.setattr(uvicorn, "Server", _NoServer)
+    _, built, _ = _run_main(tmp_path, monkeypatch, [SimpleNamespace(scope="acme/app")], with_dashboard=True)
+    [kwargs] = apps
+    assert kwargs["tree"]() == {"orgs": []}
+
+    built["serving"].projects["acme"] = LoadedProject(repos={"app": RepoConfig(), "web": RepoConfig()})
+    assert kwargs["tree"]()["orgs"][0]["repos"] == [
+        {"id": "app", "name": "app", "tickets": False, "reviews": True},
+        {"id": "web", "name": "web", "tickets": False, "reviews": False},
+    ]
+
+
 def test_main_builds_the_runner_with_reviewer_contexts(tmp_path, monkeypatch, capsys):
     ctx = SimpleNamespace(scope="acme/app")
     cfg, built, stopped = _run_main(tmp_path, monkeypatch, [ctx])

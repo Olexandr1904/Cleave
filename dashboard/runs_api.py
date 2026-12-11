@@ -29,7 +29,7 @@ _RUN_ID = re.compile(r"[0-9a-f]{1,32}")
 
 
 def build_run_routes(board: Any, actions: Any,
-                     take: Callable[[list[str]], Awaitable[dict[str, list[str]]]] | None = None,
+                     take: Callable[..., Awaitable[dict[str, list[str]]]] | None = None,
                      take_assigned: Any | None = None) -> list[Route]:
     async def get_runs(request: Request) -> JSONResponse:
         return JSONResponse(board.overview(request.query_params.get("older") == "1"))
@@ -84,8 +84,14 @@ def build_run_routes(board: Any, actions: Any,
         if not (isinstance(keys, list) and 1 <= len(keys) <= _MAX_KEYS
                 and all(isinstance(key, str) and TAKE_KEY.fullmatch(key.strip()) for key in keys)):
             return JSONResponse({"error": f"keys: 1 to {_MAX_KEYS} ticket keys, as ACME-1"}, status_code=400)
+        # Take again's: the run's scope ("<project>/<repo>"), with its one key.
+        scope = body.get("scope")
+        if scope is not None and not isinstance(scope, str):
+            return JSONResponse({"error": "scope: a project's repo, as acme/app"}, status_code=400)
+        if scope is not None and len(keys) != 1:
+            return JSONResponse({"error": "scope goes with one key"}, status_code=400)
         keys = list(dict.fromkeys(key.strip().upper() for key in keys))
-        answer = await take(keys)
+        answer = await (take(keys) if scope is None else take(keys, scope=scope))
         logger.info("Dashboard take of %d key(s): %d taken, %d refused", len(keys), len(answer["valid"]),
                     len(answer["invalid"]))
         return JSONResponse({"taken": answer["valid"], "refused": answer["invalid"]})

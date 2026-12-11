@@ -6,6 +6,7 @@
 
 import { esc } from './helpers.js';
 import { resultLineHtml } from './reviews-board.js';
+import { nodeHash } from './tree.js';
 
 export { resultLineHtml };
 
@@ -94,7 +95,10 @@ export function buttonsOf(card) {
 // with no link (no web address); null without a PR.
 export function prLink(card) {
   if (!card.pr_number) return null;
-  if (card.pr_in_reviews) return { href: `#/reviews/${card.scope}`, text: `PR #${card.pr_number} → Reviews` };
+  if (card.pr_in_reviews) {
+    const [org, repo] = card.scope.split('/');
+    return { href: nodeHash('reviews', { org, repo }), text: `PR #${card.pr_number} → Reviews` };
+  }
   return { href: webUrl(card.pr_url), text: `PR #${card.pr_number}` };
 }
 
@@ -250,7 +254,9 @@ export function todoReadLine(project, now) {
   return ago ? `read ${when}` : '';
 }
 
-// One To do card. `view`: {result: the last press's {state, text}, or Working… while it waits; repo: the one chosen}.
+// One To do card. `view`: {result: the last press's {state, text}, or Working… while it waits; repo: the one chosen;
+// node: the tree's selected node}. On a repo node a Take that goes into another repo names it beside the button: a
+// card offering one repo has no picker to show it.
 export function todoCardHtml(card, project, view) {
   const url = webUrl(card.url);
   const fk = `todo:${project}:${card.key}`;
@@ -267,9 +273,12 @@ export function todoCardHtml(card, project, view) {
     const choice = several ? `<select class="runs-todo-repo" data-todo-repo data-fk="${esc(fk)}:repo" aria-label="Repo">
       <option value=""${repo ? '' : ' selected'} disabled>repo…</option>${offers.map(o => `<option value="${esc(o)}"${
       o === repo ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>` : '';
+    const here = view.node?.repo && view.node.org === project ? view.node.repo : '';
+    const into = here && repo && repo !== here ? repo : '';
     action = `<div class="runs-actions">${choice}<button class="reviews-btn primary" data-todo-take
-      data-project="${esc(project)}" data-key="${esc(card.key)}" data-repo="${esc(repo)}"${repo ? '' : ' disabled'}
-      data-fk="${esc(fk)}:take">Take</button></div>`;
+      data-project="${esc(project)}" data-key="${esc(card.key)}" data-repo="${esc(repo)}"${repo ? '' : ' disabled'}${
+      into ? ` aria-label="Take into ${esc(into)}"` : ''}
+      data-fk="${esc(fk)}:take">Take</button>${into ? `<span class="runs-todo-into">into ${esc(into)}</span>` : ''}</div>`;
   }
   const result = view.result ? resultLineHtml(cardResult(view.result)) : '';
   return `<article class="reviews-card runs-card runs-todo" data-todo-card="${esc(project)}:${esc(card.key)}">

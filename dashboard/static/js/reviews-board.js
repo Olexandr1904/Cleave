@@ -31,8 +31,6 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 
 export const actionWords = action => WORDS[action] ?? String(action).replaceAll('_', ' ');
 
-// The repo the hash names (#/reviews/<scope>) when it is listed; else null: every repo.
-export const repoFilterOf = (scope, repos) => (scope && repos.some(r => r.scope === scope) ? scope : null);
 export const isMine = pr => pr.roles.includes('author');
 // Not its author, an assignee or a reviewer: the board lists it because the repo's status command lists every PR.
 export const notInvolved = pr => !pr.roles.length;
@@ -46,6 +44,10 @@ export function columnOf(pr) {
   if (turns.some(a => a !== 'merge') || readyFix(pr)) return 'fix';
   return turns.length ? 'merge' : 'others';
 }
+
+// The PR needs me: a move of mine or my fix ready to push (To review, To fix or To merge), unless I am not on it. The
+// Need you tile and the tree's Reviews counts (tree.js reviewCounts) count these.
+export const needsYou = pr => !notInvolved(pr) && columnOf(pr) !== 'others';
 
 const ms = iso => Date.parse(iso);
 
@@ -126,7 +128,7 @@ export function findingsScale(prs) {
 export function boardTiles(prs, now) {
   const cols = boardColumns(prs);
   // Need you: the PRs where the move is mine. A PR I am not on sits in To review, but nothing on it waits for me.
-  const need = Object.fromEntries(['review', 'fix', 'merge'].map(k => [k, cols[k].filter(pr => !notInvolved(pr)).length]));
+  const need = Object.fromEntries(['review', 'fix', 'merge'].map(k => [k, cols[k].filter(needsYou).length]));
   const mineCount = need.review + need.fix + need.merge;
   const needSub = [['review', 'to review'], ['fix', 'to fix'], ['merge', 'to merge']]
     .filter(([k]) => need[k]).map(([k, w]) => `${need[k]} ${w}`).join(' · ');

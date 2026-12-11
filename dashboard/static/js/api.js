@@ -102,6 +102,11 @@ export async function loadSwitches() {
   return fetchJSON('/api/switches');
 }
 
+// The sidebar's tree: {orgs: [{id, name, label_free, repos: [{id, name, tickets, reviews}]}]}.
+export async function loadTree() {
+  return fetchJSON('/api/tree');
+}
+
 export async function setSwitch(mode, state, scope = '*') {
   const resp = await fetch('/api/switches', {
     method: 'PUT',
@@ -223,9 +228,9 @@ export async function runAct(body) {
   return postReview('/api/runs/act', body);
 }
 
-// The board's take: {taken, refused}.
-export async function takeTickets(keys) {
-  return postReview('/api/runs/take', { keys });
+// The board's take: {taken, refused}. A scope ("<project>/<repo>", Take again's) goes with one key.
+export async function takeTickets(keys, scope = null) {
+  return postReview('/api/runs/take', scope === null ? { keys } : { keys, scope });
 }
 
 export async function takeAssigned(project, key, repo) {

@@ -62,3 +62,14 @@ export const BADGE_CLASS = {
 export function badgeClass(type) {
   return BADGE_CLASS[type] || 'badge-gray';
 }
+
+const written = new WeakMap();  // by element: the HTML last let through htmlChanged
+
+// Whether `html` differs from the HTML last written into `el` (as htmlChanged let it through), remembering it when it
+// does. Writing the same HTML again would replace the elements under the pointer, and a click whose mouseup lands
+// after the write is lost.
+export function htmlChanged(el, html) {
+  if (written.get(el) === html) return false;
+  written.set(el, html);
+  return true;
+}

@@ -12,6 +12,7 @@ from config.schemas import LoadedProject
 from integrations.base.tracker import TrackerInterface
 from orchestrator.reviewer.service import _where
 from orchestrator.skillflow.intake import SkillIntake
+from orchestrator.skillflow.labelfree import is_label_free
 from orchestrator.skillflow.models import QUEUE_STATES
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.switches import scope_of
@@ -57,6 +58,8 @@ class TicketScan:
                 logger.warning("Label scan of %s failed: %s", project_id, _where(e))
 
     async def _scan(self, project_id: str, project: LoadedProject) -> None:
+        if is_label_free(project):
+            return                           # its tickets are taken from To do or by hand, never by label
         repos = [repo_id for repo_id, cfg in project.repos.items()
                  if scope_of(project_id, repo_id) in self._served]
         tracker = self._tracker_for(project_id)

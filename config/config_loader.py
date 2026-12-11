@@ -16,6 +16,7 @@ import re
 import shlex
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -23,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 from config.environment_file import environment_problem
 from config.host_os import SUPPORTED_OS
+from config.url_host import UNREADABLE, url_host
 from config.schemas import (
     AgentBudget,
     ArchitectureConfig,
@@ -210,6 +212,19 @@ def _parse_dashboard_section(data: dict, file_path: str) -> DashboardConfig:
     return dashboard
 
 
+def _cleave_attribution(data: dict, file_path: str) -> bool | None:
+    """The YAML's git.cleave_attribution, None when it does not set it; a value that is not true or false is a
+    ConfigError. The other keys of `git` in global.yaml and project.yaml stay unread, as before the switch."""
+    git = data.get("git")
+    if not isinstance(git, dict) or "cleave_attribution" not in git:
+        return None
+    value = git["cleave_attribution"]
+    if not isinstance(value, bool):
+        raise ConfigError(f"'git.cleave_attribution' must be true or false (got {value!r})",
+                          file_path=file_path, field="git.cleave_attribution")
+    return value
+
+
 def _mapping(value: Any, field_name: str, file_path: str) -> dict:
     """A copy of a YAML section: {} when empty, ConfigError when it is not a mapping."""
     if not value:
@@ -299,6 +314,7 @@ def load_global_config(config_dir: str) -> GlobalConfig:
             file_path=file_str,
             field="os",
         )
+    attribution = _cleave_attribution(data, file_str)
 
     return GlobalConfig(
         os=os_name,
@@ -314,6 +330,7 @@ def load_global_config(config_dir: str) -> GlobalConfig:
         intent_parser=_parse_section(data, "intent_parser", IntentParserConfig, file_str),
         dashboard=_parse_dashboard_section(data, file_str),
         reviewer=_parse_reviewer_global(data, file_str),
+        cleave_attribution=True if attribution is None else attribution,
         env_refs=env_var_refs(raw_data),
         env_vars=env_var_names(raw_data),
     )
@@ -530,6 +547,78 @@ def _parse_ci_section(data: dict, file_path: str) -> CIConfig:
         raise ConfigError(f"Invalid fields in 'ci': {e}", file_path=file_path, field="ci") from e
 
 
+# The keys project.yaml's `vcs` and `ci` may hold, the ones every repo shares: a key's sub-keys, or None for a value.
+_ORG_VCS_KEYS = {"provider": None, "default_branch": None, "branch_prefix": None,
+                 "github": {"token"}, "gitlab": {"url", "token"}}
+_ORG_CI_KEYS = {"provider": None, "jenkins": {"url", "username", "token"}}
+
+
+def _org_section(data: dict, name: str, allowed: dict, file_path: str) -> dict:
+    """project.yaml's `name` block, {} when it has none. A key not in `allowed` is refused: a repo's own key there
+    would apply to every repo of the project."""
+    block = data.get(name) or {}
+    if not isinstance(block, dict):
+        raise ConfigError(f"'{name}' must be a mapping", file_path=file_path, field=name)
+    refused = [key for key in block if key not in allowed]
+    for key, sub_keys in allowed.items():
+        value = block.get(key)
+        if sub_keys is None or value is None:
+            continue
+        if not isinstance(value, dict):
+            raise ConfigError(f"'{name}.{key}' must be a mapping", file_path=file_path, field=f"{name}.{key}")
+        refused += [f"{key}.{sub}" for sub in value if sub not in sub_keys]
+    if refused:
+        field_name = f"{name}.{refused[0]}"
+        raise ConfigError(f"'{field_name}' may not be set in project.yaml: it would apply to every repo. Set it in "
+                          "each repo's YAML", file_path=file_path, field=field_name)
+    return block
+
+
+def _merged_vcs(org: dict, repo: dict, file_path: str, org_file: str) -> dict:
+    """The repo's `vcs` over the organization's, key by key. The branch is the repo's: the organization's
+    default_branch and branch_prefix are dropped when the repo sets that key, at the top or in its provider block.
+    An inherited GitLab token goes only to the organization's GitLab host, over its scheme; a host that cannot be read is no host,
+    and the refusal names the file (`org_file` is project.yaml) whose URL it is."""
+    provider = repo.get("provider") or org.get("provider") or "github"
+    base = dict(org)
+    for key in ("default_branch", "branch_prefix"):
+        if key in base and (key in repo or key in (repo.get(provider) or {})):
+            del base[key]
+    merged = merge_dicts(base, repo)
+    org_gitlab, repo_gitlab = org.get("gitlab") or {}, repo.get("gitlab") or {}
+    if provider == "gitlab" and org_gitlab.get("token") and "url" in repo_gitlab and "token" not in repo_gitlab:
+        org_url, repo_url = str(org_gitlab.get("url") or GitLabConfig().url), str(repo_gitlab["url"] or "")
+        org_host, repo_host = url_host(org_url), url_host(repo_url)
+        if org_host and org_host == repo_host and _scheme(org_url) != _scheme(repo_url):
+            raise ConfigError(f"the organization's token is for {_scheme(org_url)}://{org_host}, not for "
+                              f"{_scheme(repo_url)}://{repo_host}", file_path=file_path, field="vcs.gitlab.url")
+        if not org_host or org_host != repo_host:
+            raise ConfigError(f"the organization's token is for {org_host or UNREADABLE}, not for "
+                              f"{repo_host or UNREADABLE}", file_path=file_path if org_host else org_file,
+                              field="vcs.gitlab.url")
+    return merged
+
+
+def _scheme(url: str) -> str:
+    """The scheme of a URL url_host could read."""
+    return urlsplit(url).scheme.lower()
+
+
+def _yaml_sets(data: dict, path: str) -> bool:
+    """Whether the YAML sets the dotted `path`, to any value."""
+    node: Any = data
+    for part in path.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return False
+        node = node[part]
+    return True
+
+
+def _merged_ci(org: dict, repo: dict) -> dict:
+    """The repo's `ci` over the organization's, key by key."""
+    return merge_dicts(org, repo)
+
+
 def _load_project_config(project_dir: Path, global_defaults: dict) -> ProjectConfig:
     """Load a single project.yaml and merge with global defaults."""
     project_yaml = project_dir / "project.yaml"
@@ -545,6 +634,9 @@ def _load_project_config(project_dir: Path, global_defaults: dict) -> ProjectCon
         telegram=_parse_telegram_section(data, file_str),
         parallelism=_parse_section(data, "parallelism", ParallelismConfig, file_str),
         defaults=_parse_defaults_section(data, file_str),
+        vcs_defaults=_org_section(data, "vcs", _ORG_VCS_KEYS, file_str),
+        ci_defaults=_org_section(data, "ci", _ORG_CI_KEYS, file_str),
+        cleave_attribution=_cleave_attribution(data, file_str),
         env_refs=env_refs,
         env_vars=env_vars,
     )
@@ -1018,15 +1110,17 @@ def _parse_skill_flow(
 
 
 def _load_repo_config(repo_path: Path, project_config: ProjectConfig, global_defaults_raw: dict, *,
-                      global_env_vars: set[str] | None = None) -> RepoConfig:
-    """Load a single repo yaml and merge with project config."""
+                      global_env_vars: set[str] | None = None, global_attribution: bool = True) -> RepoConfig:
+    """Load a single repo yaml and merge with project config. `global_attribution`: global.yaml's
+    git.cleave_attribution."""
     data, env_refs, env_vars = _load_yaml_file(repo_path)
     file_str = str(repo_path)
 
     repo_cfg = RepoConfig(
         repo=_parse_section(data, "repo", RepoInfo, file_str),
-        vcs=_parse_vcs_section(data, file_str),
-        ci=_parse_ci_section(data, file_str),
+        vcs=_parse_vcs_section({"vcs": _merged_vcs(project_config.vcs_defaults, data.get("vcs") or {}, file_str,
+                                                   str(repo_path.parent.parent / "project.yaml"))}, file_str),
+        ci=_parse_ci_section({"ci": _merged_ci(project_config.ci_defaults, data.get("ci") or {})}, file_str),
         git=_parse_section(data, "git", GitConfig, file_str),
         architecture=_parse_section(data, "architecture", ArchitectureConfig, file_str),
         linting=_parse_section(data, "linting", LintConfig, file_str),
@@ -1041,8 +1135,14 @@ def _load_repo_config(repo_path: Path, project_config: ProjectConfig, global_def
         tracker=project_config.tracker,
         telegram=project_config.telegram if project_config.telegram.default_chat_id or project_config.telegram.bot_token else TelegramConfig(),
         defaults=_parse_defaults_section(data, file_str) if data.get("defaults") else project_config.defaults,
-        env_refs=env_refs,
+        # The organization's `vcs` and `ci` refs come with its blocks; the repo's own win, and a key the repo sets
+        # (to a value with no variable, say) is no longer the organization's.
+        env_refs={**{path: name for path, name in project_config.env_refs.items()
+                     if path.startswith(("vcs.", "ci.")) and not _yaml_sets(data, path)}, **env_refs},
     )
+    # The lowest level that sets it wins: the repo, its project.yaml, global.yaml.
+    levels = (_cleave_attribution(data, file_str), project_config.cleave_attribution, global_attribution)
+    repo_cfg.git.cleave_attribution = next(value for value in levels if value is not None)
 
     repo_cfg.reviewer = _parse_reviewer_section(data, repo_cfg.vcs, file_str, repo_cfg.repo.enabled)
     # Every name each level's strings read, not env_refs' first one per string: a clone URL can read a user and a
@@ -1122,7 +1222,8 @@ def load_config(
                     continue
 
                 repo_config = _load_repo_config(repo_file, project_config, global_defaults_raw,
-                                                global_env_vars=global_config.env_vars)
+                                                global_env_vars=global_config.env_vars,
+                                                global_attribution=global_config.cleave_attribution)
 
                 # AC5: skip disabled repos
                 if not repo_config.repo.enabled:

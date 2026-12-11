@@ -110,6 +110,29 @@ def test_trello_gives_its_lists(client_with_config, monkeypatch):
                     "lists": [{"id": "L1", "name": "To Do"}]}
 
 
+@pytest.mark.parametrize("passed", [True, False])
+def test_jira_notes_an_organization_that_reads_the_same_jira_project(tmp_path, monkeypatch, passed):
+    """A note, not an error: it comes with the check's answer, passed or not."""
+    pdir = tmp_path / "projects" / "initech"
+    pdir.mkdir(parents=True)
+    (pdir / "project.yaml").write_text(yaml.safe_dump({
+        "project": {"id": "initech"},
+        "tracker": {"provider": "jira", "jira": {"url": "https://initech.atlassian.net", "project_key": "SHOP"}}}))
+
+    async def check_jira(url, email, token, project_key):
+        return ValidatorResult(ok=passed, name="jira", target=project_key, reason="" if passed else "401",
+                               fix_hint="")
+
+    monkeypatch.setattr(setup_validate.validators, "check_jira", check_jira)
+    client = make_client(tmp_path)
+    data = {"url": "https://Initech.atlassian.net", "email": "bot@example.com", "token": "t", "project_key": "SHOP"}
+    body = post(client, "jira", data)
+    assert body["ok"] is passed
+    assert body["note"] == "Organization initech also reads SHOP: your assigned tickets will be listed in both To do columns."
+    assert post(client, "jira", {**data, "project_key": "POS"})["note"] == ""
+    assert post(client, "jira", {**data, "url": "https://other.atlassian.net"})["note"] == ""
+
+
 # --- identity -----------------------------------------------------------------------------------------------
 
 
@@ -253,11 +276,12 @@ def test_a_borrowed_gitlab_token_goes_to_its_host_in_other_letters(config_dir, f
     assert forge["check_gitlab"][0] == FORGE_SECRET
 
 
-NOT_HTTPS = "must be an https URL with no user or password"
+NOT_HTTPS = "must be an https URL with a host that can be read and no user or password"
 
 
 @pytest.mark.parametrize("url", ["http://gitlab.example.com", "https://user:pw@gitlab.example.com",
-                                 "https://user@gitlab.example.com"])
+                                 "https://user@gitlab.example.com", "https://[bad", "https://tok/en@gitlab.example.com",
+                                 "https://gitlab.example.com:x"])
 @pytest.mark.parametrize("borrowed", [False, True])
 @pytest.mark.parametrize("step", ["vcs", "skills"])
 def test_a_gitlab_url_that_is_not_plain_https_gets_no_token(config_dir, forge, url, borrowed, step):
@@ -275,6 +299,23 @@ def test_a_gitlab_url_that_is_not_plain_https_gets_no_token(config_dir, forge, u
     assert "check_gitlab" not in forge and "list_repo_skills" not in forge
 
 
+@pytest.mark.parametrize("source_url", ["https://bot:pw1#pw2@gitlab.example.com",
+                                        "https://bot:pw1/pw2@gitlab.example.com",
+                                        "https://bot:pw1?pw2@gitlab.example.com",
+                                        "https://bot:12#pw2@gitlab.example.com",
+                                        "https://bot:pw1@gitlab.example.com:port", "https://[bad"])
+def test_a_borrowed_token_whose_host_cannot_be_read_is_sent_nowhere(config_dir, forge, source_url):
+    write_gitlab_source(config_dir, source_url)
+    client = make_client(config_dir, environ={"ACME_GITLAB_TOKEN": FORGE_SECRET})
+    r = client.post("/api/projects/validate-step",
+                    json={"step": "vcs", "data": borrowed_gitlab("https://gitlab.example.com")})
+    assert r.status_code == 200 and r.json()["checks"][0]["reason"] == (
+        "repo 'app' has its token for a URL whose host cannot be read, not for gitlab.example.com")
+    for secret in ("bot", "pw1", "pw2", "12"):
+        assert secret not in r.text
+    assert "check_gitlab" not in forge
+
+
 @pytest.mark.parametrize("source_url", [None, ""])
 def test_a_borrowed_gitlab_token_without_a_source_url_goes_only_to_gitlab_com(config_dir, forge, source_url):
     write_gitlab_source(config_dir, source_url)
@@ -284,15 +325,51 @@ def test_a_borrowed_gitlab_token_without_a_source_url_goes_only_to_gitlab_com(co
     assert refused["checks"][0]["reason"] == "repo 'app' has its token for gitlab.com, not for gitlab.example.com"
 
 
-@pytest.mark.parametrize("token_from", [{"project_id": "acme"}, {"project_id": "acme", "repo_id": ""},
-                                        {"repo_id": "app"}])
-def test_a_token_from_without_a_project_and_a_repo_is_answered(config_dir, forge, token_from):
+@pytest.mark.parametrize("token_from, reason", [
+    ({"repo_id": "app"}, "token_from needs an organization"),
+    ({"project_id": "acme"}, "organization 'acme' has no shared token"),
+    ({"project_id": "acme", "repo_id": ""}, "organization 'acme' has no shared token"),
+    ({"project_id": "ghost", "repo_id": "app"}, "no organization 'ghost'"),
+])
+def test_a_token_from_without_a_project_or_a_shared_token_is_answered(config_dir, forge, token_from, reason):
     client = make_client(config_dir, environ={"ACME_GITHUB_TOKEN": FORGE_SECRET})
     vcs = post(client, "vcs", {**GITHUB, "token_from": token_from})
     assert vcs["ok"] is False
-    assert vcs["checks"][0]["reason"] == "token_from needs a project and one of its repos"
+    assert vcs["checks"][0]["reason"] == reason
     skills = post(client, "skills", {**GITHUB, "token_from": token_from, "default_branch": "main"})
     assert skills["outcome"] == "failed"
+    assert forge == {}
+
+
+def write_initech(config_dir: Path) -> None:
+    """Organization initech: label-free, with a shared GitLab token in its project.yaml."""
+    pdir = config_dir / "projects" / "initech"
+    (pdir / "repos").mkdir(parents=True)
+    (pdir / "project.yaml").write_text(yaml.safe_dump({
+        "project": {"id": "initech", "name": "Initech"},
+        "tracker": {"provider": "jira", "jira": {"trigger_labels": []}},
+        "vcs": {"provider": "gitlab", "gitlab": {"url": "https://gitlab.example.com", "token": "${INITECH_GITLAB_TOKEN}"}},
+    }))
+
+
+INITECH_REPO = {"provider": "gitlab", "url": "https://gitlab.example.com", "project_path": "team/app",
+              "token_from": {"project_id": "initech"}}
+
+
+def test_the_vcs_check_uses_the_org_token(config_dir, forge):
+    write_initech(config_dir)
+    client = make_client(config_dir, environ={"INITECH_GITLAB_TOKEN": "t"})
+    assert post(client, "vcs", INITECH_REPO)["ok"] is True
+    assert forge["check_gitlab"] == ("t", "team/app", "https://gitlab.example.com")
+    forge.clear()
+    other = post(client, "vcs", {**INITECH_REPO, "url": "https://gitlab.example.com"})
+    assert other["ok"] is False
+    assert other["checks"][0]["reason"] == (
+        "organization 'initech' has its token for gitlab.example.com, not for gitlab.example.com")
+    github = post(client, "vcs", {**GITHUB, "token_from": {"project_id": "initech"}})
+    assert github["checks"][0]["reason"] == "organization 'initech' has no shared token"
+    unset = post(make_client(config_dir, environ={}), "vcs", INITECH_REPO)
+    assert unset["checks"][0]["reason"] == "INITECH_GITLAB_TOKEN is not set in the daemon's environment"
     assert forge == {}
 
 
@@ -348,6 +425,17 @@ def test_a_malformed_repo_label_request_is_answered(client_with_config, data, pa
 def test_an_empty_repo_label_is_required(client_with_config):
     body = post(client_with_config, "repo_label", add_repo_with_label(""))
     assert body == {"ok": False, "errors": {"vcs.tracker_label": "required"}, "note": ""}
+
+
+def test_a_label_free_org_takes_no_repo_label(config_dir):
+    write_initech(config_dir)
+    client = make_client(config_dir)
+    identity = {"project_id": "initech", "repo_id": "web", "repo_display_name": "Web"}
+    assert post(client, "repo_label", {"mode": "add_repo", "identity": identity, "vcs": {}}) == {
+        "ok": True, "errors": {}, "note": ""}
+    labelled = post(client, "repo_label", {"mode": "add_repo", "identity": identity, "vcs": {"tracker_label": "web"}})
+    assert labelled == {"ok": False, "errors": {"vcs.tracker_label": "a label-free organization takes no repo label"},
+                        "note": ""}
 
 
 # --- skills -------------------------------------------------------------------------------------------------

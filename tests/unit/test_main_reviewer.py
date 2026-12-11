@@ -523,6 +523,23 @@ def test_the_dashboard_gets_the_runs_and_the_setup_service(tmp_path, monkeypatch
     assert "rescan" not in kwargs and "atlas_fn" not in kwargs
 
 
+def test_the_dashboard_tree_reads_the_live_projects_with_their_reviewed_repos(tmp_path, monkeypatch):
+    """A daemon that serves no repo has the tree too; a project hot reload adds shows on the next read."""
+    apps: list[dict] = []
+    monkeypatch.setattr(dashboard.web, "create_app", lambda *args, **kwargs: apps.append(kwargs) or "app")
+    monkeypatch.setattr(uvicorn, "Config", lambda app, **kwargs: app)
+    monkeypatch.setattr(uvicorn, "Server", _NoServer)
+    _, built, _ = _run_main(tmp_path, monkeypatch, [SimpleNamespace(scope="acme/app")], with_dashboard=True)
+    [kwargs] = apps
+    assert kwargs["tree"]() == {"orgs": []}
+
+    built["serving"].projects["acme"] = LoadedProject(repos={"app": RepoConfig(), "web": RepoConfig()})
+    assert kwargs["tree"]()["orgs"][0]["repos"] == [
+        {"id": "app", "name": "app", "tickets": False, "reviews": True},
+        {"id": "web", "name": "web", "tickets": False, "reviews": False},
+    ]
+
+
 def test_main_builds_the_runner_with_reviewer_contexts(tmp_path, monkeypatch, capsys):
     ctx = SimpleNamespace(scope="acme/app")
     cfg, built, stopped = _run_main(tmp_path, monkeypatch, [ctx])
@@ -798,3 +815,13 @@ async def test_stop_background_without_a_reviewer():
         {"Credential health": (task, stop), "Reviewer": (None, asyncio.Event())}, timeout=1.0,
     )
     assert task.done() and not task.cancelled()
+
+
+def test_contexts_carry_the_repos_attribution_switch(tmp_path):
+    on, off = _repo("acme-app", reviews=True), _repo("acme-web", reviews=True)
+    off.git.cleave_attribution = False
+    projects = {"acme": LoadedProject(config=_jira("https://acme.atlassian.net"), repos={"app": on, "web": off})}
+    on_auth_failure, _ = _reporters()
+    contexts = {ctx.repo_id: ctx for ctx in _reviewer_contexts(_global(tmp_path), projects, on_auth_failure)}
+    assert (contexts["app"].cleave_attribution, contexts["web"].cleave_attribution) == (True, False)
+    assert contexts["web"].commit_author == ("Cleave Bot", "cleave@pipeline.local")

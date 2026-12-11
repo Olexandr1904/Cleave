@@ -2,7 +2,8 @@
 
 A save rewrites only the `language:` line of the file's `telegram:` block (adding it, or the block, when missing),
 checks the result by reading the file back, and applies to the running daemon at once: every Telegram message reads
-the language from the live config (orchestrator/tg_i18n.py)."""
+the language from the live config (orchestrator/tg_i18n.py). The same line edit (set_yaml_value) writes the Settings
+view's commit attribution (dashboard/commit_attribution.py)."""
 from __future__ import annotations
 
 import os
@@ -20,13 +21,11 @@ from config.schemas import TELEGRAM_LANGUAGES
 from dashboard.reviews_api import _cross_site
 from orchestrator.tg_i18n import project_language
 
-_TELEGRAM = re.compile(r"telegram:[ \t]*(#.*)?")  # the block's own line
-_LANGUAGE = re.compile(r"([ \t]+)language:[^#\r\n]*?([ \t]+#.*)?")  # its indent, and a comment after the value
 _CHILD = re.compile(r"([ \t]+)\S")
 
 
 class YamlEditError(ValueError):
-    """The file's `telegram:` section is not a block Cleave can edit line by line."""
+    """The file's section (`telegram:`, `git:`) is not a block Cleave can edit line by line."""
 
 
 def set_yaml_language(path: Path, language: str) -> None:
@@ -34,43 +33,55 @@ def set_yaml_language(path: Path, language: str) -> None:
     (the file untouched) when its telegram section is not a block mapping, or the edit would read back otherwise."""
     if language not in TELEGRAM_LANGUAGES:
         raise ValueError(f"language must be one of {TELEGRAM_LANGUAGES} (got {language!r})")
+    set_yaml_value(path, "telegram", "language", language, f'"{language}"')
+
+
+def set_yaml_value(path: Path, section: str, key: str, value: Any, written: str) -> None:
+    """Set `section.key` to `value`, written as `written`, in the YAML file at `path`; every other line stays as it
+    is. Raises YamlEditError (the file untouched) when the section is not a block mapping, or the edit would read
+    back otherwise."""
+    header = re.compile(rf"{re.escape(section)}:[ \t]*(#.*)?")  # the block's own line
+    # The key's line: its indent, and a comment after the value.
+    key_line = re.compile(rf"([ \t]+){re.escape(key)}:[^#\r\n]*?([ \t]+#.*)?")
     text = path.read_text(encoding="utf-8")
     lines = text.splitlines(keepends=True)
-    entry = f'language: "{language}"\n'
-    start = next((i for i, line in enumerate(lines) if _TELEGRAM.fullmatch(line.rstrip("\r\n"))), None)
+    entry = f"{key}: {written}\n"
+    start = next((i for i, line in enumerate(lines) if header.fullmatch(line.rstrip("\r\n"))), None)
     if start is None:
-        if any(re.match(r"telegram[ \t]*:", line) for line in lines):
-            raise YamlEditError("the telegram section is not a block; edit the file by hand")
-        new = text + ("\n" if text and not text.endswith("\n") else "") + "telegram:\n  " + entry
+        if any(re.match(rf"{re.escape(section)}[ \t]*:", line) for line in lines):
+            raise YamlEditError(f"the {section} section is not a block; edit the file by hand")
+        new = text + ("\n" if text and not text.endswith("\n") else "") + f"{section}:\n  " + entry
     else:
         end = start + 1  # the block: its indented lines, blank lines and comments, up to the next top-level line
         while end < len(lines) and (not lines[end].strip() or lines[end][0] in " \t#"):
             end += 1
         block = range(start + 1, end)
-        found = next((i for i in block if _LANGUAGE.match(lines[i])), None)
+        found = next((i for i in block if key_line.match(lines[i])), None)
         if found is not None:
-            m = _LANGUAGE.fullmatch(lines[found].rstrip("\r\n"))
+            m = key_line.fullmatch(lines[found].rstrip("\r\n"))
             lines[found] = f"{m[1]}{entry.rstrip()}{m[2] or ''}\n"
         else:
             child = next((m for i in block if not lines[i].lstrip().startswith("#")
                           and (m := _CHILD.match(lines[i]))), None)
+            if not lines[start].endswith("\n"):
+                lines[start] += "\n"
             lines.insert(start + 1, (child[1] if child else "  ") + entry)
         new = "".join(lines)
-    _check(text, new, language)
+    _check(text, new, section, key, value)
     _write_atomic(path, new)
 
 
-def _check(old: str, new: str, language: str) -> None:
-    """`new` must read as `old` with telegram.language set, and as nothing else."""
+def _check(old: str, new: str, section: str, key: str, value: Any) -> None:
+    """`new` must read as `old` with section.key set, and as nothing else."""
     try:
         before, after = yaml.safe_load(old) or {}, yaml.safe_load(new)
     except yaml.YAMLError as e:
         raise YamlEditError(f"the file does not read as YAML after the edit: {e}") from None
-    if not isinstance(before, dict) or not isinstance(before.get("telegram") or {}, dict):
-        raise YamlEditError("the telegram section is not a mapping; edit the file by hand")
-    expected = {**before, "telegram": {**(before.get("telegram") or {}), "language": language}}
+    if not isinstance(before, dict) or not isinstance(before.get(section) or {}, dict):
+        raise YamlEditError(f"the {section} section is not a mapping; edit the file by hand")
+    expected = {**before, section: {**(before.get(section) or {}), key: value}}
     if after != expected:
-        raise YamlEditError("the edit would change more than telegram.language; edit the file by hand")
+        raise YamlEditError(f"the edit would change more than {section}.{key}; edit the file by hand")
 
 
 def _write_atomic(path: Path, text: str) -> None:

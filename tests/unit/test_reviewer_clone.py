@@ -670,3 +670,37 @@ async def test_base_sha(tmp_path, stacked):
     bare, *_ = stacked
     clone = await refreshed(tmp_path, bare)
     assert await clone.base_sha() == git("rev-parse", "refs/remotes/origin/develop", cwd=clone.path)
+
+
+# --- git.cleave_attribution off: the commit carries the host's own git identity ---
+
+def host_gitconfig(tmp_path, monkeypatch, text):
+    """The host's global git config is `text`; no system config is read. Cleave's git reads neither."""
+    path = tmp_path / "host.gitconfig"
+    path.write_text(text)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(path))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+async def push_as_host(clone, tmp_path, head, patch):
+    async with clone.lock:
+        return await clone.push_patch(number=7, head=head, branch="feature/pr7", patch=patch, message=MESSAGE,
+                                      author=None, worktree=tmp_path / "push" / "wt")
+
+async def test_push_patch_without_an_author_commits_as_the_host(tmp_path, pr7, monkeypatch):
+    bare, _, head = pr7
+    patch = pr_branch_and_patch(tmp_path, bare, head)
+    clone = await refreshed(tmp_path, bare)
+    host_gitconfig(tmp_path, monkeypatch, "[user]\n\tname = Host Person\n\temail = host@example.com\n")
+    sha = await push_as_host(clone, tmp_path, head, patch)
+    assert git("rev-parse", "feature/pr7", cwd=bare) == sha and git("rev-parse", f"{sha}^", cwd=bare) == head
+    assert git("log", "-1", "--format=%an <%ae>|%cn <%ce>|%s", sha, cwd=bare) == (
+        f"Host Person <host@example.com>|Host Person <host@example.com>|{MESSAGE}")
+
+async def test_push_patch_without_an_author_and_no_host_identity_does_nothing(tmp_path, pr7, monkeypatch):
+    bare, _, head = pr7
+    patch = pr_branch_and_patch(tmp_path, bare, head)
+    clone = await refreshed(tmp_path, bare)
+    host_gitconfig(tmp_path, monkeypatch, "[user]\n\tname = Host Person\n")
+    with pytest.raises(CloneError, match=r"^git\.cleave_attribution is off, and the host's git has no user\.email$"):
+        await push_as_host(clone, tmp_path, head, patch)
+    assert git("rev-parse", "feature/pr7", cwd=bare) == head and not (tmp_path / "push").exists()

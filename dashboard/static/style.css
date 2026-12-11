@@ -57,6 +57,34 @@
   .nav-link.active { background: #1f6feb33; color: #58a6ff; }
 
   .sidebar-section { margin-top: 4px; }
+  /* Event Log, Settings and the Daemon block sit under the tree, at the bottom */
+  .sidebar-bottom { margin-top: auto; padding-top: 4px; border-top: 1px solid #30363d; }
+
+  /* ── The sidebar's tree: All, each organization (its toggle, + repo on hover), its repos, + New organization ── */
+  #tree { padding-top: 6px; }
+  .tree-row { display: flex; align-items: center; gap: 8px; }
+  .tree-row[aria-current="page"] { background: #1f6feb33; color: #58a6ff; }
+  .tree-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .tree-count { color: #8b949e; font-size: 11px; font-variant-numeric: tabular-nums; }
+  .tree-row[aria-current="page"] .tree-count { color: #58a6ff; }
+  .tree-unserved { color: #6e7681; }  /* a repo this daemon neither serves nor reviews */
+  .tree-org-row { position: relative; display: flex; align-items: center; }
+  .tree-org-link { flex: 1; min-width: 0; margin-left: 0; padding-left: 4px; }
+  .tree-repo { padding-left: 32px; }
+  .tree-toggle, .tree-add-repo, .tree-new-org { background: none; border: 0; border-radius: 6px; font: inherit; }
+  .tree-toggle:focus-visible, .tree-add-repo:focus-visible, .tree-new-org:focus-visible {
+    outline: 2px solid #58a6ff; outline-offset: -2px;
+  }
+  .tree-toggle { flex-shrink: 0; width: 28px; margin-left: 8px; padding: 0 0 0 14px; text-align: left; color: #8b949e; }
+  .tree-toggle:hover { color: #c9d1d9; }
+  .tree-add-repo {
+    display: none; position: absolute; right: 48px; padding: 2px 6px; background: #21262d; color: #58a6ff;
+    font-size: 11px;
+  }
+  .tree-org-row:hover .tree-add-repo, .tree-org-row:focus-within .tree-add-repo { display: block; }
+  @media (hover: none) { .tree-add-repo { display: block; } }
+  .tree-new-org { width: calc(100% - 16px); text-align: left; color: #8b949e; }
+  .tree-new-org:hover { color: #58a6ff; }
 
   /* ── Main ── */
   #main {
@@ -104,6 +132,22 @@
   /* Wide enough for "Refreshing…", so the toolbar does not shift while it reloads. */
   #toolbar-refresh-btn { min-width: 96px; }
   #toolbar-refresh-btn:disabled { color: #8b949e; border-color: #30363d; cursor: progress; }
+
+  /* ── Tabs: Tickets and Reviews of the tree's selected node, each with its count ── */
+  #view-tabs {
+    display: flex; gap: 4px; padding: 0 16px; background: #161b22; border-bottom: 1px solid #30363d; flex-shrink: 0;
+  }
+  #view-tabs[hidden] { display: none; }
+  .view-tab {
+    padding: 8px 12px; margin-bottom: -1px; border-bottom: 2px solid transparent; color: #8b949e;
+    text-decoration: none;
+  }
+  .view-tab:hover { color: #c9d1d9; }
+  .view-tab[aria-current="page"] { border-bottom-color: #58a6ff; color: #e6edf3; font-weight: 600; }
+  .tab-count {
+    display: inline-block; min-width: 18px; padding: 0 6px; border-radius: 999px; background: #30363d; color: #c9d1d9;
+    font-size: 11px; font-weight: 400; text-align: center; font-variant-numeric: tabular-nums;
+  }
 
   label.auto-refresh {
     display: flex;
@@ -1121,6 +1165,7 @@
 .settings-label-wide { min-width: 200px; }
 .settings-quiet { margin-top: 32px; }
 .settings-quiet .settings-row { flex-wrap: wrap; }
+.settings-attribution { margin-top: 32px; }
 .settings-daemon { margin-top: 32px; }
 .settings-restart .wizard-restart-out { color: #c9d1d9; }
 /* The time fields: as wide as a time, and the browser's clock icon drawn for the dark background. */
@@ -1178,18 +1223,10 @@
 /* The panel's tables (replies, fix, jobs) scroll sideways inside their frame */
 .reviews-table-wrap { overflow-x: auto; border: 1px solid #30363d; border-radius: 6px; background: #161b22; }
 
-/* The board: a status line per repo with the search beside it, repo chips, four tiles, four columns */
+/* The board: a status line per repo with the search beside it, four tiles, four columns */
 .reviews-top { display: flex; align-items: flex-start; gap: 12px; margin: 4px 0 10px; }
 .reviews-status-lines { flex: 1; min-width: 0; }
 .reviews-status-lines .reviews-repo-line { margin-bottom: 2px; }
-.reviews-repos { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-.reviews-repos:empty { display: none; }
-.reviews-repo-chip {
-  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid #30363d;
-  border-radius: 999px; color: #8b949e; text-decoration: none; font-size: 12px;
-}
-.reviews-repo-chip b { color: #e6edf3; font-variant-numeric: tabular-nums; }
-.reviews-repo-chip[aria-current="page"] { background: #1f6feb33; border-color: #58a6ff; color: #58a6ff; }
 .reviews-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
 .reviews-tiles:empty { display: none; }
 .reviews-tile { min-width: 0; padding: 10px 14px; background: #161b22; border: 1px solid #21262d; border-radius: 10px; }
@@ -1437,7 +1474,7 @@ span.reviews-ticket { color: #6e7681; }
   .reviews-board { grid-template-columns: minmax(0, 1fr); }  /* the columns stack, in the same order */
 }
 @media (max-width: 760px) and (hover: none) {  /* touch targets */
-  .reviews-btn, .reviews-repo-chip { min-height: 40px; }
+  .reviews-btn { min-height: 40px; }
 }
 
 /* ── Tickets tab: the Reviews board's columns, cards and panel, two columns of skill runs ── */
@@ -1449,6 +1486,8 @@ span.reviews-ticket { color: #6e7681; }
 .runs-todo-project { margin: 10px 0 4px; font-size: 12px; color: #8b949e; font-weight: 600; }
 .runs-todo-read { padding: 2px 0 6px; }
 .runs-todo-repo { background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 2px 6px; }
+/* On a repo node, the other repo a Take goes into */
+.runs-todo-into { align-self: center; color: #e3b341; font-size: 12px; }
 .runs-top { display: flex; justify-content: flex-end; margin-bottom: 8px; }
 .runs-older { color: #8b949e; font-size: 12px; }
 .runs-title { color: inherit; text-decoration: none; }

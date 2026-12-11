@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from health.validators import host_git_identity, identity_missing
 from orchestrator.reviewer.commands import NO_HOST_GIT_ENV, base_env, redact, run_command, stderr_tail
 
 # Where a setting planted in the clone makes git run a program: .git/config (helpers, filter, diff and merge
@@ -239,11 +240,16 @@ class ReviewClone:
         return ""
 
     async def push_patch(self, *, number: int, head: str, branch: str, patch: Path, message: str,
-                         author: tuple[str, str], worktree: Path) -> str:
+                         author: tuple[str, str] | None, worktree: Path) -> str:
         """Commit `patch` on the PR's head in a worktree at `worktree` and push it to `branch`; the new sha.
         The caller holds `lock`. The push lands only while the branch is exactly at `head`: a branch that moved,
         forward or back, makes it fail, and nothing on the branch is ever replaced. The worktree is left at
-        `worktree`: the caller removes its directory."""
+        `worktree`: the caller removes its directory. `author` None (git.cleave_attribution off): the host's own
+        git identity, which Cleave's git reads from no host config, so it is read here; none fails before any git."""
+        if author is None:
+            author = await host_git_identity()
+            if missing := identity_missing(*author):
+                raise CloneError(f"git.cleave_attribution is off, and the host's git has no {missing}")
         if await self.fetch_pr_head(number) != head:
             raise CloneError("head moved")
         await self.add_worktree(worktree, head)

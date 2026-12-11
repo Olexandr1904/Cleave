@@ -15,6 +15,7 @@ const NOT_REACHED = 'The dashboard could not reach the daemon.';
 const REDRAFT_ASK = 'Draft again? The edits on this screen are dropped.';
 const DISCARD_ASK = 'Discard this setup? The clone and the tokens written for it are removed.';
 const TIMEOUT_LINE = 'The daemon has not answered for two minutes. Look at cleave-error.log on the host.';
+const NO_LABELS = 'No labels: Cleave writes none to your tickets and takes them only from To do.';
 
 const freshChecks = () => ({ tracker: false, repo: false, telegram: false });
 
@@ -27,10 +28,12 @@ const state = {
   repoCheck: null,         // {ok, text, hint} of the forge check
   skillCheck: null,        // the skills step's answer
   labelNote: null,         // {label, text}: the tracker label's note, shown once before Next goes on
+  jiraNote: null,          // {url, key, text}: the Jira check's note, for the URL and key it checked
   projectIdTyped: false,
   projects: [],
   globals: null,           // telegram-globals
   globalLanguage: 'en',
+  globalAttribution: true,  // git.cleave_attribution in global.yaml (the Settings view's), read at each opening
   setup: null,
   fields: null,            // the draft's fields as edited on the screen
   savePending: false,
@@ -90,9 +93,13 @@ async function pressing(button, work) {
 
 // --- opening, closing, drawing ---
 
-export async function openWizard() {
+// `opts`: {mode: 'new_project'} opens the form on a new organization, {mode: 'add_repo', projectId} on a repo added to
+// that organization, when no setup is under way (M.preselection), or says it cannot read one it did not list
+// (M.openRefusal); none resumes the form as it is.
+export async function openWizard(opts = {}) {
   els = {
     modal: document.getElementById('project-wizard-modal'),
+    title: document.getElementById('wizard-title'),
     steps: document.getElementById('wizard-steps'),
     body: document.getElementById('wizard-body'),
     back: document.getElementById('wizard-back'),
@@ -112,11 +119,23 @@ export async function openWizard() {
     els.body.replaceChildren(line('check-fail', refusal(r)));
     return;
   }
+  // "+ repo" on an organization the wizard could not read: no form, and the one it has is left as it is.
+  const unreadable = M.openRefusal(r.body.projects || [], r.body.setup, opts);
+  if (unreadable) {
+    els.title.textContent = `Add a repo to ${opts.projectId}`;
+    els.body.replaceChildren(line('check-fail', unreadable));
+    return;
+  }
   state.projects = r.body.projects || [];
   state.closed = false;
   state.doneLine = '';
   state.served = null;
   state.globals = null;          // global.yaml may have changed since
+  try {
+    state.globalAttribution = (await (await fetch('/api/settings/commit-attribution')).json()).enabled !== false;
+  } catch { /* the default: on */ }
+  // A value kept from an earlier opening that now equals the default is no longer a difference to write.
+  if (state.form.git.cleave_attribution === state.globalAttribution) state.form.git.cleave_attribution = null;
   if (r.body.setup) {
     setSetup(r.body.setup);
     state.step = M.stepOf(r.body.setup);
@@ -124,6 +143,12 @@ export async function openWizard() {
     resetForm();          // the setup this page knew ended elsewhere
   } else if (['draft', 'done'].includes(state.step)) {
     state.step = 'project';
+  }
+  const chosen = M.preselection(state.form, state.projects, r.body.setup, opts);
+  if (chosen) {
+    chooseMode(chosen.mode, chosen.projectId);
+    state.step = 'project';
+    state.refusal = '';
   }
   render();
 }
@@ -141,13 +166,18 @@ function resetForm() {
     form: M.emptyForm(), step: 'project', errors: {}, refusal: '', checked: freshChecks(), repoCheck: null,
     skillCheck: null, labelNote: null, projectIdTyped: false, setup: null, fields: null, savePending: false,
     preview: null, buildValues: {}, writeErrors: {}, topLine: '', uploadNotes: {}, doneLine: '', closed: false,
-    served: null,
+    served: null, jiraNote: null,
   });
 }
 
 function shownSteps() {
   if (state.setup) return M.stepsFor(state.setup.mode).filter(s => s.id === 'draft' || s.id === 'done');
   return M.stepsFor(state.form.mode);
+}
+
+// The title names the mode, and the organization a repo is added to; text, never markup.
+function showTitle() {
+  els.title.textContent = M.wizardTitle(state.form, state.projects, state.setup);
 }
 
 function render() {
@@ -174,6 +204,7 @@ function render() {
     els.next.textContent = 'Close';
     renderDone(els.body);
   }
+  showTitle();    // after the step, which may choose the organization
 }
 
 // Enter: the next field, or Next on the last one (as before).
@@ -239,43 +270,65 @@ async function onNext() {
 
 const slugify = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 63);
 
+// A new organization, or a repo added to `projectId` (the first one listed unless named).
+function chooseMode(mode, projectId = state.projects[0]?.id || '') {
+  const f = state.form;
+  f.mode = mode;
+  f.identity.project_id = mode === 'add_repo' ? projectId : '';
+  if (mode === 'add_repo') {
+    Object.assign(f.vcs, M.withProvider(f.vcs, M.startingProvider(state.projects, projectId, f.vcs.provider)));
+  }
+  f.identity.display_name = '';
+  state.projectIdTyped = false;
+  f.vcs.token_from_repo = '';
+  state.checked = freshChecks();
+  state.repoCheck = state.skillCheck = null;
+  state.errors = {};
+}
+
 function renderProject(body) {
   const f = state.form;
   const id = f.identity;
   const modeRadio = (value, text, disabled) => el('label', { class: 'wizard-choice' },
     el('input', { type: 'radio', name: 'wizard-mode', value, checked: f.mode === value, disabled,
       onchange: () => {
-        f.mode = value;
-        id.project_id = value === 'add_repo' ? (state.projects[0]?.id || '') : '';
-        id.display_name = '';
-        state.projectIdTyped = false;
-        f.vcs.token_from_repo = '';
-        state.checked = freshChecks();
-        state.repoCheck = state.skillCheck = null;
-        state.errors = {};
+        chooseMode(value);
         render();
       } }), ` ${text}`);
-  put(body, el('h3', {}, 'Project'),
-    el('div', { class: 'form-field' }, modeRadio('new_project', 'A new project'),
-      modeRadio('add_repo', 'A repo in a project that exists', !state.projects.length), errorSpan('mode')));
+  put(body, el('h3', {}, 'Organization'),
+    el('div', { class: 'form-field' }, modeRadio('new_project', 'A new organization'),
+      modeRadio('add_repo', 'A repo in an organization that exists', !state.projects.length), errorSpan('mode')));
   if (f.mode === 'new_project') {
     const idInput = textInput(id.project_id, v => { id.project_id = v; state.projectIdTyped = true; },
       { placeholder: 'acme' });
     put(body,
-      field('Project name', textInput(id.display_name, v => {
+      field('Organization name', textInput(id.display_name, v => {
         id.display_name = v;
         if (!state.projectIdTyped) idInput.value = id.project_id = slugify(v);
       }, { placeholder: 'e.g. Acme Corp' }), 'identity.display_name'),
-      field('Project id', idInput, 'identity.project_id', 'Lower case letters, digits and dashes'));
+      field('Organization id', idInput, 'identity.project_id', 'Lower case letters, digits and dashes'),
+      el('div', { class: 'form-field' },
+        el('label', { class: 'wizard-choice' },
+          el('input', { type: 'checkbox', checked: M.attributionChecked(f, state.globalAttribution),
+            onchange: ev => {
+              f.git.cleave_attribution = M.attributionValue(ev.target.checked, state.globalAttribution);
+            } }),
+          ' Cleave signs its commits (author Cleave Bot and the Co-Authored-By line)'),
+        el('small', { class: 'hint' }, 'Unchecked, the commits carry the host\'s own git identity (its user.name and '
+          + 'user.email) and no Co-Authored-By line. Left as it is, the organization follows the setting in Settings. '
+          + 'Changeable later in project.yaml (git.cleave_attribution).'),
+        errorSpan('git.cleave_attribution')));
   } else {
     if (!id.project_id && state.projects.length) id.project_id = state.projects[0].id;
     const select = el('select', { onchange: ev => {
       id.project_id = ev.target.value;
+      Object.assign(f.vcs, M.withProvider(f.vcs, M.startingProvider(state.projects, id.project_id, f.vcs.provider)));
       f.vcs.token_from_repo = '';
       state.checked.repo = false;
+      showTitle();
     } }, state.projects.map(p => el('option', { value: p.id, selected: p.id === id.project_id },
       `${p.name} (${p.id})`)));
-    put(body, field('Project', select, 'identity.project_id'));
+    put(body, field('Organization', select, 'identity.project_id'));
   }
   put(body,
     field('Repo id', textInput(id.repo_id, v => { id.repo_id = v; }, { placeholder: 'app' }), 'identity.repo_id'),
@@ -284,7 +337,7 @@ function renderProject(body) {
 }
 
 async function checkProject() {
-  const r = await validateStep('identity', M.buildPayload(state.form));
+  const r = await validateStep('identity', M.buildPayload(state.form, state.projects));
   state.errors = r.errors || {};
   if (!r.ok && !r.errors) state.refusal = r.error || 'The check failed.';
   return Boolean(r.ok);
@@ -318,12 +371,13 @@ function renderJiraFields(container, d) {
       <small class="hint">Just the base URL — board/project path is stripped automatically</small>
       ${errHtml(e, 'url', p)}
     </div>
-    <div class="form-field"><label>Project key</label><input id="f-jira-key" value="${esc(d.project_key)}" placeholder="e.g. PROJ, ACME" />${errHtml(e, 'project_key', p)}</div>
+    <div class="form-field"><label>Project key</label><input id="f-jira-key" value="${esc(d.project_key)}" placeholder="e.g. PROJ, ACME" />${errHtml(e, 'project_key', p)}<small class="wizard-note" id="f-jira-key-note"></small></div>
     <div class="form-field"><label>Email</label><input id="f-jira-email" value="${esc(d.email)}" placeholder="your-bot@company.com" />${errHtml(e, 'email', p)}</div>
     <div class="form-field"><label>API token</label><input type="password" id="f-jira-token" value="${esc(d.token)}" placeholder="From id.atlassian.com/manage/api-tokens" />${errHtml(e, 'token', p)}</div>
     <div class="form-field">
       <label>Trigger labels <small class="hint">comma-separated — ticket must have ALL of these</small></label>
-      <input id="f-jira-labels" value="${esc((d.trigger_labels || []).join(', '))}" placeholder="ai-pipeline" />
+      <input id="f-jira-labels" value="${esc((d.trigger_labels || []).join(', '))}" placeholder="e.g. ai-pipeline" />
+      <small class="hint" id="f-jira-labels-none"${(d.trigger_labels || []).length ? ' hidden' : ''}>${NO_LABELS}</small>
       ${errHtml(e, 'trigger_labels', p)}
     </div>
     <div class="form-field">
@@ -340,18 +394,33 @@ function renderJiraFields(container, d) {
   container.querySelector('#f-jira-key').oninput = (ev) => d.project_key = ev.target.value.toUpperCase();
   container.querySelector('#f-jira-email').oninput = (ev) => d.email = ev.target.value;
   container.querySelector('#f-jira-token').oninput = (ev) => d.token = ev.target.value;
-  container.querySelector('#f-jira-labels').oninput = (ev) => d.trigger_labels = ev.target.value.split(',').map(s => s.trim()).filter(Boolean);
+  container.querySelector('#f-jira-labels').oninput = (ev) => {
+    d.trigger_labels = ev.target.value.split(',').map(s => s.trim()).filter(Boolean);
+    container.querySelector('#f-jira-labels-none').hidden = d.trigger_labels.length > 0;
+  };
   container.querySelector('#f-jira-ignore').oninput = (ev) => d.ignore_labels = ev.target.value.split(',').map(s => s.trim()).filter(Boolean);
   for (const id of ['#f-jira-url', '#f-jira-key', '#f-jira-email', '#f-jira-token']) {
     container.querySelector(id).addEventListener('input', () => { state.checked.tracker = false; });
   }
+  // The check's note that another organization reads this Jira project: a note, never a gate on Next. Shown with
+  // style.display: .wizard-note's display would win over `hidden`.
+  const keyNote = container.querySelector('#f-jira-key-note');
+  const showKeyNote = () => {
+    keyNote.textContent = M.jiraNote(state.jiraNote, d);
+    keyNote.style.display = keyNote.textContent ? '' : 'none';
+  };
+  for (const id of ['#f-jira-url', '#f-jira-key']) container.querySelector(id).addEventListener('input', showKeyNote);
+  showKeyNote();
   const btn = container.querySelector('#f-jira-check');
   btn.onclick = () => pressing(btn, async () => {
     const resEl = container.querySelector('#f-jira-check-result');
     btn.textContent = 'Checking…';
     resEl.innerHTML = '';
+    const checked = { url: d.url, key: d.project_key };
     const r = await validateStep('jira', { url: d.url, email: d.email, token: d.token, project_key: d.project_key });
     btn.textContent = 'Check Jira connection';
+    state.jiraNote = { ...checked, text: r.note || '' };
+    showKeyNote();
     state.checked.tracker = Boolean(r.ok);
     resEl.innerHTML = r.ok ? '<span class="check-pass">Connected — credentials valid</span>' : failLine(r, 'Check failed');
   });
@@ -513,34 +582,36 @@ function lenders() {
   return (project?.repos || []).filter(r => r.provider === f.vcs.provider);
 }
 
+// The organization's shared forge, while the repo is on it, gives GitLab's URL (the form keeps its own).
 function forgeData() {
   const v = state.form.vcs;
+  const shared = M.sharedForge(state.form, state.projects);
   const where = v.provider === 'gitlab'
-    ? { url: v.gitlab.url, project_path: v.gitlab.project_path }
+    ? { url: shared ? shared.url : v.gitlab.url, project_path: v.gitlab.project_path }
     : { owner: v.github.owner, repo: v.github.repo };
-  const token = state.form.mode === 'add_repo' && v.token_from_repo
-    ? { token_from: { project_id: state.form.identity.project_id, repo_id: v.token_from_repo } }
-    : { token: v.token };
-  return { provider: v.provider, ...where, ...token };
+  return { provider: v.provider, ...where, ...M.vcsCheckToken(state.form, state.projects) };
 }
 
 function renderRepo(body) {
   const f = state.form;
   const v = f.vcs;
+  // The organization's shared forge, while the repo is on it (preselected), gives GitLab's URL and asks for no token;
+  // a repo on the other forge brings its own, as in an organization without one.
+  const shared = M.sharedForge(f, state.projects);
   const changed = setter => value => { setter(value); invalidateRepo(); };
   const providerRadio = (value, text) => el('label', { class: 'wizard-choice' },
     el('input', { type: 'radio', name: 'vcs-provider', value, checked: v.provider === value, onchange: () => {
-      v.provider = value;
+      Object.assign(v, M.withProvider(v, value));
       v.token_from_repo = '';
-      if (value === 'gitlab' && !v.gitlab.url) v.gitlab.url = 'https://gitlab.com';
       invalidateRepo();
       render();
     } }), ` ${text}`);
-  put(body, el('h3', {}, 'Repository'), el('div', { class: 'form-field' }, el('label', {}, 'Forge'),
-    el('div', {}, providerRadio('github', 'GitHub'), providerRadio('gitlab', 'GitLab')), errorSpan('vcs.provider')));
+  const forge = el('div', {}, providerRadio('github', 'GitHub'), providerRadio('gitlab', 'GitLab'));
+  put(body, el('h3', {}, 'Repository'), el('div', { class: 'form-field' }, el('label', {}, 'Forge'), forge,
+    shared ? line('wizard-line', M.sharedForgeLine(f, state.projects)) : null, errorSpan('vcs.provider')));
   if (v.provider === 'gitlab') {
     put(body,
-      field('GitLab URL', textInput(v.gitlab.url, changed(x => { v.gitlab.url = x; }),
+      shared ? null : field('GitLab URL', textInput(v.gitlab.url, changed(x => { v.gitlab.url = x; }),
         { placeholder: 'https://gitlab.com' }), 'vcs.gitlab.url'),
       field('Project path', textInput(v.gitlab.project_path, changed(x => { v.gitlab.project_path = x; }),
         { placeholder: 'acme/app' }), 'vcs.gitlab.project_path'));
@@ -553,7 +624,7 @@ function renderRepo(body) {
   }
   const tokenInput = textInput(v.token, changed(x => { v.token = x; }),
     { type: 'password', placeholder: v.provider === 'github' ? 'ghp_…' : 'glpat-…', autocomplete: 'off' });
-  const borrowable = lenders();
+  const borrowable = shared ? [] : lenders();
   if (borrowable.length) {
     const choice = (value, text) => el('label', { class: 'wizard-choice wizard-choice-row' },
       el('input', { type: 'radio', name: 'vcs-token', value, checked: v.token_from_repo === value, onchange: () => {
@@ -566,7 +637,7 @@ function renderRepo(body) {
       borrowable.map(r => choice(r.id, el('span', {}, 'the token of repo ', el('code', {}, r.id),
         r.token_var ? el('small', { class: 'hint' }, ` (${r.token_var})`) : null))),
       v.token_from_repo ? null : tokenInput, errorSpan('vcs.token'), errorSpan('vcs.token_from_repo')));
-  } else {
+  } else if (!shared) {
     put(body, field('Token', tokenInput, 'vcs.token'));
   }
   const branchInput = textInput(v.default_branch, changed(x => { v.default_branch = x; }), { id: 'f-vcs-branch',
@@ -581,6 +652,7 @@ function renderRepo(body) {
     render();
   });
   put(body, el('div', { class: 'form-field' }, checkBtn, el('div', { id: 'f-vcs-check-result' }, repoCheckLines())));
+  if (M.isLabelFree(f, state.projects)) return;    // its repos take no label
   const label = textInput(v.tracker_label, x => { v.tracker_label = x; },
     { placeholder: f.identity.repo_id || 'the repo id' });
   const note = state.labelNote && state.labelNote.label === (v.tracker_label || f.identity.repo_id)
@@ -618,7 +690,7 @@ async function checkForge() {
   const data = forgeData();
   state.skillCheck = null;
   delete state.errors['vcs.default_branch'];
-  if (v.provider === 'gitlab' && !v.default_branch.trim()) {
+  if (data.provider === 'gitlab' && !v.default_branch.trim()) {
     state.checked.repo = false;
     state.repoCheck = null;
     state.errors['vcs.default_branch'] = GITLAB_BRANCH;
@@ -650,8 +722,12 @@ async function checkRepo() {
     return false;
   }
   const f = state.form;
+  if (M.isLabelFree(f, state.projects)) {    // no label to check
+    state.errors = {};
+    return true;
+  }
   if (!f.vcs.tracker_label) f.vcs.tracker_label = f.identity.repo_id;
-  const r = await validateStep('repo_label', M.buildPayload(f));
+  const r = await validateStep('repo_label', M.buildPayload(f, state.projects));
   state.errors = r.errors || {};
   if (!r.ok) {
     if (!r.errors) state.refusal = r.error || 'The check failed.';
@@ -706,7 +782,7 @@ async function renderTelegram(body) {
         <option value="en"${language === 'en' ? ' selected' : ''}>English</option>
         <option value="uk"${language === 'uk' ? ' selected' : ''}>Українська</option>
       </select>
-      <small class="hint">The language the bot writes in Telegram for this project; left as it is, the project follows the global setting. GitHub stays in English. Changeable later in Settings.</small>
+      <small class="hint">The language the bot writes in Telegram for this organization; left as it is, the organization follows the global setting. GitHub stays in English. Changeable later in Settings.</small>
       ${errHtml(state.errors, 'telegram.language', '')}
     </div>
     <div class="form-field">
@@ -752,7 +828,7 @@ const STEP_CHECKS = { project: checkProject, tracker: checkTracker, repo: checkR
 // --- Clone and draft ---
 
 async function cloneAndDraft() {
-  const r = await startSetup(M.buildPayload(state.form));
+  const r = await startSetup(M.buildPayload(state.form, state.projects));
   if (r.status === 202) {
     resetForm();                 // the tokens leave the page's memory
     setSetup(r.body.setup);

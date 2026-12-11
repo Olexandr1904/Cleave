@@ -12,7 +12,7 @@ from config.schemas import SkillFlowConfig
 from health.validators import CLAUDE_ENV_KEYS
 from integrations.llm.claude_code_adapter import BASH_TIMEOUT_DEFAULTS
 from orchestrator.reviewer.commands import NO_HOST_GIT_ENV
-from orchestrator.reviewer.session import _outcome, _secret_rules
+from orchestrator.reviewer.session import ATTRIBUTION_OFF, _outcome, _secret_rules
 from orchestrator.safety_rules import HARD_SAFETY_RULES
 from orchestrator.skillflow.build_slot import HOOK_TIMEOUT, SLOTTED_IDLE_STALL_SECONDS
 
@@ -58,31 +58,47 @@ class TurnOutcome:
 
 
 def skill_env(
-    environ: Mapping[str, str], build_env: list[str], author_name: str, author_email: str,
+    environ: Mapping[str, str], build_env: list[str], author_name: str, author_email: str, *,
+    cleave_attribution: bool = True,
 ) -> dict[str, str]:
     """The session's whole environment: a few host variables, the repo's build variables, git without prompts or
     host config and with Cleave's author, and the Bash timeouts a build needs — no forge, tracker, Telegram or
-    Claude API secret."""
+    Claude API secret. Without `cleave_attribution` the name and email are the host's own git identity, and git
+    gets them as its user.name and user.email: no author or committer is set."""
     for name in build_env:
         if name not in environ:
             raise MissingBuildVariable(name)
+    if cleave_attribution:
+        identity = {"GIT_AUTHOR_NAME": author_name, "GIT_AUTHOR_EMAIL": author_email,
+                    "GIT_COMMITTER_NAME": author_name, "GIT_COMMITTER_EMAIL": author_email}
+    else:
+        # The session's git reads no host config (NO_HOST_GIT_ENV): the host's identity is handed to it here.
+        # author.* and committer.* too: in the checkout's own config, which the session can write, they would win
+        # over user.*.
+        pairs = [(f"{who}.name", author_name) for who in ("user", "author", "committer")]
+        pairs += [(f"{who}.email", author_email) for who in ("user", "author", "committer")]
+        identity = {"GIT_CONFIG_COUNT": str(len(pairs))}
+        for i, (key, value) in enumerate(pairs):
+            identity |= {f"GIT_CONFIG_KEY_{i}": key, f"GIT_CONFIG_VALUE_{i}": value}
+        # ... and a build variable does not set an author either.
+        build_env = [name for name in build_env if not name.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_"))]
     return {
         **{k: environ[k] for k in CLAUDE_ENV_KEYS if k in environ},
         **{name: environ[name] for name in build_env},
         # Cleave's own variables come last: a build variable never brings back the host's git config, a prompt or
         # another author.
         **NO_HOST_GIT_ENV,
-        "GIT_AUTHOR_NAME": author_name, "GIT_AUTHOR_EMAIL": author_email,
-        "GIT_COMMITTER_NAME": author_name, "GIT_COMMITTER_EMAIL": author_email,
+        **identity,
         **BASH_TIMEOUT_DEFAULTS,
     }
 
 
-def skill_settings_json(secret_paths: list[Path], *, interactive: bool, slot_hook: str = "") -> dict:
+def skill_settings_json(secret_paths: list[Path], *, interactive: bool, slot_hook: str = "",
+                        cleave_attribution: bool = True) -> dict:
     """Cleave's own settings file for the session: the DENY rules and a Read deny for each secret; for a manual
     run's session, the hook that refuses a skill its unattended mode; with `slot_hook` (build_slot.hook_command),
-    the hook that puts each Bash build in the host's build slot. No sandbox: the session builds and needs the
-    host's toolchain."""
+    the hook that puts each Bash build in the host's build slot; without `cleave_attribution`, the attribution
+    settings turned off. No sandbox: the session builds and needs the host's toolchain."""
     settings: dict = {"permissions": {"deny": [*DENY, *(f"Read({s})" for s in _secret_rules(secret_paths))]}}
     pre_tool_use = [*(_INTERACTIVE_HOOKS["PreToolUse"] if interactive else [])]
     if slot_hook:
@@ -90,22 +106,26 @@ def skill_settings_json(secret_paths: list[Path], *, interactive: bool, slot_hoo
             {"type": "command", "command": slot_hook, "timeout": HOOK_TIMEOUT}]})
     if pre_tool_use:
         settings["hooks"] = {"PreToolUse": pre_tool_use}
+    if not cleave_attribution:
+        settings.update(ATTRIBUTION_OFF)
     return settings
 
 
 async def run_turn(
     llm, *, checkout_dir: Path, session_dir: Path, prompt: str, session_id: str, resume: bool, model: str,
     cfg: SkillFlowConfig, secret_paths: list[Path], env: dict[str, str], turn: int, interactive: bool,
-    plugin_dir: Path | None = None, slot_hook: str = "",
+    plugin_dir: Path | None = None, slot_hook: str = "", cleave_attribution: bool = True,
 ) -> TurnOutcome:
     """Run one turn of the skill session and classify how it ended; never raises for a failed run. A failed
     --resume fails the turn: a cold start would drop the session's work so far. --strict-mcp-config without
     --mcp-config: no MCP server configured on the host loads. `plugin_dir`: the run's own copy of Cleave's plugin,
     loaded on every turn, a resumed one too, for a run of a Cleave skill. `slot_hook`: see skill_settings_json; with
-    it the stream may stay silent for SLOTTED_IDLE_STALL_SECONDS, as a build that waits for the slot keeps it."""
+    it the stream may stay silent for SLOTTED_IDLE_STALL_SECONDS, as a build that waits for the slot keeps it.
+    `cleave_attribution`: the repo's git.cleave_attribution (skill_settings_json)."""
     session_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     settings = session_dir / "settings.json"
-    settings_json = skill_settings_json(secret_paths, interactive=interactive, slot_hook=slot_hook)
+    settings_json = skill_settings_json(secret_paths, interactive=interactive, slot_hook=slot_hook,
+                                        cleave_attribution=cleave_attribution)
     settings.write_text(json.dumps(settings_json, indent=2) + "\n", encoding="utf-8")
     try:
         response = await llm.execute_in_workspace(

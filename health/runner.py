@@ -14,6 +14,7 @@ from typing import Any
 
 from health.validators import (
     ValidatorResult,
+    check_git_identity,
     check_jira,
     check_github,
     check_gitlab,
@@ -79,6 +80,11 @@ async def check_project(project_id: str, project: Any) -> ProjectHealth:
                     project_id=getattr(gl, "project_id", ""),
                     url=getattr(gl, "url", "https://gitlab.com"),
                 ))
+
+    # A repo with git.cleave_attribution off commits with the host's own git identity.
+    if any(getattr(getattr(repo, "git", None), "cleave_attribution", True) is False
+           for repo in project.repos.values()):
+        checks.append(await check_git_identity())
 
     return ProjectHealth(
         project_id=project_id,

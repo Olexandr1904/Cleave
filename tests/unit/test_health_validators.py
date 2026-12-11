@@ -205,3 +205,52 @@ async def test_check_claude_login_non_json(tmp_path):
 async def test_check_claude_login_missing_binary(tmp_path):
     r = await check_claude_login(str(tmp_path / "nope"))
     assert not r.ok and r.reason == "claude not found"
+
+
+# --- The host's own git identity: what a commit carries with git.cleave_attribution off ---
+
+from health.validators import check_git_identity, host_git_identity
+
+
+def host_gitconfig(tmp_path, monkeypatch, text: str) -> None:
+    """The host's global git config is `text`; no system config is read."""
+    path = tmp_path / "host.gitconfig"
+    path.write_text(text)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(path))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+def _repo_with_its_own_identity(tmp_path: Path) -> Path:
+    repo = _init_repo(tmp_path)
+    subprocess.run(["git", "config", "user.name", "Local"], cwd=repo, check=True)
+    return repo
+
+
+async def test_host_identity_is_the_global_configs(tmp_path, monkeypatch):
+    host_gitconfig(tmp_path, monkeypatch, "[user]\n\tname = Host Person\n\temail = host@example.com\n")
+    # A repository's own identity, where the daemon happens to run, is not the host's.
+    monkeypatch.chdir(_repo_with_its_own_identity(tmp_path))
+    assert await host_git_identity() == ("Host Person", "host@example.com")
+    r = await check_git_identity()
+    assert (r.ok, r.name, r.target, r.reason) == (True, "git_identity", "host", "")
+
+
+@pytest.mark.parametrize("text, missing", [
+    ("", "user.name and user.email"),
+    ("[user]\n\tname = Host Person\n", "user.email"),
+    ("[user]\n\temail = host@example.com\n\tname =\n", "user.name"),
+])
+async def test_a_missing_host_identity_is_named(tmp_path, monkeypatch, text, missing):
+    host_gitconfig(tmp_path, monkeypatch, text)
+    r = await check_git_identity()
+    assert (r.ok, r.name, r.target) == (False, "git_identity", "host")
+    assert r.reason == f"the host's git has no {missing}: commits with git.cleave_attribution off would fail"
+    assert 'git config --global user.name "Your Name"' in r.fix_hint
+    assert "git config --global user.email" in r.fix_hint
+
+
+async def test_no_git_is_no_identity_and_no_raise(tmp_path, monkeypatch):
+    host_gitconfig(tmp_path, monkeypatch, "[user]\n\tname = Host Person\n\temail = host@example.com\n")
+    monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
+    assert await host_git_identity() == ("", "")
+    assert (await check_git_identity()).ok is False

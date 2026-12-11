@@ -47,7 +47,7 @@ ADD_WEB = {
     "mode": "add_repo",
     "identity": {"project_id": "acme", "repo_id": "web", "repo_display_name": "Web"},
     "vcs": {"provider": "github", "github": {"owner": "acme", "repo": "web"}, "default_branch": "main",
-            "tracker_label": "web", "token_from_repo": "app"},
+            "tracker_label": "web"},
     "skills": {"bug_skill": "fix-it", "task_skill": "cleave:implement-this"},
 }
 
@@ -136,16 +136,50 @@ def test_a_new_project_with_trello_and_gitlab(host, monkeypatch):
     host.assert_no_secret()
 
 
-def test_a_repo_added_with_a_borrowed_github_token(host, monkeypatch):
+def test_a_repo_added_to_the_organization_takes_its_shared_github_token(host, monkeypatch):
     with TestClient(host.app) as client:
         host.setup(client, trello_project(GITHUB))
         projects = host.call(client, "GET", "/api/projects/setup", 200)["projects"]
-        assert [(p["id"], [r["token_var"] for r in p["repos"]]) for p in projects] == [
-            ("acme", ["ACME_GITHUB_TOKEN"])]
+        assert [(p["id"], p["forge"], [r["token_var"] for r in p["repos"]]) for p in projects] == [
+            ("acme", {"provider": "github", "url": "", "token_var": "ACME_GITHUB_TOKEN"}, [""])]
         files = host.setup(client, ADD_WEB)
     assert files == ["projects/acme/repos/web.environment.md", "projects/acme/repos/web.yaml"]
     repos = host.loaded(monkeypatch)["acme"].repos
     assert sorted(repos) == ["app", "web"]
     assert repos["web"].vcs.github.token == SECRETS[3] and repos["web"].skill_flow.bug_skill == "fix-it"
-    assert "${ACME_GITHUB_TOKEN}" in (host.config / "projects" / "acme" / "repos" / "web.yaml").read_text()
+    assert "token" not in (host.config / "projects" / "acme" / "repos" / "web.yaml").read_text()
+    assert "${ACME_GITHUB_TOKEN}" in (host.config / "projects" / "acme" / "project.yaml").read_text()
+    host.assert_no_secret()
+
+
+def add_gitlab(repo_id: str, **token) -> dict:
+    """A GitLab repo added to acme, whose shared forge is GitHub's: it brings its own token, or borrows one."""
+    return {
+        "mode": "add_repo",
+        "identity": {"project_id": "acme", "repo_id": repo_id, "repo_display_name": repo_id.title()},
+        "vcs": {"provider": "gitlab", "gitlab": {"url": "https://gitlab.example.com", "project_path": f"acme/{repo_id}"},
+                "default_branch": "main", "tracker_label": repo_id, **token},
+        "skills": {"bug_skill": "cleave:fix-this", "task_skill": "cleave:implement-this"},
+    }
+
+
+def test_a_repo_added_with_a_token_borrowed_from_another_repo(host, monkeypatch):
+    """The organization's forge is GitHub's; `api` is on GitLab with a token of its own, and `web` borrows it."""
+    with TestClient(host.app) as client:
+        host.setup(client, trello_project(GITHUB))
+        host.setup(client, add_gitlab("api", token=SECRETS[2]))
+        projects = host.call(client, "GET", "/api/projects/setup", 200)["projects"]
+        assert [(r["id"], r["token_var"]) for r in projects[0]["repos"]] == [
+            ("api", "ACME_API_GITLAB_TOKEN"), ("app", "")]
+        files = host.setup(client, add_gitlab("web", token_from_repo="api"))
+    assert files == ["projects/acme/repos/web.environment.md", "projects/acme/repos/web.yaml"]
+    web_yaml = (host.config / "projects" / "acme" / "repos" / "web.yaml").read_text()
+    assert 'token: "${ACME_API_GITLAB_TOKEN}"' in web_yaml and 'url: "https://gitlab.example.com"' in web_yaml
+    repos = host.loaded(monkeypatch)["acme"].repos
+    assert sorted(repos) == ["api", "app", "web"]
+    for repo_id in ("api", "web"):
+        gitlab = repos[repo_id].vcs.gitlab
+        assert (repos[repo_id].vcs.provider, gitlab.token, gitlab.url) == (
+            "gitlab", SECRETS[2], "https://gitlab.example.com")
+    assert repos["app"].vcs.github.token == SECRETS[3]
     host.assert_no_secret()

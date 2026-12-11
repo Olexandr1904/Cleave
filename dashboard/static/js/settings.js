@@ -1,4 +1,4 @@
-// settings.js — Settings view (model picker, Telegram language, quiet hours, the daemon's restart)
+// settings.js — Settings view (model picker, Telegram language, quiet hours, commit attribution, daemon restart)
 
 import { esc } from './helpers.js';
 import { mountRestart } from './project-wizard.js';
@@ -31,11 +31,13 @@ export async function renderSettings() {
         </div>
         <div id="settings-language" class="settings-language"></div>
         <div id="settings-quiet" class="settings-quiet"></div>
+        <div id="settings-attribution" class="settings-attribution"></div>
         <div id="settings-daemon" class="settings-daemon"></div>
       </section>
     `;
     renderLanguage(document.getElementById('settings-language'));
     renderQuietHours(document.getElementById('settings-quiet'));
+    renderAttribution(document.getElementById('settings-attribution'));
     renderDaemon(document.getElementById('settings-daemon'));
 
     const select = document.getElementById('settings-model');
@@ -189,6 +191,55 @@ async function renderQuietHours(el) {
     });
   } catch (e) {
     el.innerHTML = `<div class="state-msg" style="color:#f85149;">Quiet hours: ${esc(String(e))}</div>`;
+  }
+}
+
+// The daemon-wide default of git.cleave_attribution, in global.yaml. Repos take it when the config loads: a save
+// applies once the daemon restarts.
+async function renderAttribution(el) {
+  try {
+    const r = await fetch('/api/settings/commit-attribution');
+    if (!r.ok) throw new Error(`GET failed: ${r.status}`);
+    let baseline = (await r.json()).enabled;
+    el.innerHTML = `
+      <h2 class="settings-section-title">Commit attribution</h2>
+      <p class="settings-help">Unchecked, the commits Cleave makes carry the host's own git identity (its <code>user.name</code> and <code>user.email</code>) and no Co-Authored-By line. Saved as <code>git.cleave_attribution</code> in <code>global.yaml</code>, the default of every repo; an organization's <code>project.yaml</code> or a repo's YAML that sets it keeps its own. Applies once the daemon restarts (Daemon, below).</p>
+      <div class="settings-row">
+        <label class="settings-label"><input type="checkbox" id="attribution-on"${baseline ? ' checked' : ''}> Cleave signs its commits (author Cleave Bot and the Co-Authored-By line)</label>
+        <button id="attribution-save" class="btn-primary" disabled>Save</button>
+        <span id="attribution-status" class="settings-pill pill-idle"></span>
+      </div>
+    `;
+    const on = el.querySelector('#attribution-on');
+    const save = el.querySelector('#attribution-save');
+    const pill = el.querySelector('#attribution-status');
+    on.addEventListener('change', () => {
+      save.disabled = on.checked === baseline;
+      setPill(pill, '', 'pill-idle');
+    });
+    save.addEventListener('click', async () => {
+      save.disabled = true;
+      setPill(pill, 'Saving…', 'pill-saving');
+      try {
+        const resp = await fetch('/api/settings/commit-attribution', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: on.checked }),
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          throw new Error(err.error || `HTTP ${resp.status}`);
+        }
+        baseline = (await resp.json()).enabled;
+        save.disabled = on.checked === baseline;  // the box may have been changed while the save was on its way
+        setPill(pill, 'Saved ✓ — restart the daemon to apply', 'pill-saved');
+      } catch (e) {
+        setPill(pill, `Error: ${e.message}`, 'pill-error');
+        save.disabled = on.checked === baseline;
+      }
+    });
+  } catch (e) {
+    el.innerHTML = `<div class="state-msg" style="color:#f85149;">Commit attribution: ${esc(String(e))}</div>`;
   }
 }
 

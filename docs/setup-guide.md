@@ -71,16 +71,24 @@ workspace base must be listed under `permissions.additionalDirectories` there �
 otherwise its writes are still blocked.
 
 **Git identity** — the skill session commits its change in the skill
-checkout's worktree. Git needs a name and email or `git commit` will refuse to
-run.
+checkout's worktree, and the reviewer commits an address job's fix. By default
+those commits are Cleave's: author `Cleave Bot <cleave@pipeline.local>`
+(`git.commit_author_name` / `git.commit_author_email`) and the session's
+`Co-Authored-By` line. With `git.cleave_attribution: false` (the dashboard's
+Settings view, the wizard's Organization step, or by hand in `global.yaml`,
+`project.yaml` or the repo's YAML: see
+[configuration-cascade](features/configuration-cascade.md#commit-attribution-2026-12-11))
+they carry the host's own git identity instead, and git needs a name and email
+there:
 
 ```bash
 git config --global user.name "Your Name"
 git config --global user.email "you@company.com"
 ```
 
-Per-checkout overrides also work (`git config user.email ...` inside
-the skill checkout).
+Cleave reads them from the host's global (or system) git config only; a
+per-checkout `git config user.email` is not read. Without them a run stops
+before its session, and the health check below names the missing one.
 
 **Git remote auth** — Cleave fetches and pushes with the repo's token from
 `.env`, through its own git calls; it needs no SSH key or credential helper.

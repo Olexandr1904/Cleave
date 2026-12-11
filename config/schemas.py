@@ -202,6 +202,7 @@ class GlobalConfig:
     dashboard: DashboardConfig = field(default_factory=DashboardConfig)
     failure_summarizer: FailureSummarizerConfig = field(default_factory=FailureSummarizerConfig)
     reviewer: ReviewerGlobalConfig = field(default_factory=ReviewerGlobalConfig)
+    cleave_attribution: bool = True   # git.cleave_attribution: every repo's, unless its project or itself sets it
     # dotted YAML path -> name of the first ${VAR} in that value (never the value)
     env_refs: dict[str, str] = field(default_factory=dict)
     env_vars: set[str] = field(default_factory=set)   # every ${VAR} name the file reads (never a value)
@@ -339,6 +340,9 @@ class GitConfig:
     commit_author_name: str = "Cleave Bot"
     commit_author_email: str = "cleave@pipeline.local"
     depth: int = 0
+    # Cleave's traces in a commit: the author above and the session's Co-Authored-By line. False: the host's own git
+    # identity and no such line. The repo's value, else its project.yaml's, else global.yaml's (the loader's cascade).
+    cleave_attribution: bool = True
 
 
 @dataclass
@@ -403,6 +407,7 @@ class ProjectConfig:
     # The organization's `vcs` and `ci` blocks (env vars resolved), merged under each repo's own at load time.
     vcs_defaults: dict = field(default_factory=dict)
     ci_defaults: dict = field(default_factory=dict)
+    cleave_attribution: bool | None = None   # git.cleave_attribution; None when project.yaml does not set it
     env_refs: dict[str, str] = field(default_factory=dict)
     env_vars: set[str] = field(default_factory=set)   # every ${VAR} name the file reads (never a value)
 

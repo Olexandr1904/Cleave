@@ -384,3 +384,17 @@ def test_the_defaults_are_the_global_constraints_texts():
         "plans": "the path the ticket names, then ai_instructions/<KEY>/",
         "base_layer": "None.",
     }
+
+
+# --- git.cleave_attribution ---
+
+def test_project_yaml_writes_no_git_block_unless_the_attribution_is_set():
+    assert "git:" not in project_yaml(JIRA)
+    assert project_yaml(dataclasses.replace(JIRA, cleave_attribution=None)) == project_yaml(JIRA)
+
+
+@pytest.mark.parametrize("value, written", [(False, "false"), (True, "true")])
+def test_project_yaml_writes_the_attribution_before_telegram(value, written):
+    text = project_yaml(dataclasses.replace(JIRA, cleave_attribution=value))
+    assert f"\n\ngit:\n  cleave_attribution: {written}\n\ntelegram:\n" in text
+    assert yaml.safe_load(text)["git"] == {"cleave_attribution": value}

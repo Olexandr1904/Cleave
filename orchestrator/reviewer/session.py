@@ -24,6 +24,10 @@ READ_ONLY_GIT = ("show", "diff", "log", "merge-base", "ls-tree", "ls-files", "re
 
 # The session's git also takes no optional lock: its `git status` never writes the clone's index.
 _GIT_ENV = {**NO_HOST_GIT_ENV, "GIT_OPTIONAL_LOCKS": "0"}
+# A session's settings with git.cleave_attribution off: no Co-Authored-By line in a commit and no attribution in a
+# PR. `attribution` with empty texts, and the older `includeCoAuthoredBy`, which a CLI from before `attribution`
+# reads (Claude Code's settings reference).
+ATTRIBUTION_OFF = {"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": False}
 # The Bash sandbox (settings_json) is the boundary; these rules are defence in depth.
 _DENY = (
     "Bash(gh:*)", "Bash(glab:*)", "Bash(curl:*)", "Bash(wget:*)", "Bash(ssh:*)", "Bash(scp:*)", "Bash(nc:*)",
@@ -145,12 +149,14 @@ def _secret_rules(paths: list[Path]) -> list[str]:
     return rules
 
 
-def settings_json(secret_paths: list[Path], clone_dir: Path, paths: JobPaths, kind: str) -> dict:
+def settings_json(secret_paths: list[Path], clone_dir: Path, paths: JobPaths, kind: str, *,
+                  cleave_attribution: bool = True) -> dict:
     """Cleave's own settings file for the session. The Bash sandbox bounds every command at the OS level: no
     secret reads, no reads outside the working directories, no writes to the clone or the worktree, no network,
     and no command outside it. The deny rules also refuse network and ref-moving commands and credential reads.
     An address or a findings job may write the worktree, never its `.git` pointer (which names the git directory
-    Cleave's own git uses there after the session)."""
+    Cleave's own git uses there after the session). Without `cleave_attribution` (the repo's
+    git.cleave_attribution), the attribution settings turned off."""
     secrets = _secret_rules(secret_paths)
     if kind in FIX_KINDS:
         pointer = _rule_path(paths.worktree / ".git")
@@ -180,6 +186,7 @@ def settings_json(secret_paths: list[Path], clone_dir: Path, paths: JobPaths, ki
             },
             "network": {"allowedDomains": [], "strictAllowlist": True},
         },
+        **({} if cleave_attribution else ATTRIBUTION_OFF),
     }
 
 
@@ -277,10 +284,11 @@ def findings_prompt(doc: str, number: int, paths: JobPaths, me: str, instruction
 
 async def run_session(
     llm, *, kind: str, clone_dir: Path, paths: JobPaths, prompt: str, job_cfg: ReviewerJobConfig,
-    helper_scripts: list[str], secret_paths: list[Path], environ: Mapping[str, str],
+    helper_scripts: list[str], secret_paths: list[Path], environ: Mapping[str, str], cleave_attribution: bool = True,
 ) -> SessionOutcome:
     """Run the review or re-check session and classify how it ended; never raises for a failed run.
-    --strict-mcp-config without --mcp-config: no MCP server configured on the host loads."""
+    --strict-mcp-config without --mcp-config: no MCP server configured on the host loads. `cleave_attribution`: see
+    settings_json."""
     for directory in (clone_dir, clone_dir.resolve(), paths.worktree):
         if any(c in str(directory) for c in _GLOB_CHARS):
             return SessionOutcome("failed", error=(
@@ -290,7 +298,8 @@ async def run_session(
     session_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     settings = session_dir / "settings.json"
     settings.write_text(
-        json.dumps(settings_json(secret_paths, clone_dir, paths, kind), indent=2) + "\n", encoding="utf-8")
+        json.dumps(settings_json(secret_paths, clone_dir, paths, kind, cleave_attribution=cleave_attribution),
+                   indent=2) + "\n", encoding="utf-8")
     try:
         response = await llm.execute_in_workspace(
             prompt=prompt,

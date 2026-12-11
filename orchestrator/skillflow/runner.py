@@ -20,6 +20,7 @@ from typing import Any
 from uuid import uuid4
 
 from config.schemas import ParallelismConfig, RepoConfig
+from health.validators import host_git_identity, identity_missing
 from integrations.base.tracker import TrackerInterface
 from orchestrator.reviewer.service import _where, utcnow
 from orchestrator.skillflow.build_slot import SLOTTED_BASH_TIMEOUTS, BuildSlotServer, build_tools, hook_command
@@ -408,7 +409,7 @@ class SkillRunner(PublishSteps, ReviewSteps):
             await checkout.prepare(move=not busy)
             if missing := checkout.missing_files(flow.required_files):
                 raise Stop(f"required file missing in the skill checkout: {', '.join(missing)}")
-            self._env(repo)
+            await self._env(repo)
             checkout.write_ticket(self._runs_dir / run.id / "ticket", self._notes_rel(repo, run))
         except CheckoutError as e:
             raise Stop(str(e)) from None
@@ -463,7 +464,7 @@ class SkillRunner(PublishSteps, ReviewSteps):
         login defers the run (Deferred). The turn's builds take the slot themselves (build_slot); a turn whose
         builds cannot (the slot not served, or no build tool known from the gate commands) holds it throughout.
         Builds that wait get longer Bash timeouts (SLOTTED_BASH_TIMEOUTS): the wait counts against them."""
-        env = self._env(repo)
+        env = await self._env(repo)
         tools = build_tools(gate_commands(repo.cfg).values())
         served = self._build_slot is not None and self._build_slot.serving
         hook = hook_command(self._build_slot.path, tools) if served and tools else ""
@@ -482,6 +483,7 @@ class SkillRunner(PublishSteps, ReviewSteps):
                 prompt=prompt, session_id=run.session_id, resume=resume, model=run.model, cfg=repo.cfg.skill_flow,
                 secret_paths=self._secret_paths, env=env, turn=run.turn_count, interactive=not run.unattended,
                 plugin_dir=plugin_dir(self._runs_dir, run), slot_hook=hook,
+                cleave_attribution=repo.cfg.git.cleave_attribution,
             )
         # The CLI's total_cost_usd counts from the session's start, its resumed turns included; a failed turn
         # reports none. A run has one session that reports a cost: the cold start replaces only a session none of
@@ -644,11 +646,19 @@ class SkillRunner(PublishSteps, ReviewSteps):
             return
         await self._park(stored, "failed", reason, failed_line)
 
-    def _env(self, repo: SkillRepo) -> dict[str, str]:
+    async def _env(self, repo: SkillRepo) -> dict[str, str]:
+        """The session's environment (skill_env). With git.cleave_attribution off its commits carry the host's own
+        git identity, read now: a host without one stops the run before its git would fail."""
         git = repo.cfg.git
+        name, email = git.commit_author_name, git.commit_author_email
+        if not git.cleave_attribution:
+            name, email = await host_git_identity()
+            if missing := identity_missing(name, email):
+                raise Stop(f"git.cleave_attribution is off, and the host's git has no {missing}: run git config "
+                           "--global on the host")
         try:
-            return skill_env(self._environ, repo.cfg.skill_flow.build_env, git.commit_author_name,
-                             git.commit_author_email)
+            return skill_env(self._environ, repo.cfg.skill_flow.build_env, name, email,
+                             cleave_attribution=git.cleave_attribution)
         except MissingBuildVariable as e:
             raise Stop(f"build variable {e} is not set in the daemon's environment") from None
 

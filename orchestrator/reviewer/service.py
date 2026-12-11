@@ -246,6 +246,8 @@ class RepoContext:
     poster: Any = None  # review(clone_dir, values, confirm=), replies(...) (see CommandPoster)
     allowed_links: tuple[str, ...] = ()  # lowercase link prefixes a posted body may use
     commit_author: tuple[str, str] = ("", "")  # name, email of an address job's pushed commit
+    # The repo's git.cleave_attribution; off, that commit carries the host's own git identity instead.
+    cleave_attribution: bool = True
 
     @property
     def scope(self) -> str:

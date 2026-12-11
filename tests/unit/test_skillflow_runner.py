@@ -1415,3 +1415,54 @@ async def test_a_run_prepared_during_anothers_host_facts_leaves_the_checkout_whe
     stop.set(); await asyncio.wait_for(task, 5)
     assert [c for c in rig.checkout.calls if isinstance(c, str) and c.startswith("prepare")] == [
         "prepare", "prepare without a move"]
+
+
+# --- git.cleave_attribution ---
+
+AUTHOR_VARS = {"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"}
+
+
+def host_gitconfig(tmp_path, monkeypatch, text):
+    """The host's global git config is `text`; no system config is read."""
+    path = tmp_path / "host.gitconfig"
+    path.write_text(text)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(path))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+def _settings(call) -> dict:
+    args = call["extra_args"]
+    return json.loads(Path(args[args.index("--settings") + 1]).read_text())
+
+
+async def test_with_the_switch_off_the_session_commits_as_the_host(tmp_path, monkeypatch):
+    host_gitconfig(tmp_path, monkeypatch, "[user]\n\tname = Host Person\n\temail = host@example.com\n")
+    rig = Rig(tmp_path, texts=[RESULT])
+    rig.repo.cfg.git.cleave_attribution = False
+    run = await rig.go()
+    env = rig.llm.calls[0]["env"]
+    assert run.state == "no_change" and not AUTHOR_VARS & env.keys()
+    assert [env[f"GIT_CONFIG_{part}_{i}"] for i in (0, 1) for part in ("KEY", "VALUE")] == [
+        "user.name", "Host Person", "user.email", "host@example.com"]
+    settings = _settings(rig.llm.calls[0])
+    assert settings["attribution"] == {"commit": "", "pr": ""} and settings["includeCoAuthoredBy"] is False
+
+
+async def test_with_the_switch_off_and_no_host_identity_no_session_starts(tmp_path, monkeypatch):
+    host_gitconfig(tmp_path, monkeypatch, "[user]\n\tname = Host Person\n")
+    rig = Rig(tmp_path, texts=[RESULT])
+    rig.repo.cfg.git.cleave_attribution = False
+    run = await rig.go()
+    assert (run.state, run.reason) == ("stopped", ("git.cleave_attribution is off, and the host's git has no "
+                                                   "user.email: run git config --global on the host"))
+    assert rig.llm.calls == [] and run.session_id == ""
+
+
+async def test_with_the_switch_on_the_host_identity_is_never_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner_module, "host_git_identity", boom)
+    rig = Rig(tmp_path, texts=[RESULT])
+    run = await rig.go()
+    env = rig.llm.calls[0]["env"]
+    assert run.state == "no_change" and (env["GIT_AUTHOR_NAME"], env["GIT_COMMITTER_EMAIL"]) == (
+        "Cleave Bot", "cleave@pipeline.local")
+    assert not {"attribution", "includeCoAuthoredBy"} & _settings(rig.llm.calls[0]).keys()

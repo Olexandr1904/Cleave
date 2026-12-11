@@ -956,3 +956,27 @@ def test_a_non_string_trigger_label_is_a_field_error_at_the_route(tmp_path):
         config_dir=tmp_path, global_chat_id="-100", global_bot_token="", environ={})))
     r = client.post("/api/projects/validate-step", json={"step": "repo_label", "data": p})
     assert r.status_code == 200
+
+
+# --- git.cleave_attribution: a new organization's, from the Organization step ---
+
+@pytest.mark.parametrize("value", [False, True])
+def test_a_new_organization_may_set_the_attribution(value):
+    p = new_project()
+    p["git"] = {"cleave_attribution": value}
+    validate_payload(p)
+    assert redacted(p, Path("/nowhere"))["git"] == {"cleave_attribution": value}
+
+
+@pytest.mark.parametrize("value", ["false", 0, None])
+def test_an_attribution_not_true_or_false_is_refused(value):
+    p = new_project()
+    p["git"] = {"cleave_attribution": value}
+    assert refusal(validate_payload, p) == {"git.cleave_attribution": "must be true or false"}
+
+
+def test_a_repo_added_to_an_organization_takes_its_attribution():
+    p = add_repo()
+    p["git"] = {"cleave_attribution": False}
+    assert refusal(validate_payload, p) == {
+        "git": "a repo added to an organization that exists takes the organization's"}

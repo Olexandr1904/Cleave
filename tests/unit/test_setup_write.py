@@ -632,3 +632,22 @@ async def test_check_config_runs_the_setup_cli(tmp_path, env):
     web = _break_web(config)
     bad = await check_config(config, env, repo_root=REPO_ROOT)
     assert bad["success"] is False and bad["file"] == str(web)
+
+
+# --- git.cleave_attribution: the Organization step's checkbox ---
+
+async def test_a_new_organization_left_signed_writes_no_git_block(config, env, secrets_set):
+    await _write(_new_project_record(), config, env)
+    written = yaml.safe_load((config / "projects" / "acme" / "project.yaml").read_text(encoding="utf-8"))
+    assert "git" not in written
+    assert load_config(str(config))[1]["acme"].repos["app"].git.cleave_attribution is True
+
+
+async def test_a_new_organization_unsigned_writes_the_switch_off(config, env, secrets_set):
+    record = _new_project_record()
+    record.answers["git"] = {"cleave_attribution": False}
+    await _write(record, config, env)
+    written = yaml.safe_load((config / "projects" / "acme" / "project.yaml").read_text(encoding="utf-8"))
+    assert written["git"] == {"cleave_attribution": False}
+    project = load_config(str(config))[1]["acme"]
+    assert project.config.cleave_attribution is False and project.repos["app"].git.cleave_attribution is False

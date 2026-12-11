@@ -33,6 +33,7 @@ const state = {
   projects: [],
   globals: null,           // telegram-globals
   globalLanguage: 'en',
+  globalAttribution: true,  // git.cleave_attribution in global.yaml (the Settings view's), read at each opening
   setup: null,
   fields: null,            // the draft's fields as edited on the screen
   savePending: false,
@@ -130,6 +131,11 @@ export async function openWizard(opts = {}) {
   state.doneLine = '';
   state.served = null;
   state.globals = null;          // global.yaml may have changed since
+  try {
+    state.globalAttribution = (await (await fetch('/api/settings/commit-attribution')).json()).enabled !== false;
+  } catch { /* the default: on */ }
+  // A value kept from an earlier opening that now equals the default is no longer a difference to write.
+  if (state.form.git.cleave_attribution === state.globalAttribution) state.form.git.cleave_attribution = null;
   if (r.body.setup) {
     setSetup(r.body.setup);
     state.step = M.stepOf(r.body.setup);
@@ -300,7 +306,18 @@ function renderProject(body) {
         id.display_name = v;
         if (!state.projectIdTyped) idInput.value = id.project_id = slugify(v);
       }, { placeholder: 'e.g. Acme Corp' }), 'identity.display_name'),
-      field('Organization id', idInput, 'identity.project_id', 'Lower case letters, digits and dashes'));
+      field('Organization id', idInput, 'identity.project_id', 'Lower case letters, digits and dashes'),
+      el('div', { class: 'form-field' },
+        el('label', { class: 'wizard-choice' },
+          el('input', { type: 'checkbox', checked: M.attributionChecked(f, state.globalAttribution),
+            onchange: ev => {
+              f.git.cleave_attribution = M.attributionValue(ev.target.checked, state.globalAttribution);
+            } }),
+          ' Cleave signs its commits (author Cleave Bot and the Co-Authored-By line)'),
+        el('small', { class: 'hint' }, 'Unchecked, the commits carry the host\'s own git identity (its user.name and '
+          + 'user.email) and no Co-Authored-By line. Left as it is, the organization follows the setting in Settings. '
+          + 'Changeable later in project.yaml (git.cleave_attribution).'),
+        errorSpan('git.cleave_attribution')));
   } else {
     if (!id.project_id && state.projects.length) id.project_id = state.projects[0].id;
     const select = el('select', { onchange: ev => {

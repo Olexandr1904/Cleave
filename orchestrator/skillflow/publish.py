@@ -95,7 +95,7 @@ class PublishSteps:
 
     async def _run_gates(self, repo: SkillRepo, run: SkillRun) -> list[GateResult]:
         """The gates once, in the slot, with the session's own environment: no token reaches a gate command."""
-        env, worktree = self._env(repo), self._worktree(repo, run)
+        env, worktree = await self._env(repo), self._worktree(repo, run)
         try:
             changed = await repo.checkout.changed_files(worktree)
         except CheckoutError as e:

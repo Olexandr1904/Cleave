@@ -211,6 +211,19 @@ def _parse_dashboard_section(data: dict, file_path: str) -> DashboardConfig:
     return dashboard
 
 
+def _cleave_attribution(data: dict, file_path: str) -> bool | None:
+    """The YAML's git.cleave_attribution, None when it does not set it; a value that is not true or false is a
+    ConfigError. The other keys of `git` in global.yaml and project.yaml stay unread, as before the switch."""
+    git = data.get("git")
+    if not isinstance(git, dict) or "cleave_attribution" not in git:
+        return None
+    value = git["cleave_attribution"]
+    if not isinstance(value, bool):
+        raise ConfigError(f"'git.cleave_attribution' must be true or false (got {value!r})",
+                          file_path=file_path, field="git.cleave_attribution")
+    return value
+
+
 def _mapping(value: Any, field_name: str, file_path: str) -> dict:
     """A copy of a YAML section: {} when empty, ConfigError when it is not a mapping."""
     if not value:
@@ -300,6 +313,7 @@ def load_global_config(config_dir: str) -> GlobalConfig:
             file_path=file_str,
             field="os",
         )
+    attribution = _cleave_attribution(data, file_str)
 
     return GlobalConfig(
         os=os_name,
@@ -315,6 +329,7 @@ def load_global_config(config_dir: str) -> GlobalConfig:
         intent_parser=_parse_section(data, "intent_parser", IntentParserConfig, file_str),
         dashboard=_parse_dashboard_section(data, file_str),
         reviewer=_parse_reviewer_global(data, file_str),
+        cleave_attribution=True if attribution is None else attribution,
         env_refs=env_var_refs(raw_data),
         env_vars=env_var_names(raw_data),
     )
@@ -612,6 +627,7 @@ def _load_project_config(project_dir: Path, global_defaults: dict) -> ProjectCon
         defaults=_parse_defaults_section(data, file_str),
         vcs_defaults=_org_section(data, "vcs", _ORG_VCS_KEYS, file_str),
         ci_defaults=_org_section(data, "ci", _ORG_CI_KEYS, file_str),
+        cleave_attribution=_cleave_attribution(data, file_str),
         env_refs=env_refs,
         env_vars=env_vars,
     )
@@ -1085,8 +1101,9 @@ def _parse_skill_flow(
 
 
 def _load_repo_config(repo_path: Path, project_config: ProjectConfig, global_defaults_raw: dict, *,
-                      global_env_vars: set[str] | None = None) -> RepoConfig:
-    """Load a single repo yaml and merge with project config."""
+                      global_env_vars: set[str] | None = None, global_attribution: bool = True) -> RepoConfig:
+    """Load a single repo yaml and merge with project config. `global_attribution`: global.yaml's
+    git.cleave_attribution."""
     data, env_refs, env_vars = _load_yaml_file(repo_path)
     file_str = str(repo_path)
 
@@ -1114,6 +1131,9 @@ def _load_repo_config(repo_path: Path, project_config: ProjectConfig, global_def
         env_refs={**{path: name for path, name in project_config.env_refs.items()
                      if path.startswith(("vcs.", "ci.")) and not _yaml_sets(data, path)}, **env_refs},
     )
+    # The lowest level that sets it wins: the repo, its project.yaml, global.yaml.
+    levels = (_cleave_attribution(data, file_str), project_config.cleave_attribution, global_attribution)
+    repo_cfg.git.cleave_attribution = next(value for value in levels if value is not None)
 
     repo_cfg.reviewer = _parse_reviewer_section(data, repo_cfg.vcs, file_str, repo_cfg.repo.enabled)
     # Every name each level's strings read, not env_refs' first one per string: a clone URL can read a user and a
@@ -1193,7 +1213,8 @@ def load_config(
                     continue
 
                 repo_config = _load_repo_config(repo_file, project_config, global_defaults_raw,
-                                                global_env_vars=global_config.env_vars)
+                                                global_env_vars=global_config.env_vars,
+                                                global_attribution=global_config.cleave_attribution)
 
                 # AC5: skip disabled repos
                 if not repo_config.repo.enabled:

@@ -627,6 +627,7 @@ class JobRunner:
             self._llm, kind=job.kind, clone_dir=clone.path, paths=paths, prompt=prompt,
             job_cfg=self._config.jobs[job.kind], helper_scripts=process.helper_scripts,
             secret_paths=self._config.secret_paths, environ=self._environ,
+            cleave_attribution=ctx.cleave_attribution,
         )
         changed = [path for path, data in saved.items() if git_file_changed(path, data)]
         if changed:

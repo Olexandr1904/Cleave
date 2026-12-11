@@ -49,6 +49,7 @@ class ProjectAnswers:
     bot_token_var: str = ""            # "" leaves telegram.bot_token out
     chat_id: str = ""
     forge: dict | None = None          # {"provider", "url", "token_var"}: the organization's forge, its `vcs` block
+    cleave_attribution: bool | None = None   # git.cleave_attribution; None writes no `git` block
 
 
 @dataclass(frozen=True)
@@ -151,7 +152,7 @@ def repo_yaml(a: RepoAnswers) -> str:
 
 def project_yaml(a: ProjectAnswers) -> str:
     """`project.yaml` of a new project: the skeleton's `project` and `tracker` sections, the organization's `vcs`
-    when it has one, then `telegram:`."""
+    when it has one, its `git.cleave_attribution` when it sets one, then `telegram:`."""
     provider = a.tracker["provider"]
     t = a.tracker[provider]
     lines = [
@@ -187,6 +188,8 @@ def project_yaml(a: ProjectAnswers) -> str:
         if forge == "gitlab":
             lines.append(f"    url: {_q(a.forge['url'])}")
         lines.append(f"    token: {_q('${' + a.forge['token_var'] + '}')}")
+    if a.cleave_attribution is not None:
+        lines += ["", "git:", f"  cleave_attribution: {'true' if a.cleave_attribution else 'false'}"]
     lines += ["", "telegram:"]
     if a.bot_token_var:
         lines.append(f"  bot_token: {_q('${' + a.bot_token_var + '}')}")

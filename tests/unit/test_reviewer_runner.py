@@ -2070,3 +2070,13 @@ async def test_the_runner_starts_no_job_once_its_stop_is_set_while_it_resends(tm
     rig.runner.resend_unsent = resend
     await asyncio.wait_for(rig.runner.loop(stop), 5)
     assert rig.state(job) == ("queued", "") and not rig.runner._in_flight
+
+
+# --- git.cleave_attribution ---
+
+@pytest.mark.parametrize("switch", [True, False])
+async def test_the_session_gets_the_repos_attribution_switch(tmp_path, monkeypatch, switch):
+    rig = Rig(tmp_path, monkeypatch)
+    rig.contexts[0].cleave_attribution = switch
+    await rig.runner.run_job(rig.add_job())
+    assert rig.session_kw["cleave_attribution"] is switch

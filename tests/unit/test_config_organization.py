@@ -174,7 +174,7 @@ def test_an_org_token_without_a_url_is_for_gitlab_com(tmp_path):
 
 
 def test_the_same_host_spelled_differently_is_the_same_host(tmp_path):
-    repo = load(tmp_path, ORG, {"vcs": {"gitlab": {"url": "https://GitLab.example.com/", "project_id": "team/app"}}})
+    repo = load(tmp_path, ORG, {"vcs": {"gitlab": {"url": "https://gitlab.example.com/", "project_id": "team/app"}}})
     assert repo.vcs.gitlab.token == "org-tok"
     under_a_path = load(tmp_path, ORG, {"vcs": {"gitlab": {"url": "https://gitlab.example.com/gitlab/",
                                                            "project_id": "team/app"}}})

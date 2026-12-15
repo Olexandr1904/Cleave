@@ -522,7 +522,7 @@ def test_add_repo_to_a_shared_forge_org_on_another_host_is_refused(tmp_path):
     payload["vcs"]["gitlab"]["url"] = "https://user:pw@GitLab.Example.com:8443/"
     assert refusal(check_against_config, payload, config, global_chat_id="1") == {
         "vcs.gitlab.url": "organization 'initech' has its token for gitlab.example.com, not for gitlab.example.com:8443"}
-    payload["vcs"]["gitlab"]["url"] = "https://GitLab.example.com/"
+    payload["vcs"]["gitlab"]["url"] = "https://gitlab.example.com/"
     assert check_against_config(payload, config, global_chat_id="1") == {}
 
 

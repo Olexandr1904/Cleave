@@ -136,14 +136,18 @@ def test_jira_notes_an_organization_that_reads_the_same_jira_project(tmp_path, m
 # --- identity -----------------------------------------------------------------------------------------------
 
 
-def test_identity_reports_a_taken_repo_id(client_with_config):
-    body = post(client_with_config, "identity", {
-        "mode": "new_project",
-        "identity": {"project_id": "beta", "display_name": "Beta", "repo_id": "app", "repo_display_name": "App"},
-    })
-    assert body == {"ok": False, "errors": {"identity.repo_id": (
-        "Repo ID 'app' is taken (projects/acme/repos/app.yaml). "
-        "Two projects that share a repo ID are not served by the skill flow.")}}
+@pytest.mark.parametrize("org", [{"mode": "new_project", "project_id": "beta", "display_name": "Beta"},
+                                 {"mode": "add_repo", "project_id": "acme"}])
+@pytest.mark.parametrize("repo", [{"repo_id": "app", "repo_display_name": "App"},
+                                  {"repo_id": "Web!", "repo_display_name": "${X}"},
+                                  {"repo_id": "../x", "repo_display_name": "X"},
+                                  {"repo_id": "", "repo_display_name": ""}, {}])
+def test_identity_leaves_the_repo_to_the_repository_step(client_with_config, org, repo):
+    """The repo id and name are the Repository step's (repo_label): taken, malformed or not given yet, they do not
+    hold the Organization step."""
+    mode, identity = org["mode"], {k: v for k, v in org.items() if k != "mode"}
+    body = post(client_with_config, "identity", {"mode": mode, "identity": {**identity, **repo}})
+    assert body == {"ok": True, "errors": {}}
 
 
 def test_identity_reports_a_taken_project_id(client_with_config):
@@ -164,10 +168,23 @@ def test_identity_that_is_free_passes(client_with_config):
 
 def test_identity_with_a_bad_slug_gives_the_shape_error(client_with_config):
     body = post(client_with_config, "identity", {
-        "mode": "add_repo", "identity": {"project_id": "acme", "repo_id": "Web!", "repo_display_name": "Web"},
+        "mode": "new_project", "identity": {"project_id": "Beta!", "display_name": "Beta", "repo_id": "Web!"},
     })
     assert body["ok"] is False
-    assert list(body["errors"]) == ["identity.repo_id"]
+    assert list(body["errors"]) == ["identity.project_id"]
+
+
+def test_identity_reports_an_organization_without_a_telegram_chat(config_dir):
+    project_yaml = config_dir / "projects" / "acme" / "project.yaml"
+    project = yaml.safe_load(project_yaml.read_text())
+    del project["telegram"]
+    project_yaml.write_text(yaml.safe_dump(project))
+    body = post(make_client(config_dir, global_chat_id=""), "identity", {
+        "mode": "add_repo", "identity": {"project_id": "acme", "repo_id": "app", "repo_display_name": "App"},
+    })
+    assert body == {"ok": False, "errors": {"identity.project_id": (
+        "Organization 'acme' has no Telegram chat and global.yaml has none (telegram.default_chat_id): "
+        "a repo added to it would not be served.")}}
 
 
 # --- vcs ----------------------------------------------------------------------------------------------------
@@ -390,6 +407,20 @@ def test_repo_label_gives_r4_and_the_r5_note(client_with_config):
     assert free == {"ok": True, "errors": {}, "note": R5.format(labels="ai-pipeline", label="web")}
 
 
+@pytest.mark.parametrize("data", [
+    add_repo_with_label("web"),
+    {"mode": "new_project", "identity": {"project_id": "beta", "display_name": "Beta"},
+     "tracker": {"provider": "jira", "jira": {"trigger_labels": ["ai-pipeline"]}}, "vcs": {"tracker_label": "web"}},
+])
+def test_repo_label_reports_a_taken_repo_id(client_with_config, data):
+    """The repo id is the Repository step's: one any organization has is refused there."""
+    body = post(client_with_config, "repo_label", {
+        **data, "identity": {**data["identity"], "repo_id": "app", "repo_display_name": "App"}})
+    assert body == {"ok": False, "errors": {"identity.repo_id": (
+        "Repo ID 'app' is taken (projects/acme/repos/app.yaml). "
+        "Two projects that share a repo ID are not served by the skill flow.")}, "note": ""}
+
+
 def test_repo_label_that_is_a_trigger_label_has_no_note(client_with_config):
     body = post(client_with_config, "repo_label", add_repo_with_label("ai-pipeline"))
     assert body == {"ok": True, "errors": {}, "note": ""}
@@ -412,6 +443,10 @@ def test_repo_label_of_a_new_project_before_its_telegram_step(tmp_path):
     ({"mode": "add_repo", "vcs": {"tracker_label": "web"}}, "identity.project_id"),
     ({"mode": "add_repo", "identity": {"project_id": "acme", "repo_display_name": "Web"},
       "vcs": {"tracker_label": "web"}}, "identity.repo_id"),
+    ({"mode": "add_repo", "identity": {"project_id": "acme", "repo_id": "Web!", "repo_display_name": "Web"},
+      "vcs": {"tracker_label": "web"}}, "identity.repo_id"),
+    ({"mode": "add_repo", "identity": {"project_id": "acme", "repo_id": "web"},
+      "vcs": {"tracker_label": "web"}}, "identity.repo_display_name"),
     ({"mode": "add_repo", "identity": {"project_id": "../x", "repo_id": "web", "repo_display_name": "Web"},
       "vcs": {"tracker_label": "web"}}, "identity.project_id"),
 ])

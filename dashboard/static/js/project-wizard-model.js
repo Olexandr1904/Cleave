@@ -133,6 +133,24 @@ export function withProvider(vcs, provider) {
   return { ...vcs, provider, gitlab };
 }
 
+// The last part of a forge path ("team/sample-app": "sample-app"), as typed; '' when there is none.
+export function lastSegment(path) {
+  return path.trim().split('/').filter(Boolean).pop() || '';
+}
+
+// A repo id from a path's last part, by the server's rule (^[a-z][a-z0-9-]{0,62}$): lower case, each run of other
+// characters one '-', from its first letter, 63 characters at most and no '-' at its end; '' when no letter is left.
+export function repoSlug(segment) {
+  return segment.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+/, '').slice(0, 63).replace(/-+$/, '');
+}
+
+// The repo id and the repo name a forge path gives (GitLab's project path, GitHub's repo): its last part, as a slug
+// and as typed. The wizard does not ask for either.
+export function repoFromPath(path) {
+  const name = lastSegment(path);
+  return { repo_id: repoSlug(name), repo_display_name: name };
+}
+
 // The host of a URL, never its user or password.
 function hostOf(url) {
   try {
@@ -204,13 +222,15 @@ export function buildPayload(form, projects = []) {
 
 const STEP_OF_SECTION = { identity: 'project', mode: 'project', git: 'project', tracker: 'tracker', vcs: 'repo',
   skills: 'repo', telegram: 'telegram' };
+// The repo id and the repo name are asked on the Repository step, the rest of identity on the Organization step.
+const STEP_OF_PATH = { 'identity.repo_id': 'repo', 'identity.repo_display_name': 'repo' };
 
 // A validation_failed body's fields, each under the step that shows it; a path of no form step (the draft's fields,
 // the build values) goes to Draft.
 export function fieldErrors(body) {
   const out = {};
   for (const [path, text] of Object.entries(body?.fields || {})) {
-    const step = STEP_OF_SECTION[path.split('.')[0]] || 'draft';
+    const step = STEP_OF_PATH[path] || STEP_OF_SECTION[path.split('.')[0]] || 'draft';
     (out[step] ||= {})[path] = text;
   }
   return out;

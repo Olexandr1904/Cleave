@@ -330,10 +330,6 @@ function renderProject(body) {
       `${p.name} (${p.id})`)));
     put(body, field('Organization', select, 'identity.project_id'));
   }
-  put(body,
-    field('Repo id', textInput(id.repo_id, v => { id.repo_id = v; }, { placeholder: 'app' }), 'identity.repo_id'),
-    field('Repo name', textInput(id.repo_display_name, v => { id.repo_display_name = v; }, { placeholder: 'App' }),
-      'identity.repo_display_name'));
 }
 
 async function checkProject() {
@@ -574,6 +570,12 @@ function invalidateRepo() {
   if (result) result.replaceChildren();
 }
 
+// A tracker label left empty is the repo id: its placeholder follows the repo id as it is typed or filled.
+function showLabelDefault() {
+  const label = els.body.querySelector('#f-vcs-label');
+  if (label) label.placeholder = state.form.identity.repo_id || 'the repo id';
+}
+
 // The project's repos whose token an added repo may borrow: the same forge.
 function lenders() {
   const f = state.form;
@@ -609,18 +611,36 @@ function renderRepo(body) {
   const forge = el('div', {}, providerRadio('github', 'GitHub'), providerRadio('gitlab', 'GitLab'));
   put(body, el('h3', {}, 'Repository'), el('div', { class: 'form-field' }, el('label', {}, 'Forge'), forge,
     shared ? line('wizard-line', M.sharedForgeLine(f, state.projects)) : null, errorSpan('vcs.provider')));
+  // The repo id and name are not asked: the path's last part gives them. Their errors (an id another repo has)
+  // show under the path, naming the id.
+  const fromPath = path => {
+    Object.assign(f.identity, M.repoFromPath(path));
+    showLabelDefault();
+  };
+  // An empty path has its own error: nothing more is said under it.
+  const pathGiven = M.lastSegment(v.provider === 'gitlab' ? v.gitlab.project_path : v.github.repo) !== '';
+  const repoErrors = ['identity.repo_id', 'identity.repo_display_name'].map(path => (pathGiven && state.errors[path]
+    ? el('span', { class: 'error', 'data-error-path': path },
+      f.identity.repo_id ? `Repo id '${f.identity.repo_id}': ${state.errors[path]}`
+        : 'Its last part gives no repo id: it needs a Latin letter') : null));
   if (v.provider === 'gitlab') {
     put(body,
       shared ? null : field('GitLab URL', textInput(v.gitlab.url, changed(x => { v.gitlab.url = x; }),
         { placeholder: 'https://gitlab.com' }), 'vcs.gitlab.url'),
-      field('Project path', textInput(v.gitlab.project_path, changed(x => { v.gitlab.project_path = x; }),
-        { placeholder: 'acme/app' }), 'vcs.gitlab.project_path'));
+      field('Project path', textInput(v.gitlab.project_path, changed(x => {
+        v.gitlab.project_path = x;
+        fromPath(x);
+      }), { placeholder: 'acme/app' }), 'vcs.gitlab.project_path', 'Its last part names the repo in Cleave'),
+      ...repoErrors);
   } else {
     put(body,
       field('Owner', textInput(v.github.owner, changed(x => { v.github.owner = x; }), { placeholder: 'acme' }),
         'vcs.github.owner'),
-      field('Repo', textInput(v.github.repo, changed(x => { v.github.repo = x; }), { placeholder: 'app' }),
-        'vcs.github.repo'));
+      field('Repo', textInput(v.github.repo, changed(x => {
+        v.github.repo = x;
+        fromPath(x);
+      }), { placeholder: 'app' }), 'vcs.github.repo', 'Also the repo\'s name in Cleave'),
+      ...repoErrors);
   }
   const tokenInput = textInput(v.token, changed(x => { v.token = x; }),
     { type: 'password', placeholder: v.provider === 'github' ? 'ghp_…' : 'glpat-…', autocomplete: 'off' });
@@ -654,7 +674,7 @@ function renderRepo(body) {
   put(body, el('div', { class: 'form-field' }, checkBtn, el('div', { id: 'f-vcs-check-result' }, repoCheckLines())));
   if (M.isLabelFree(f, state.projects)) return;    // its repos take no label
   const label = textInput(v.tracker_label, x => { v.tracker_label = x; },
-    { placeholder: f.identity.repo_id || 'the repo id' });
+    { id: 'f-vcs-label', placeholder: f.identity.repo_id || 'the repo id' });
   const note = state.labelNote && state.labelNote.label === (v.tracker_label || f.identity.repo_id)
     ? el('small', { class: 'wizard-note' }, state.labelNote.text) : null;
   put(body, el('div', { class: 'form-field' }, el('label', {}, 'Tracker label'), label,
@@ -722,22 +742,23 @@ async function checkRepo() {
     return false;
   }
   const f = state.form;
-  if (M.isLabelFree(f, state.projects)) {    // no label to check
-    state.errors = {};
-    return true;
-  }
-  if (!f.vcs.tracker_label) f.vcs.tracker_label = f.identity.repo_id;
-  const r = await validateStep('repo_label', M.buildPayload(f, state.projects));
+  // The repo id and name are checked here, also in a label-free organization (whose repos send no label). A label
+  // left empty is the repo id, which this step fills: it goes into the form only once the check passes, so a repo
+  // id changed after a refusal still gives it.
+  const label = f.vcs.tracker_label || f.identity.repo_id;
+  const r = await validateStep('repo_label',
+    M.buildPayload({ ...f, vcs: { ...f.vcs, tracker_label: label } }, state.projects));
   state.errors = r.errors || {};
   if (!r.ok) {
     if (!r.errors) state.refusal = r.error || 'The check failed.';
     return false;
   }
   // The note does not block, but the operator sees it once before the wizard goes on.
-  if (r.note && !(state.labelNote && state.labelNote.label === f.vcs.tracker_label && state.labelNote.text === r.note)) {
-    state.labelNote = { label: f.vcs.tracker_label, text: r.note };
+  if (r.note && !(state.labelNote && state.labelNote.label === label && state.labelNote.text === r.note)) {
+    state.labelNote = { label, text: r.note };
     return false;
   }
+  if (!M.isLabelFree(f, state.projects)) f.vcs.tracker_label = label;
   return true;
 }
 

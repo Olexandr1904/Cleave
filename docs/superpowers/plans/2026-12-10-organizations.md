@@ -42,7 +42,7 @@ it and does not repeat its reasons.
    `https://initech.atlassian.net` when deciding a ticket's organization — test in Task 2 (`jira_host`).
 2. **Lower-case keys from Telegram.** `analyze shop-12` must be owned by the organization with `project_key: SHOP` —
    test in Task 3.
-3. **A GitLab URL with a different spelling of the same host** (`https://GitLab.example.com/`) in a repo of a
+3. **A GitLab URL with a different spelling of the same host** (`https://gitlab.example.com/`) in a repo of a
    shared-forge organization is the same host, not a refused one — test in Task 1.
 4. **An organization added by hot reload** shows in the tree with its repos not served until a restart, and nothing
    breaks on the Tickets tab — test in Task 7.
@@ -108,7 +108,7 @@ it and does not repeat its reasons.
   - `test_an_org_token_goes_to_no_other_host`: repo `gitlab.url: https://gitlab.other.net` without its own token →
     `ConfigError` with `field == "vcs.gitlab.url"` and `"gitlab.example.com"` in the message. Same repo with its own
     `gitlab.token` → loads.
-  - `test_the_same_host_spelled_differently_is_the_same_host`: repo `gitlab.url: "https://GitLab.example.com/"`
+  - `test_the_same_host_spelled_differently_is_the_same_host`: repo `gitlab.url: "https://gitlab.example.com/"`
     without a token → loads (Review Focus 3).
   - `test_repo_keys_are_refused_in_project_yaml` (parametrized): project `vcs.gitlab.project_id`,
     `vcs.github.owner`, `vcs.skip_pre_push_hook`, `ci.jenkins.job_key` → `ConfigError` whose `field` is that dotted
@@ -167,7 +167,7 @@ it and does not repeat its reasons.
 - [ ] **Step 1: Write the failing tests.**
   - `test_skillflow_labelfree.py`: `is_label_free` is `True` for jira + `[]`, `False` for jira + `["ai-pipeline"]`,
     `False` for trello + `[]`; loaded through `load_config` from a tmp dir, a `project.yaml` with no
-    `trigger_labels` key is not label-free and one with `trigger_labels: []` is. `jira_host("https://initech.
+    `trigger_labels` key is not label-free and one with `trigger_labels: []` is. `jira_host("https://Initech-Cloud.
     atlassian.net/") == "initech.atlassian.net"` (Review Focus 1); `jira_host("https://jira.local:8443") ==
     "jira.local:8443"`. `key_prefix("shop-12") == "SHOP"`. `owners`: two label-free projects on the same host, keys
     `SHOP` and `POS`, and one labelled `SHOP` project → `owners(p, "SHOP-1", "initech.atlassian.net") ==

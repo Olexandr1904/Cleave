@@ -232,3 +232,18 @@ def test_the_answer_prompt_passes_the_findings_and_approves_nothing():
 
 def test_the_answer_prompt_names_the_skills_plan_files():
     assert "(`PLAN_CHECK.md`, `PLAN.md` in `ai_instructions/ACME-1/`)" in answer_prompt(("PLAN_CHECK.md", "PLAN.md"))
+
+# --- a run's own base (skill_flow.base_rules) ---
+
+def test_a_rule_chosen_base_is_told_with_its_reason_and_the_branch_name():
+    facts = replace(FACTS, base_branch="feature/ACME-1", base_reason="base_rules[0]: label FeatureTest",
+                    branch_name="ACME-1")
+    text = first_prompt(run_(unattended=True), CFG, facts)
+    assert "`origin/feature/ACME-1` is already fetched and current." in text
+    assert ("- This ticket's base branch is `feature/ACME-1` (base_rules[0]: label FeatureTest): start the ticket's "
+            "worktree from `origin/feature/ACME-1`") in text
+    assert "- Name the ticket's branch exactly `ACME-1`" in text
+
+def test_without_a_chosen_base_the_host_notes_are_as_before():                       # guard
+    text = first_prompt(run_(unattended=True), CFG, FACTS)
+    assert "This ticket's base branch" not in text and "Name the ticket's branch" not in text

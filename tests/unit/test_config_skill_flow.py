@@ -312,3 +312,39 @@ def test_a_repos_own_skills_environment_file_is_not_judged(tmp_path):           
     flow = load_repo(tmp_path, {"ticket_flow": "skill",
                                 "skill_flow": {**VALID, "environment_file": "r1.environment.md"}}).skill_flow
     assert flow.environment_path == str(repos / "r1.environment.md")
+
+
+# --- base_rules ---
+
+def test_base_rules_default_to_none(tmp_path):
+    assert load_repo(tmp_path, {"skill_flow": VALID}).skill_flow.base_rules == []
+
+def test_base_rules_load(tmp_path):
+    rules = [{"labels": ["FeatureTest"], "base": "feature/{key}", "branch": "{key}"},
+             {"branch_exists": "feature/{key}", "base": "feature/{key}", "branch": "{key}"},
+             {"mr_in_ticket": True, "base": "{mr_branch}"},
+             {"types": ["Bug", "Sub-bug"], "priorities": ["Urgent", "Blocker"], "base": "stage"}]
+    assert load_repo(tmp_path, {"skill_flow": {**VALID, "base_rules": rules}}).skill_flow.base_rules == rules
+
+@pytest.mark.parametrize("rules, message", [
+    ({"base": "stage"}, "skill_flow.base_rules must be a list of rules"),
+    (["stage"], "skill_flow.base_rules[0] must be a mapping"),
+    ([{"labels": ["X"], "base": "stage", "target": "x"}], "skill_flow.base_rules[0]: unknown key 'target'"),
+    ([{"base": "stage"}], "skill_flow.base_rules[0] needs a condition"),
+    ([{"labels": ["X"]}], "skill_flow.base_rules[0] needs a base"),
+    ([{"labels": ["X"], "base": ""}], "skill_flow.base_rules[0] needs a base"),
+    ([{"labels": "X", "base": "stage"}], "skill_flow.base_rules[0].labels must be a list of names"),
+    ([{"types": [], "base": "stage"}], "skill_flow.base_rules[0].types must be a list of names"),
+    ([{"mr_in_ticket": "yes", "base": "stage"}], "skill_flow.base_rules[0].mr_in_ticket must be true"),
+    ([{"branch_exists": "", "base": "stage"}], "skill_flow.base_rules[0].branch_exists must be a branch name"),
+    ([{"labels": ["X"], "base": "{mr_branch}"}],
+     "skill_flow.base_rules[0].base: {mr_branch} is filled only with mr_in_ticket"),
+    ([{"labels": ["X"], "base": "{nope}"}], "skill_flow.base_rules[0].base: unknown placeholder {nope}"),
+    ([{"mr_in_ticket": True, "base": "stage", "branch": "{mr_branch}"}],
+     "skill_flow.base_rules[0].branch: unknown placeholder {mr_branch}"),
+    ([{"labels": ["X"], "base": "stage"}, {"labels": ["X"]}], "skill_flow.base_rules[1] needs a base"),
+])
+def test_a_malformed_base_rule_is_refused(tmp_path, rules, message):
+    with pytest.raises(ConfigError) as e:
+        load_repo(tmp_path, {"skill_flow": {**VALID, "base_rules": rules}})
+    assert message in str(e.value) and e.value.field.startswith("skill_flow.base_rules")

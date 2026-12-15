@@ -34,3 +34,12 @@ async def test_a_source_reading_test_fails_its_own_gate(tmp_path):
     results = await run_gates(tmp_path, {}, ENV, changed_files=["app/src/test/GuardTest.kt"])
     assert [(r.name, r.exit_code) for r in results] == [("fake-tests", 1)]
     assert "app/src/test/GuardTest.kt" in results[0].output_tail
+
+def test_base_in_a_gate_command_is_the_runs_base():
+    cfg = RepoConfig()
+    cfg.skill_flow.gates = {"test": "./gradlew test -Paffected.baseBranch=origin/{base}",
+                            "lint": "CHANGE_TARGET={base} ./detekt.sh {key} {base}"}
+    assert gate_commands(cfg, "feature/ACME-1") == {
+        "test": "./gradlew test -Paffected.baseBranch=origin/feature/ACME-1",
+        "lint": "CHANGE_TARGET=feature/ACME-1 ./detekt.sh {key} feature/ACME-1"}
+    assert gate_commands(cfg)["lint"] == "CHANGE_TARGET={base} ./detekt.sh {key} {base}"   # no base given

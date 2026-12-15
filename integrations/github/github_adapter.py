@@ -12,7 +12,7 @@ import httpx
 
 from integrations.base.auth_failure import auth_failure_hook
 from integrations.base.ticket_key import carries_key
-from integrations.base.vcs import PRComment, PRStatus, VCSInterface
+from integrations.base.vcs import PRComment, PRStatus, VCSInterface, not_found
 
 logger = logging.getLogger(__name__)
 
@@ -225,6 +225,16 @@ class GitHubAdapter(VCSInterface):
             (pr["number"], pr["title"], pr["head"]["ref"]) for pr in data
             if carries_key(pr["title"], key) or carries_key(pr["head"]["ref"], key)
         ]
+
+    async def open_pr_source_branch(self, number: int) -> str | None:
+        """The head branch of PR #number while it is open; None when it is not open or there is none."""
+        try:
+            pr = await self._request("GET", f"{self._repo_path}/pulls/{number}")
+        except RuntimeError as e:
+            if not_found(e):
+                return None
+            raise
+        return pr["head"]["ref"] if pr.get("state") == "open" else None
 
     async def get_pr_comments(self, pr_number: int) -> list[PRComment]:
         """Get all review comments on a PR (handles pagination)."""

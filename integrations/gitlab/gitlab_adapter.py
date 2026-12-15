@@ -12,7 +12,7 @@ import httpx
 
 from integrations.base.auth_failure import auth_failure_hook
 from integrations.base.ticket_key import carries_key
-from integrations.base.vcs import PRComment, PRStatus, VCSInterface
+from integrations.base.vcs import PRComment, PRStatus, VCSInterface, not_found
 
 logger = logging.getLogger(__name__)
 
@@ -199,6 +199,16 @@ class GitLabAdapter(VCSInterface):
             (mr["iid"], mr["title"], mr["source_branch"]) for mr in data
             if carries_key(mr["title"], key) or carries_key(mr["source_branch"], key)
         ]
+
+    async def open_pr_source_branch(self, number: int) -> str | None:
+        """The source branch of MR !number while it is open; None when it is not open or there is none."""
+        try:
+            mr = await self._request("GET", f"{self._mr_path}/{number}")
+        except RuntimeError as e:
+            if not_found(e):
+                return None
+            raise
+        return mr["source_branch"] if mr.get("state") == "opened" else None
 
     async def get_pr_comments(self, pr_number: int) -> list[PRComment]:
         """Fetch all diff-position notes across the MR's discussions.

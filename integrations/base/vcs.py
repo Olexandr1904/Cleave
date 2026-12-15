@@ -6,6 +6,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
+
 
 @dataclass
 class PRComment:
@@ -63,6 +65,11 @@ class VCSInterface(ABC):
         """(number, title, head branch) of the open PRs whose title or head branch carries the key (carries_key)."""
 
     @abstractmethod
+    async def open_pr_source_branch(self, number: int) -> str | None:
+        """The source (head) branch of the PR/MR `number` while it is open; None when it is not open or there is
+        no such PR/MR."""
+
+    @abstractmethod
     async def get_pr_comments(self, pr_number: int) -> list[PRComment]:
         """Get all review comments on a PR."""
 
@@ -81,3 +88,9 @@ class VCSInterface(ABC):
     @abstractmethod
     async def close_pr(self, pr_number: int) -> None:
         """Close a pull request without merging."""
+
+
+def not_found(error: Exception) -> bool:
+    """Whether an adapter's failed request (the RuntimeError its _request raises) was answered 404."""
+    cause = error.__cause__
+    return isinstance(cause, httpx.HTTPStatusError) and cause.response.status_code == 404

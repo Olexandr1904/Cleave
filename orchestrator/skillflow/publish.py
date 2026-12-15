@@ -38,7 +38,7 @@ def _gate_detail(failures: list[GateResult]) -> str:
 
 class PublishSteps:
     """The commit, gates and push steps of SkillRunner (a mixin): it uses the host's _turn, _save, _park, _emit,
-    _env, _worktree, _notes_rel, _slot, _from_deferred, _tracker_for and _stamp."""
+    _env, _worktree, _notes_rel, _base, _slot, _from_deferred, _tracker_for and _stamp."""
 
     async def _publish(self, repo: SkillRepo, run: SkillRun) -> None:
         """The commit, gates and push steps, from run.phase on. A step that passes moves the run to the next and
@@ -97,11 +97,12 @@ class PublishSteps:
         """The gates once, in the slot, with the session's own environment: no token reaches a gate command."""
         env, worktree = await self._env(repo), self._worktree(repo, run)
         try:
-            changed = await repo.checkout.changed_files(worktree)
+            changed = await repo.checkout.changed_files(worktree, self._base(repo, run))
         except CheckoutError as e:
             raise Stop(f"changed files not read: {e}") from None
         async with self._slot:
-            return await run_gates(worktree, gate_commands(repo.cfg), env, changed_files=changed)
+            return await run_gates(worktree, gate_commands(repo.cfg, self._base(repo, run)), env,
+                                   changed_files=changed)
 
     async def _push(self, repo: SkillRepo, run: SkillRun, passed: list[GateResult] | None) -> None:
         """Push the commit the gates passed, then take the branch's open PR or open one; the run ends as pr_open, a
@@ -125,7 +126,7 @@ class PublishSteps:
         run.push_branch = run.branch
         self._save(run)
         try:
-            await repo.checkout.push(run.branch, run.gated_sha)
+            await repo.checkout.push(run.branch, run.gated_sha, self._base(repo, run))
         except CheckoutError as e:
             raise Stop(f"push failed: {e}") from None
         # Saved at once: whatever ends the run from here (a PR not opened, an internal error that parks the stored
@@ -138,8 +139,9 @@ class PublishSteps:
         self._save(run)  # the PR stands: kept even when its message cannot be built
         # Only a run whose gates all passed reaches this step. On a retry their results are gone with the job that
         # ran them, and the gates that passed are the configured ones.
+        commands = gate_commands(repo.cfg, self._base(repo, run))
         gates = passed if passed is not None else [GateResult(name, command, 0, True, "")
-                                                    for name, command in gate_commands(repo.cfg).items()]
+                                                    for name, command in commands.items()]
         tracker, cut = await self._tracker_writes(repo, run)
         # Nothing keeps the worktree once the PR stands: the sweep removes it.
         run.released = True
@@ -164,10 +166,13 @@ class PublishSteps:
 
     async def _open_pr(self, repo: SkillRepo, run: SkillRun) -> tuple[int, str]:
         title = pr_title(run.ticket_id, run.summary)
-        body = repo.checkout.redact(self._description(repo, run))[:DESCRIPTION_LIMIT]
+        base = self._base(repo, run)
+        # First, so the cut never drops it; only a run of a repo with base rules has a reason to give.
+        note = f"Base branch: `{base}` ({run.facts['base_reason']})\n\n" if run.facts.get("base_reason") else ""
+        body = repo.checkout.redact(note + self._description(repo, run))[:DESCRIPTION_LIMIT]
         try:
             # Ready for review, and with no draft argument: GitLab's open_pr has none.
-            return await repo.vcs.open_pr(title, body, run.branch, repo.checkout.base_branch)
+            return await repo.vcs.open_pr(title, body, run.branch, base)
         except FORGE_ERRORS as e:
             # The PR may stand all the same (an answer lost to a timeout, its retry told "already exists"), and
             # the first find_pr_by_branch answers None also when its own request failed.
@@ -200,7 +205,7 @@ class PublishSteps:
         run's last push went to), everything committed and past the base, and the PR description written; the
         problem is "" when there is none."""
         try:
-            branch, problem = await repo.checkout.commit_state(self._worktree(repo, run))
+            branch, problem = await repo.checkout.commit_state(self._worktree(repo, run), self._base(repo, run))
             # A branch already on the forge is someone else's (a colleague's that carries the key, a release
             # branch): the push would fast-forward it under the operator's account. Only the branch this run's own
             # push may have put there is its own, landed or not as far as Cleave knows.
@@ -208,8 +213,9 @@ class PublishSteps:
             foreign = bool(branch) and not own and await repo.checkout.on_forge(branch)
         except CheckoutError as e:
             return "", str(e)
-        # Neither the base nor the staged flow's own branch: a push there would land on someone else's work.
-        if branch and branch in (repo.checkout.base_branch, run.facts.get("staged_branch")):
+        # Neither a base (the default branch or the run's own) nor the staged flow's own branch: a push there would
+        # land on someone else's work.
+        if branch and branch in (repo.checkout.base_branch, self._base(repo, run), run.facts.get("staged_branch")):
             return branch, f"the change is on {branch}, which Cleave never pushes"
         if foreign:
             return branch, f"the change is on {branch}, which is already on the forge and is not this run's"

@@ -487,11 +487,11 @@ async def test_the_gated_commit_is_kept_before_the_push_step_starts(tmp_path):
     rig = ready(tmp_path, gates={"test": "true"})
     real, checks = rig.checkout.commit_state, []
 
-    async def commit_state(worktree):
+    async def commit_state(worktree, base=""):
         checks.append(worktree)
         if len(checks) == 2:                             # the push step's check breaks
             raise RuntimeError("boom")
-        return await real(worktree)
+        return await real(worktree, base)
 
     rig.checkout.commit_state = commit_state
     run = await rig.go()

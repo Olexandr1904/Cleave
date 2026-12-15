@@ -46,7 +46,9 @@ class SkillRun:
     session_started: bool = False   # a turn of this session has ended ok
     cut: bool = False     # the last turn started and did not end ok (limit, login, failure, restart)
     unattended: bool = False
-    # assignee, status, staged_branch (intake); other_branches, other_prs (the runner's prepare, for the first prompt)
+    # assignee, status, staged_branch (intake); other_branches, other_prs (the runner's prepare, for the first prompt);
+    # base_branch, base_reason, branch_name (the prepare, in a repo with base rules; a run without them has the
+    # default branch)
     facts: dict = field(default_factory=dict)
     status_line: str = ""
     outcome: str = ""

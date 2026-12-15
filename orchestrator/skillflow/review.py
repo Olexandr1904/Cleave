@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 
 class ReviewSteps:
     """The plan review step of SkillRunner (a mixin): it uses the host's _turn, _read_turn, _save, _park, _defer,
-    _notes_rel, _llm, _runs_dir, _secret_paths, _environ, _plugin_source and _from_deferred."""
+    _notes_rel, _base, _llm, _runs_dir, _secret_paths, _environ, _plugin_source and _from_deferred."""
 
     def _reviewable(self, repo: SkillRepo, run: SkillRun) -> bool:
         """Whether the run's stop before code is read by a reader before the operator gets it."""
@@ -109,7 +109,7 @@ class ReviewSteps:
             self._warn(run, "the run's environment file not checked for the reader: %s", type(e).__name__)
             found_env = False
         prompt = reader_prompt(run, notes_rel=self._notes_rel(repo, run), files=plan_files(notes, run.skill),
-                               base_branch=repo.checkout.base_branch, environment=environment if found_env else None,
+                               base_branch=self._base(repo, run), environment=environment if found_env else None,
                                stop=run.review["held"])
         while True:
             # Saved before the session starts: each reader has its own stream file, a restart's next one too.

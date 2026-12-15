@@ -296,3 +296,27 @@ async def test_close_pr_sends_state_event_close():
     assert method == "PUT"
     assert path == "/projects/group%2Fproj/merge_requests/42"
     assert kwargs["json"] == {"state_event": "close"}
+
+
+@pytest.mark.asyncio
+async def test_open_pr_source_branch_of_an_open_mr():
+    adapter = _make_adapter()
+    adapter._request = AsyncMock(return_value={"iid": 12, "state": "opened", "source_branch": "fix/x"})
+    assert await adapter.open_pr_source_branch(12) == "fix/x"
+    assert adapter._request.await_args.args == ("GET", "/projects/group%2Fproj/merge_requests/12")
+
+
+@pytest.mark.asyncio
+async def test_open_pr_source_branch_of_a_merged_or_missing_mr():
+    import httpx
+    adapter = _make_adapter()
+    adapter._request = AsyncMock(return_value={"iid": 12, "state": "merged", "source_branch": "fix/x"})
+    assert await adapter.open_pr_source_branch(12) is None
+    missing = httpx.HTTPStatusError("404", request=httpx.Request("GET", "u"), response=httpx.Response(404))
+    error = RuntimeError("GitLab GET … → 404")
+    error.__cause__ = missing
+    adapter._request = AsyncMock(side_effect=error)
+    assert await adapter.open_pr_source_branch(13) is None
+    adapter._request = AsyncMock(side_effect=RuntimeError("GitLab GET … → 500"))
+    with pytest.raises(RuntimeError):
+        await adapter.open_pr_source_branch(14)

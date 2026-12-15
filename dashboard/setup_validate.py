@@ -41,6 +41,8 @@ SKILLS_SOME = "The repo has skills of its own on {branch}: {names}."
 SKILLS_FAILED = "Could not look for the repo's own skills: {error}."
 CONTRACT = ('A repo\'s own skill must keep the contract in docs/skill-flow.md, section "A repo\'s own skill". '
             "A repo's own skill gets no plan review.")
+# The identity fields of the Repository step (repo_label), not of the Organization step (identity).
+REPO_IDENTITY = ("identity.repo_id", "identity.repo_display_name")
 
 
 def _check(name: str, ok: bool, reason: str = "", fix_hint: str = "") -> dict[str, Any]:
@@ -104,7 +106,7 @@ def build_validate_routes(*, config_dir: Path, global_chat_id: str, global_bot_t
         return environ[name], ""
 
     def identity(data: dict[str, Any]) -> JSONResponse:
-        keep = lambda path: path == "mode" or path.startswith("identity.")  # noqa: E731
+        keep = lambda path: path == "mode" or (path.startswith("identity.") and path not in REPO_IDENTITY)  # noqa: E731
         try:
             validate_payload(data)
             shape_errors: dict[str, str] = {}
@@ -112,12 +114,15 @@ def build_validate_routes(*, config_dir: Path, global_chat_id: str, global_bot_t
             shape_errors = _only(e.field_errors, keep)
         if shape_errors:
             return JSONResponse({"ok": False, "errors": shape_errors})
-        # The label is the repo_label step's, the chat the telegram step's: only identity.* is kept.
-        errors, _ = _config_errors({**data, "vcs": {"tracker_label": ""}}, config_dir, global_chat_id)
+        # The repo id and name are the repo_label step's, and so is the label; the chat is the telegram step's: only
+        # the organization's identity.* is kept. The repo id, not given yet or not a slug, is not looked for on disk.
+        payload = {**data, "identity": {**data["identity"], "repo_id": ""}, "vcs": {"tracker_label": ""}}
+        errors, _ = _config_errors(payload, config_dir, global_chat_id)
         errors = _only(errors, keep)
         return JSONResponse({"ok": not errors, "errors": errors})
 
     def repo_label(data: dict[str, Any]) -> JSONResponse:
+        """The Repository step's check of the repo id, the repo name and the tracker label."""
         try:
             validate_payload(data)
             shape_errors: dict[str, str] = {}
@@ -133,7 +138,7 @@ def build_validate_routes(*, config_dir: Path, global_chat_id: str, global_bot_t
         telegram = {**(data.get("telegram") or {}), "chat_id": "-"}
         payload = {**data, "vcs": {"tracker_label": label}, "telegram": telegram}
         errors, notes = _config_errors(payload, config_dir, global_chat_id)
-        errors = _only(errors, lambda path: path == "vcs.tracker_label")
+        errors = _only(errors, lambda path: path in ("vcs.tracker_label", "identity.repo_id"))
         return JSONResponse({"ok": not errors, "errors": errors, "note": notes.get("vcs.tracker_label", "")})
 
     async def vcs(data: dict[str, Any]) -> JSONResponse:

@@ -393,13 +393,15 @@ test('buildPayload: Trello sends its section without the detected lists', () => 
 
 test('fieldErrors: paths are sorted to their steps', () => {
   const got = W.fieldErrors({ error: 'validation_failed', fields: {
-    'identity.repo_id': 'taken', mode: 'bad', 'tracker.jira.url': 'required', tracker: 'not here',
+    'identity.project_id': 'taken', 'identity.repo_id': 'taken', 'identity.repo_display_name': 'required',
+    mode: 'bad', 'tracker.jira.url': 'required', tracker: 'not here',
     'vcs.token': 'required', 'skills.bug_skill': 'bad name', 'telegram.chat_id': 'No chat', fields: 'not an object',
   } });
   assert.deepEqual(got, {
-    project: { 'identity.repo_id': 'taken', mode: 'bad' },
+    project: { 'identity.project_id': 'taken', mode: 'bad' },
     tracker: { 'tracker.jira.url': 'required', tracker: 'not here' },
-    repo: { 'vcs.token': 'required', 'skills.bug_skill': 'bad name' },
+    repo: { 'identity.repo_id': 'taken', 'identity.repo_display_name': 'required', 'vcs.token': 'required',
+      'skills.bug_skill': 'bad name' },
     telegram: { 'telegram.chat_id': 'No chat' },
     draft: { fields: 'not an object' },
   });
@@ -775,4 +777,41 @@ test('buildPayload: a new organization sends git only when its box differs from 
 test('fieldErrors: the attribution is the Organization step\'s', () => {
   assert.deepEqual(W.fieldErrors({ fields: { 'git.cleave_attribution': 'must be true or false' } }),
     { project: { 'git.cleave_attribution': 'must be true or false' } });
+});
+
+// --- the repo id and the repo name: the Repository step's, filled from the forge's path ---
+
+test('lastSegment: the path\'s last part, as typed', () => {
+  assert.equal(W.lastSegment('team/sample-app'), 'sample-app');
+  assert.equal(W.lastSegment('team/Sub/My_App'), 'My_App');
+  assert.equal(W.lastSegment('app'), 'app', 'GitHub\'s repo field: the name itself');
+  assert.equal(W.lastSegment('acme/app/'), 'app', 'a trailing slash names no part');
+  assert.equal(W.lastSegment(' acme/app '), 'app');
+  assert.equal(W.lastSegment(''), '');
+  assert.equal(W.lastSegment('/'), '');
+});
+
+test('repoSlug: a repo id the server takes, or none', () => {
+  const SLUG = /^[a-z][a-z0-9-]{0,62}$/;     // dashboard/project_create_payload.py's SLUG_RE
+  assert.equal(W.repoSlug('sample-app'), 'sample-app');
+  assert.equal(W.repoSlug('My_App'), 'my-app');
+  assert.equal(W.repoSlug('My  App.v2'), 'my-app-v2', 'each run of other characters is one dash');
+  assert.equal(W.repoSlug('-app-'), 'app');
+  assert.equal(W.repoSlug('2048-game'), 'game', 'it starts with a letter');
+  assert.equal(W.repoSlug('9-_-x1'), 'x1');
+  assert.equal(W.repoSlug(`a${'b'.repeat(61)}-cd`), `a${'b'.repeat(61)}`, 'cut to 63, no dash left at its end');
+  assert.equal(W.repoSlug('x'.repeat(100)), 'x'.repeat(63));
+  for (const none of ['', '---', '2048', '__', 'ÄÖ']) assert.equal(W.repoSlug(none), '', none);
+  for (const name of ['sample-app', 'My_App', '2048-game', 'Ünïcode Repo', `a${'b'.repeat(80)}`]) {
+    assert.match(W.repoSlug(name), SLUG, name);
+  }
+});
+
+test('repoFromPath: the path gives the repo id and the repo name, which the wizard does not ask for', () => {
+  assert.deepEqual(W.repoFromPath('team/sample-app'),
+    { repo_id: 'sample-app', repo_display_name: 'sample-app' });
+  assert.deepEqual(W.repoFromPath('team/Sub/My_App'), { repo_id: 'my-app', repo_display_name: 'My_App' });
+  assert.deepEqual(W.repoFromPath('games/2048'), { repo_id: '', repo_display_name: '2048' },
+    'no id the server takes: the repo id is left empty');
+  assert.deepEqual(W.repoFromPath(''), { repo_id: '', repo_display_name: '' });
 });

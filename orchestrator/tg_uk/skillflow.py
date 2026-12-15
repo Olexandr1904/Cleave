@@ -44,6 +44,8 @@ TEXTS: dict[str, str] = {
     "{header} — interrupted by a restart at the {phase} step; waiting for you":
         "{header} — перервано перезапуском на кроці {phase}; чекає на вас",
     "Approve continues it; Drop ends it.": "«Схвалити» продовжує його; «Скасувати» завершує.",
+    "{header} — base branch {base} ({reason}); nothing to do now":
+        "{header} — базова гілка {base} ({reason}); від вас зараз нічого не потрібно",
     "{header} — failed: {reason}; nothing to do now": "{header} — збій: {reason}; від вас зараз нічого не потрібно",
     'The run has ended. Send "analyze {ticket}" to run the ticket again.':
         'Запуск завершено. Надішліть "analyze {ticket}", щоб запустити тікет знову.',

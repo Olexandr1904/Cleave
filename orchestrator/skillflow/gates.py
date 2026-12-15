@@ -18,11 +18,16 @@ _FAKE_TESTS_COMMAND = "Cleave's source-reading test check"
 _FAKE_TESTS_HEADER = "These tests read source files as text instead of testing behaviour:"
 
 
-def gate_commands(repo_cfg: RepoConfig) -> dict[str, str]:
-    """skill_flow.gates, else the staged flow's commands; an empty command is not configured."""
+def gate_commands(repo_cfg: RepoConfig, base: str = "") -> dict[str, str]:
+    """skill_flow.gates, else the staged flow's commands; an empty command is not configured. With `base` (the
+    run's base branch), each {base} in a command is that branch."""
     staged = {"test": repo_cfg.testing.run_command, "lint": repo_cfg.linting.run_command,
               "build": repo_cfg.build.check_command}
-    return _configured(repo_cfg.skill_flow.gates) or _configured(staged)
+    commands = _configured(repo_cfg.skill_flow.gates) or _configured(staged)
+    if not base:
+        return commands
+    # Not str.format: a shell command holds other braces.
+    return {name: command.replace("{base}", base) for name, command in commands.items()}
 
 
 async def run_gates(worktree: Path, commands: dict[str, str], env: dict[str, str], *,

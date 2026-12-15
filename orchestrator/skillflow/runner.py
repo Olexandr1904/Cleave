@@ -20,15 +20,18 @@ from typing import Any
 from uuid import uuid4
 
 from config.schemas import ParallelismConfig, RepoConfig
+from config.skill_forge import clone_target
 from health.validators import host_git_identity, identity_missing
 from integrations.base.tracker import TrackerInterface
 from orchestrator.reviewer.service import _where, utcnow
+from orchestrator.skillflow.base_rules import BaseNotOnForge, choose_base, mr_link
 from orchestrator.skillflow.build_slot import SLOTTED_BASH_TIMEOUTS, BuildSlotServer, build_tools, hook_command
 from orchestrator.skillflow.chat import SendError, SkillChat
 from orchestrator.skillflow.checkout import CheckoutError, SkillCheckout
 from orchestrator.skillflow.gates import gate_commands
 from orchestrator.skillflow.messages import (
     WROTE_CODE,
+    base_line,
     cleave_stop_message,
     deferred_line,
     failed_line,
@@ -396,9 +399,10 @@ class SkillRunner(PublishSteps, ReviewSteps):
     async def _prepare(self, repo: SkillRepo, run: SkillRun) -> None:
         """Move the checkout to the base, check it and the build's variables, copy the ticket in, give a run of a
         Cleave skill its own copy of the plugin and read the host facts; then give the run its session. A failure
-        stops the run with none of it kept: Approve prepares again. While another run of the repo is at work its
-        session reads and runs git in the checkout: the base is fetched, the checkout not moved (the ticket's
-        worktree starts from origin/<base> all the same)."""
+        stops the run with none of it kept but the base: Approve prepares again. While another run of the repo is
+        at work its session reads and runs git in the checkout: the base is fetched, the checkout not moved (the
+        ticket's worktree starts from origin/<base> all the same). In a repo with base rules a run without a base
+        has one chosen once the branches are fetched, before the move, and the operator is told which and why."""
         checkout, flow, key = repo.checkout, repo.cfg.skill_flow, run.ticket_id
         busy = any(self._jobs[run_id][1].scope == run.scope
                    for run_id in self._in_checkout if run_id != run.id and run_id in self._jobs)
@@ -406,7 +410,12 @@ class SkillRunner(PublishSteps, ReviewSteps):
         # session, which starts once this prepare and the host facts are done.
         self._in_checkout.add(run.id)
         try:
-            await checkout.prepare(move=not busy)
+            chosen = bool(flow.base_rules) and "base_branch" not in run.facts
+            if chosen:
+                await checkout.prepare(move=False)   # the rules read the branches on the forge
+                run.facts = {**run.facts, **await self._choose_base(repo, run)}
+                await self._say(run, base_line(run))
+            await checkout.prepare(self._base(repo, run), move=not busy, fetch=not chosen)
             if missing := checkout.missing_files(flow.required_files):
                 raise Stop(f"required file missing in the skill checkout: {', '.join(missing)}")
             await self._env(repo)
@@ -430,18 +439,45 @@ class SkillRunner(PublishSteps, ReviewSteps):
                 # file itself when it cannot be read. Which one is not told apart, so the reason names no file; the
                 # class only, as its text holds paths.
                 raise Stop(f"Cleave's skills not copied for the run: {type(e).__name__}") from None
-        # Cleave's own staged branch and its PR are not someone else's work on the ticket.
-        staged = run.facts.get("staged_branch", "")
+        # Cleave's own staged branch and its PR are not someone else's work on the ticket, nor is the run's base
+        # (feature/<KEY> carries the key).
+        own = {run.facts.get("staged_branch", ""), self._base(repo, run)}
         try:
-            branches = [name for name in await checkout.branches_with(key) if name != staged]
+            branches = [name for name in await checkout.branches_with(key) if name not in own]
             prs = [f"#{number} {title} ({head})"
-                   for number, title, head in await repo.vcs.open_prs_for_key(key) if head != staged]
+                   for number, title, head in await repo.vcs.open_prs_for_key(key) if head not in own]
         except Exception as e:
             # The class only: a git or forge error's text is not Cleave's.
             raise Stop(f"host facts not read: {type(e).__name__}") from None
         run.facts = {**run.facts, "other_branches": branches, "other_prs": prs}
         run.session_id, run.unattended, run.started_at = str(uuid4()), self._get_mode() == "auto", self._stamp()
         self._save(run)
+
+    async def _choose_base(self, repo: SkillRepo, run: SkillRun) -> dict[str, str]:
+        """The run's base facts by the repo's base rules: base_branch, base_reason, and branch_name when the rule
+        fixes it. A tracker or forge error, or a matched base not on the forge, stops the run."""
+        tracker = self._tracker_for(repo.project_id)
+        if tracker is None:
+            raise Stop("base branch not chosen: skill_flow.base_rules need the project's tracker")
+        key, vcs = run.ticket_id, repo.cfg.vcs
+        try:
+            base = await choose_base(
+                repo.cfg.skill_flow.base_rules, key=key, default=repo.checkout.base_branch,
+                ticket=await tracker.get_ticket(key), comments=await tracker.get_comments(key),
+                on_forge=repo.checkout.on_forge, open_mr_branch=repo.vcs.open_pr_source_branch,
+                link=mr_link(clone_target(vcs, repo.cfg.git)[0], vcs.provider))
+        except BaseNotOnForge as e:
+            raise Stop(f"base branch not found: {e}") from None
+        except Exception as e:  # noqa: BLE001 - whatever the tracker or forge raises, as for the host facts
+            # The class only: a tracker's or forge's text is not Cleave's.
+            raise Stop(f"base branch not chosen: {type(e).__name__}") from None
+        facts = {"base_branch": base.branch, "base_reason": base.reason}
+        return {**facts, "branch_name": base.branch_name} if base.branch_name else facts
+
+    def _base(self, repo: SkillRepo, run: SkillRun) -> str:
+        """The run's base: chosen by the repo's base rules; a run of a repo without them, or stored before them, has
+        the default branch."""
+        return run.facts.get("base_branch") or repo.checkout.base_branch
 
     def _prompt(self, repo: SkillRepo, run: SkillRun) -> tuple[str, bool]:
         """The work turn's prompt, and whether it resumes the session."""
@@ -455,8 +491,9 @@ class SkillRunner(PublishSteps, ReviewSteps):
         return (CUT_PREFIX + prompt if run.cut else prompt), True
 
     def _first_prompt(self, repo: SkillRepo, run: SkillRun) -> str:
-        facts = HostFacts(repo.checkout.base_branch, self._notes_rel(repo, run),
-                          run.facts.get("other_branches", []), run.facts.get("other_prs", []))
+        facts = HostFacts(self._base(repo, run), self._notes_rel(repo, run),
+                          run.facts.get("other_branches", []), run.facts.get("other_prs", []),
+                          run.facts.get("base_reason", ""), run.facts.get("branch_name", ""))
         return first_prompt(run, repo.cfg.skill_flow, facts)
 
     async def _turn(self, repo: SkillRepo, run: SkillRun, prompt: str, resume: bool) -> TurnOutcome:
@@ -571,7 +608,7 @@ class SkillRunner(PublishSteps, ReviewSteps):
             return
         try:
             worktree = self._worktree(repo, run)
-            changed = await repo.checkout.has_change(worktree)
+            changed = await repo.checkout.has_change(worktree, self._base(repo, run))
         except CheckoutError as e:
             raise Stop(f"worktree state not read: {e}") from None
         if not changed:

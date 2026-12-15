@@ -780,12 +780,12 @@ async def test_the_calls_that_move_the_checkout_take_turns(tmp_path, monkeypatch
     co = SkillCheckout(tmp_path / "checkout", "file:///x", "develop", "tok")
     held, entered = asyncio.Event(), []
 
-    async def prepare(move):
+    async def prepare(base, move, fetch):
         entered.append("prepare")
         await held.wait()
         return "sha"
 
-    async def push(branch, sha):
+    async def push(branch, sha, base):
         entered.append("push")
 
     async def remove(worktree):
@@ -812,3 +812,41 @@ async def test_prepare_without_a_move_fetches_and_leaves_the_checkout_where_it_i
     assert await co.prepare(move=False) == sha
     assert git("rev-parse", "HEAD", cwd=co.path) == before and not (co.path / "newer.txt").exists()
     assert git("rev-parse", "refs/remotes/origin/develop", cwd=co.path) == sha
+
+# --- a run's own base (skill_flow.base_rules) ---
+
+async def test_prepare_moves_to_the_runs_base(repo):
+    _, work, co = repo
+    commit_and_push_branch(work, "stage.txt", "stage")
+    sha = git("rev-parse", "HEAD", cwd=work)
+    assert await co.prepare("stage") == sha
+    assert git("rev-parse", "HEAD", cwd=co.path) == sha and (co.path / "stage.txt").exists()
+
+async def test_prepare_without_a_fetch_only_moves(repo):
+    _, work, co = repo
+    await co.prepare()
+    commit_and_push_branch(work, "stage.txt", "stage")
+    with pytest.raises(CheckoutError, match="origin/stage"):
+        await co.prepare("stage", fetch=False)       # not fetched yet
+    await co.prepare(move=False)
+    assert await co.prepare("stage", fetch=False) == git("rev-parse", "HEAD", cwd=work)
+
+async def test_the_change_is_read_against_the_runs_base(repo):
+    _, work, co = repo
+    commit_and_push_branch(work, "stage.txt", "stage")
+    await co.prepare("stage")
+    wt = co.worktree(".claude/worktrees/ACME-1")
+    git("worktree", "add", "--no-track", "-b", "ACME-1-fix", str(wt), "origin/stage", cwd=co.path)
+    assert "no commit" in (await co.commit_state(wt, "stage"))[1]
+    assert await co.has_change(wt, "stage") is False
+    assert await co.changed_files(wt) == ["stage.txt"]           # against develop, as before
+    (wt / "fix.txt").write_text("fix"); git("add", ".", cwd=wt); commit(wt, "fix")
+    assert await co.commit_state(wt, "stage") == ("ACME-1-fix", "")
+    assert await co.changed_files(wt, "stage") == ["fix.txt"]
+
+async def test_push_refuses_the_runs_base_and_the_default_branch(repo, monkeypatch):
+    _, _, co = repo
+    with pytest.raises(CheckoutError, match=r"^stage is the base branch, which Cleave never pushes$"):
+        await co.push("stage", "0" * 40, "stage")
+    with pytest.raises(CheckoutError, match=r"^develop is the base branch, which Cleave never pushes$"):
+        await co.push("develop", "0" * 40, "stage")

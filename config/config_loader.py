@@ -1104,9 +1104,50 @@ def _parse_skill_flow(
         if posixpath.normpath(skill_flow.notes_dir) != "ai_instructions/{key}":
             raise fail(f"skill_flow.notes_dir must be 'ai_instructions/{{key}}' when a skill is Cleave's "
                        f"(got {skill_flow.notes_dir!r})", "skill_flow.notes_dir")
+    _check_base_rules(skill_flow.base_rules, fail)
     if environment:
         skill_flow.environment_path = str(environment_path)
     return ticket_flow, skill_flow, True
+
+
+_RULE_KEYS = ("labels", "types", "priorities", "branch_exists", "mr_in_ticket", "base", "branch")
+
+
+def _check_base_rules(rules, fail) -> None:
+    """skill_flow.base_rules: a list of rules, each with a condition and a base, and only the placeholders Cleave
+    fills where it fills them."""
+    if not isinstance(rules, list):
+        raise fail("skill_flow.base_rules must be a list of rules", "skill_flow.base_rules")
+    for i, rule in enumerate(rules):
+        where = f"skill_flow.base_rules[{i}]"
+        if not isinstance(rule, dict):
+            raise fail(f"{where} must be a mapping", where)
+        for name in rule:
+            if name not in _RULE_KEYS:
+                raise fail(f"{where}: unknown key {name!r} (it takes {', '.join(_RULE_KEYS)})", where)
+        if not any(name in rule for name in _RULE_KEYS[:5]):
+            raise fail(f"{where} needs a condition: one of {', '.join(_RULE_KEYS[:5])}", where)
+        if not (isinstance(rule.get("base"), str) and rule["base"].strip()):
+            raise fail(f"{where} needs a base: the branch name to build on", where)
+        for name in ("labels", "types", "priorities"):
+            value = rule.get(name, ["x"])
+            # A bare string would be matched character by character.
+            if not (isinstance(value, list) and value and all(isinstance(v, str) and v for v in value)):
+                raise fail(f"{where}.{name} must be a list of names", f"{where}.{name}")
+        if rule.get("mr_in_ticket", True) is not True:
+            raise fail(f"{where}.mr_in_ticket must be true (got {rule['mr_in_ticket']!r})", f"{where}.mr_in_ticket")
+        for name in ("branch_exists", "branch"):
+            if name in rule and not (isinstance(rule[name], str) and rule[name].strip()):
+                raise fail(f"{where}.{name} must be a branch name", f"{where}.{name}")
+        filled = {"base": {"key", "mr_branch"} if "mr_in_ticket" in rule else {"key"},
+                  "branch_exists": {"key"}, "branch": {"key"}}
+        for name, names in filled.items():
+            for placeholder in PLACEHOLDER_PATTERN.findall(rule.get(name, "")):
+                if placeholder in names:
+                    continue
+                if (name, placeholder) == ("base", "mr_branch"):
+                    raise fail(f"{where}.base: {{mr_branch}} is filled only with mr_in_ticket", f"{where}.base")
+                raise fail(f"{where}.{name}: unknown placeholder {{{placeholder}}}", f"{where}.{name}")
 
 
 def _load_repo_config(repo_path: Path, project_config: ProjectConfig, global_defaults_raw: dict, *,

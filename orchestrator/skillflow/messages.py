@@ -177,6 +177,12 @@ def pr_message(run: SkillRun, gates: list[GateResult], *, tracker: list[str] | N
     return "\n".join(line for line in lines if line)
 
 
+def base_line(run: SkillRun) -> str:
+    """The base the repo's base rules chose for the run, and why; the run goes on."""
+    return tr("{header} — base branch {base} ({reason}); nothing to do now", header=header(run),
+              base=run.facts["base_branch"], reason=run.facts["base_reason"])
+
+
 def deferred_line(run: SkillRun) -> str:
     """The retry time in UTC, with its day when that is not the day the run was deferred on. No buttons: the runner
     takes the run up again by itself."""

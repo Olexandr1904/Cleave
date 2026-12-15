@@ -43,6 +43,8 @@ class HostFacts:
     notes_rel: str                 # notes_dir with the key filled in
     other_branches: list[str]      # remote branches that carry the key, Cleave's own left out
     other_prs: list[str]           # "#12 Title (head-branch)", Cleave's own left out
+    base_reason: str = ""          # why the base: set when the repo has base rules
+    branch_name: str = ""          # the run's branch, when a base rule fixes it
 
 
 def first_prompt(run: SkillRun, cfg: SkillFlowConfig, facts: HostFacts) -> str:
@@ -163,6 +165,11 @@ def _host_notes(run: SkillRun, cfg: SkillFlowConfig, facts: HostFacts) -> str:
         "You run inside Cleave, an orchestrator, on the operator's behalf. Host notes:",
         f"- The ticket is saved in `{facts.notes_rel}/ticket/` and is read there, never fetched from the tracker.",
         f"- `origin/{facts.base_branch}` is already fetched and current.",
+        *([(f"- This ticket's base branch is `{facts.base_branch}` ({facts.base_reason}): start the ticket's "
+            f"worktree from `origin/{facts.base_branch}` and compare against it, whatever the repo's docs name as "
+            "its base.")] if facts.base_reason else []),
+        *([f"- Name the ticket's branch exactly `{facts.branch_name}`, whatever the repo's branch convention says."]
+          if facts.branch_name else []),
         "- This session has no network credentials: no fetch, pull, push, PR or tracker write. Cleave pushes and "
         "opens the PR after its own checks. A refused command is a step to skip and record.",
         "- Ownership: the operator handed this ticket to Cleave. As found at intake:",

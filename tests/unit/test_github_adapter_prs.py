@@ -52,3 +52,19 @@ async def test_open_prs_for_key_leaves_out_a_key_inside_a_longer_one(adapter):
         {"number": 2, "title": "Fix (AB-12)", "head": {"ref": "y"}},
     ])
     assert await adapter.open_prs_for_key("AB-12") == [(2, "Fix (AB-12)", "y")]
+
+@respx.mock
+async def test_open_pr_source_branch(adapter):
+    respx.get(f"{API}/pulls/8").respond(200, json={"number": 8, "state": "open", "head": {"ref": "fix/x"}})
+    respx.get(f"{API}/pulls/9").respond(200, json={"number": 9, "state": "closed", "head": {"ref": "old"}})
+    assert await adapter.open_pr_source_branch(8) == "fix/x"
+    assert await adapter.open_pr_source_branch(9) is None
+
+@respx.mock
+async def test_open_pr_source_branch_of_no_pr(adapter, monkeypatch):
+    monkeypatch.setattr("integrations.github.github_adapter.RETRY_BACKOFF", [0, 0, 0])
+    respx.get(f"{API}/pulls/7").respond(404, json={"message": "Not Found"})
+    respx.get(f"{API}/pulls/6").respond(500, json={})
+    assert await adapter.open_pr_source_branch(7) is None
+    with pytest.raises(RuntimeError):
+        await adapter.open_pr_source_branch(6)

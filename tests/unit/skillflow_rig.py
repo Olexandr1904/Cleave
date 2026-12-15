@@ -42,7 +42,8 @@ class FakeCheckout:
     meaningful argument as its name and the others as (name, arg); prepare notes whether the slot was held, and
     `under_slot` names every other git call made while it was. `states` are commit_state's answers in order, the
     last one standing for every later check; `sha` is the worktree's HEAD; `forge_branches` are on the forge (none,
-    so a run's own branch is never refused as someone else's); `pushed_shas` are the commits push was given."""
+    so a run's own branch is never refused as someone else's); `pushed_shas` are the commits push was given.
+    `prepared` holds each prepare's (base, move, fetch); `bases` each other call's (name, base) that takes one."""
     base_branch = "develop"
 
     def __init__(self, path, slot):
@@ -53,10 +54,12 @@ class FakeCheckout:
         self.states, self.files, self.push_errors, self.remove_answer = [], [], [], ""
         self.worktree_errors, self.on_remove, self.under_slot = {}, None, []
         self.sha, self.forge_branches, self.pushed_shas = "b" * 40, set(), []
+        self.prepared, self.bases = [], []
         path.mkdir(parents=True)
 
-    async def prepare(self, *, move=True):
+    async def prepare(self, base="", *, move=True, fetch=True):
         self.calls.append("prepare" if move else "prepare without a move")
+        self.prepared.append((base, move, fetch))
         self.slot_during_prepare = self.slot.locked()
         if self.prepare_error:
             raise self.prepare_error
@@ -87,30 +90,34 @@ class FakeCheckout:
             raise self.worktree_errors[rel]
         return self.path / rel
 
-    async def has_change(self, worktree):
+    async def has_change(self, worktree, base=""):
         self.calls.append(("has_change", worktree))
+        self.bases.append(("has_change", base))
         if self.change_error:
             raise self.change_error
         return self.changed
 
-    async def commit_state(self, worktree):
+    async def commit_state(self, worktree, base=""):
         self._git("commit_state")
+        self.bases.append(("commit_state", base))
         return self.states.pop(0) if len(self.states) > 1 else self.states[0]
 
     async def on_forge(self, branch):
         self._git(("on_forge", branch))
         return branch in self.forge_branches
 
-    async def changed_files(self, worktree):
+    async def changed_files(self, worktree, base=""):
         self._git("changed_files")
+        self.bases.append(("changed_files", base))
         return list(self.files)
 
     async def head(self, worktree):
         self._git("head")
         return self.sha
 
-    async def push(self, branch, sha):
+    async def push(self, branch, sha, base=""):
         self._git(("push", branch))
+        self.bases.append(("push", base))
         self.pushed_shas.append(sha)
         if self.push_errors:
             raise self.push_errors.pop(0)
@@ -128,11 +135,15 @@ class FakeCheckout:
 
 
 class FakeVcs:
-    """The forge: `existing` maps a head branch to its open PR; open_pr records its arguments and opens PR 5."""
+    """The forge: `existing` maps a head branch to its open PR; open_pr records its arguments and opens PR 5.
+    `sources` maps an open PR's number to its head branch."""
 
     def __init__(self):
         self.prs, self.error, self.keys = [], None, []
-        self.existing, self.opened, self.finds = {}, [], []
+        self.existing, self.opened, self.finds, self.sources = {}, [], [], {}
+
+    async def open_pr_source_branch(self, number):
+        return self.sources.get(number)
 
     async def open_prs_for_key(self, key):
         self.keys.append(key)
@@ -151,10 +162,21 @@ class FakeVcs:
 
 
 class FakeTracker:
-    """The project's tracker: records each move and comment made; with `fail_transition` set a move raises."""
+    """The project's tracker: records each move and comment made; with `fail_transition` set a move raises.
+    `ticket` and `ticket_comments` are what it reads back (`read_error` raises instead); `reads` counts the reads."""
 
     def __init__(self):
         self.transitions, self.comments, self.fail_transition = [], [], False
+        self.ticket, self.ticket_comments, self.read_error, self.reads = None, [], None, 0
+
+    async def get_ticket(self, ticket_id):
+        self.reads += 1
+        if self.read_error:
+            raise self.read_error
+        return self.ticket
+
+    async def get_comments(self, ticket_id):
+        return list(self.ticket_comments)
 
     async def transition_ticket(self, ticket_id, status):
         if self.fail_transition:

@@ -65,6 +65,10 @@ skill_flow:
   effort: xhigh
   timeout_seconds: 14400
   plan_review: true
+  base_rules:                              # see Base rules below
+    - labels: [feature-test]
+      base: "feature/{key}"
+      branch: "{key}"
 ```
 
 | Field | Default | Meaning |
@@ -83,10 +87,41 @@ skill_flow:
 | `effort` | `""` | Passed to `claude --effort`. Empty: the CLI's default. |
 | `timeout_seconds` | `14400` | The wall-clock limit of one session turn. A turn over it stops the run (`session failed`). |
 | `plan_review` | `true` | Whether a reader checks the plan of a manual run of a Cleave skill before you get its stop before code (see [Plan review](#plan-review)). `true` or `false`; anything else is refused (`skill_flow.plan_review must be true or false (got 1)`). `false` turns the review off for the repo: no reader, no review block in the messages, and the first prompt without the sentence on the stop's closing line. Read at each turn's end, from the config loaded at start: a change takes effect at the next restart, and a review already under way is finished. |
+| `base_rules` | `[]` | Rules that pick a run's base branch from the ticket; none: `vcs.default_branch`. See [Base rules](#base-rules). |
 
 **Keys no longer read.** The loader still takes the keys only the staged flow read, so a config written for it loads. The daemon names each one it finds once, at its start, in one line: `Config keys no longer read (remove them when convenient): global.yaml: failure_summarizer; projects/acme/repos/app.yaml: ticket_flow`. The keys, at any level of the config: `os`, `workspaces.max_age_days`, `workspaces.max_workspace_size_gb`, `defaults.max_iterations`, `defaults.max_parallel_tickets`, `defaults.pr_comment_fetch_delay_minutes`, `defaults.agent_budget`, `defaults.agent_budget_overrides`, `failure_summarizer`, `dashboard.terminal_command`, `ticket_flow` (unless it is `skill`), `pr_description_template`, `vcs.skip_pre_push_hook` and `architecture.rules_file`.
 
-The base branch is the repo's `vcs.default_branch`. The mode is the daemon's, read when a run is prepared for its first turn. In auto mode Cleave passes the skill its `unattended` argument; in manual mode it does not, tells the session to keep the skill interactive (never `unattended`, every stop and question of that mode made, the stop before code included), adds a note that the final message of each turn is relayed to you and your reply comes back, and, for a Cleave skill with `plan_review` on, says how the skill's stop before code ends ([Plan review](#plan-review)). A hook in Cleave's settings file for a manual run's session refuses a Skill call that passes `unattended` (sessions told only that they run inside an orchestrator added it themselves and skipped the stop before code). Whether the skill stops before code, and waits for your Approve, is the skill's own behaviour in its interactive mode.
+The base branch is the repo's `vcs.default_branch`, unless the repo's `base_rules` choose another for the run ([Base rules](#base-rules)). The mode is the daemon's, read when a run is prepared for its first turn. In auto mode Cleave passes the skill its `unattended` argument; in manual mode it does not, tells the session to keep the skill interactive (never `unattended`, every stop and question of that mode made, the stop before code included), adds a note that the final message of each turn is relayed to you and your reply comes back, and, for a Cleave skill with `plan_review` on, says how the skill's stop before code ends ([Plan review](#plan-review)). A hook in Cleave's settings file for a manual run's session refuses a Skill call that passes `unattended` (sessions told only that they run inside an orchestrator added it themselves and skipped the stop before code). Whether the skill stops before code, and waits for your Approve, is the skill's own behaviour in its interactive mode.
+
+### Base rules
+
+`base_rules` picks a base branch per run: the branch the ticket's work starts from, that the gates diff against, and that its PR goes into. Without it every run is built on `vcs.default_branch`, as before.
+
+```yaml
+skill_flow:
+  base_rules:
+    - labels: [feature-test]          # any of these labels on the ticket
+      base: "feature/{key}"
+      branch: "{key}"                # optional: the run's branch name
+    - branch_exists: "feature/{key}" # this branch is on the forge
+      base: "feature/{key}"
+      branch: "{key}"
+    - mr_in_ticket: true             # the ticket text names an open MR of this repo
+      base: "{mr_branch}"            # that MR's source branch
+    - types: [Bug, Sub-bug]          # issue type is one of these
+      priorities: [Urgent, Blocker]  # and priority is one of these
+      base: stage
+```
+
+- **Matching.** The rules are read in order and the first whose conditions all hold gives the base; none does: `vcs.default_branch`. A rule's conditions are ANDed. Label, type and priority names are compared whatever their case.
+- **Conditions.** `labels`: any of these labels is on the ticket. `types`: the ticket's issue type is one of these. `priorities`: its priority is one of these. `branch_exists`: this branch is on the forge (as fetched when the run is prepared). `mr_in_ticket: true`: the ticket names an open MR (PR on GitHub) of this repo: the comments are read newest first, then the description, each from its start, for `MR-<n>` (any case, a word of its own, as CI jobs often name MR `!<n>`) and for a link to this repo's merge request (`…/-/merge_requests/<n>` on GitLab, `…/pull/<n>` on GitHub). The first mention whose MR is open gives `{mr_branch}`, its source branch; a closed, merged or missing one is passed over, and with none open the rule does not match.
+- **Placeholders.** `{key}`, the ticket key, in `base`, `branch` and `branch_exists`; `{mr_branch}` in `base` only, and only in a rule with `mr_in_ticket`. They are filled as plain text.
+- **`branch`.** The run's own branch name: the session is told to name its branch exactly so.
+- **A base that is not there.** When a rule matches but its base is not on the forge (the label `feature-test` and no `feature/<KEY>`, say), the run stops before any session with `base branch not found: feature/ACME-1 is not on the forge (base_rules[0]: label feature-test)`; it never falls back to another base. Create the branch and tap Approve: the base is chosen again.
+- **When.** Once per run, when it is prepared for its first turn: the checkout fetches every branch, the rules are read, and the checkout moves to the chosen base. The base is kept with the run: an Approve that prepares the run again does not choose again, and a run stored before the rules existed, or of a repo without them, has `vcs.default_branch`. A failed read of the ticket or of the forge stops the run with `base branch not chosen: <error class>`; so does a repo whose project has no tracker.
+- **Where it shows.** A line in Telegram when the base is chosen, `ACME-1 · skill run (fix-this) — base branch feature/ACME-1 (base_rules[0]: label feature-test); nothing to do now` (`no base rule matched` when none did); the first line of the PR description, ``Base branch: `feature/ACME-1` (base_rules[0]: label feature-test)``; and the session's host notes, which name the base and the reason and tell it to start the ticket's worktree from `origin/<base>` whatever the environment file names as the base.
+- **Everything uses it.** The checkout's move, the session's prompt and the plan reader's, the commit check (commits past the base), the changed files the source-reading test check reads, the PR's target, and the gate commands: each `{base}` in a `gates` command is the run's base (`git diff origin/{base}...HEAD`, `TARGET_BRANCH={base} ./lint.sh`). Neither the run's base nor `vcs.default_branch` is ever pushed.
+- **Refused at load.** An unknown key, a rule with no condition or no `base`, a `labels`/`types`/`priorities` that is not a non-empty list of names, an `mr_in_ticket` that is not `true`, an empty `branch` or `branch_exists`, `{mr_branch}` without `mr_in_ticket` and any other placeholder stop the daemon at start, e.g. `skill_flow.base_rules[1] needs a condition: one of labels, types, priorities, branch_exists, mr_in_ticket`.
 
 ## Cleave's skills
 

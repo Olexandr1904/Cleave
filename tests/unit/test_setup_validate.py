@@ -365,11 +365,11 @@ def write_initech(config_dir: Path) -> None:
     (pdir / "project.yaml").write_text(yaml.safe_dump({
         "project": {"id": "initech", "name": "Initech"},
         "tracker": {"provider": "jira", "jira": {"trigger_labels": []}},
-        "vcs": {"provider": "gitlab", "gitlab": {"url": "https://gitlab.example.com", "token": "${INITECH_GITLAB_TOKEN}"}},
+        "vcs": {"provider": "gitlab", "gitlab": {"url": "https://gitlab.initech.example.com", "token": "${INITECH_GITLAB_TOKEN}"}},
     }))
 
 
-INITECH_REPO = {"provider": "gitlab", "url": "https://gitlab.example.com", "project_path": "team/app",
+INITECH_REPO = {"provider": "gitlab", "url": "https://gitlab.initech.example.com", "project_path": "team/app",
               "token_from": {"project_id": "initech"}}
 
 
@@ -377,12 +377,12 @@ def test_the_vcs_check_uses_the_org_token(config_dir, forge):
     write_initech(config_dir)
     client = make_client(config_dir, environ={"INITECH_GITLAB_TOKEN": "t"})
     assert post(client, "vcs", INITECH_REPO)["ok"] is True
-    assert forge["check_gitlab"] == ("t", "team/app", "https://gitlab.example.com")
+    assert forge["check_gitlab"] == ("t", "team/app", "https://gitlab.initech.example.com")
     forge.clear()
     other = post(client, "vcs", {**INITECH_REPO, "url": "https://gitlab.example.com"})
     assert other["ok"] is False
     assert other["checks"][0]["reason"] == (
-        "organization 'initech' has its token for gitlab.example.com, not for gitlab.example.com")
+        "organization 'initech' has its token for gitlab.initech.example.com, not for gitlab.example.com")
     github = post(client, "vcs", {**GITHUB, "token_from": {"project_id": "initech"}})
     assert github["checks"][0]["reason"] == "organization 'initech' has no shared token"
     unset = post(make_client(config_dir, environ={}), "vcs", INITECH_REPO)

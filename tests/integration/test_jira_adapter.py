@@ -468,6 +468,75 @@ def test_extract_adf_text_media_falls_back_to_id() -> None:
     assert "[image: uuid-9]" in _extract_adf_text(adf)
 
 
+def test_extract_adf_text_keeps_smart_links() -> None:
+    """Jira turns a pasted link into a smart link (inlineCard, blockCard, embedCard), which holds no text node: its
+    URL is kept where it stands."""
+    from integrations.jira.jira_adapter import _extract_adf_text
+
+    mr = "https://gitlab.example.com/mobile/app/-/merge_requests"
+    adf = {
+        "type": "doc", "version": 1,
+        "content": [
+            {"type": "paragraph", "content": [
+                {"type": "text", "text": "Seen on "},
+                {"type": "inlineCard", "attrs": {"url": f"{mr}/44"}},
+                {"type": "text", "text": " again"},
+            ]},
+            {"type": "blockCard", "attrs": {"url": f"{mr}/45"}},
+            {"type": "embedCard", "attrs": {"url": "https://example.com/build/7", "layout": "wide"}},
+        ],
+    }
+    assert _extract_adf_text(adf) == f"Seen on {mr}/44 again\n{mr}/45\nhttps://example.com/build/7"
+
+
+def test_extract_adf_text_keeps_a_links_target() -> None:
+    """A link's target is kept after its text, unless the text is the target itself."""
+    from integrations.jira.jira_adapter import _extract_adf_text
+
+    def linked(text, href):
+        return {"type": "text", "text": text, "marks": [{"type": "strong"}, {"type": "link", "attrs": {"href": href}}]}
+
+    adf = {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [
+        linked("the fix", "https://github.com/acme/app/pull/8"), {"type": "text", "text": " and "},
+        linked("https://example.com/x", "https://example.com/x"),
+    ]}]}
+    assert _extract_adf_text(adf) == "the fix (https://github.com/acme/app/pull/8) and https://example.com/x"
+
+
+def test_extract_adf_text_gives_a_links_target_once_after_all_its_text() -> None:
+    """Jira splits a link's text into a node per mark (bold, code, …): the target follows the last of them, once."""
+    from integrations.jira.jira_adapter import _extract_adf_text
+
+    pr, mr = "https://github.com/acme/app/pull/8", "https://gitlab.example.com/mobile/app/-/merge_requests/9"
+
+    def linked(text, href, *marks):
+        return {"type": "text", "text": text,
+                "marks": [*({"type": mark} for mark in marks), {"type": "link", "attrs": {"href": href}}]}
+
+    adf = {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [
+        linked("the ", pr), linked("fix", pr, "strong"), linked(" here", pr, "em"),
+        linked("MR", mr), {"type": "text", "text": " too"},
+    ]}]}
+    assert _extract_adf_text(adf) == f"the fix here ({pr})MR ({mr}) too"
+
+
+def test_extract_adf_text_keeps_action_items_and_decisions() -> None:
+    from integrations.jira.jira_adapter import _extract_adf_text
+
+    mr = "https://gitlab.example.com/mobile/app/-/merge_requests/44"
+    adf = {"type": "doc", "version": 1, "content": [
+        {"type": "taskList", "attrs": {"localId": "t"}, "content": [
+            {"type": "taskItem", "attrs": {"localId": "t1", "state": "TODO"}, "content": [
+                {"type": "text", "text": "Retest on "}, {"type": "inlineCard", "attrs": {"url": mr}}]},
+        ]},
+        {"type": "decisionList", "attrs": {"localId": "d"}, "content": [
+            {"type": "decisionItem", "attrs": {"localId": "d1", "state": "DECIDED"}, "content": [
+                {"type": "text", "text": "Build on the MR"}]},
+        ]},
+    ]}
+    assert _extract_adf_text(adf) == f"Retest on {mr}\nBuild on the MR"
+
+
 class TestJiraAssigned:
     @respx.mock
     async def test_assigned_todo_asks_for_the_signed_in_accounts_to_do_tickets(self, adapter):

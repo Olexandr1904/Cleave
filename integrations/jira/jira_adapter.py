@@ -394,10 +394,39 @@ def _extract_adf_text(adf: dict) -> str:
     """Extract plain text from Atlassian Document Format."""
     lines: list[str] = []
 
+    def href_of(node: dict) -> str:
+        """The link target of a text node; "" when it has none."""
+        if node.get("type") != "text":
+            return ""
+        return next(((mark.get("attrs") or {}).get("href", "") for mark in node.get("marks") or []
+                     if mark.get("type") == "link"), "")
+
+    def walk_children(node: dict, buf: list[str]) -> None:
+        # A link's target is part of what the text says (an MR the ticket names, say): it follows the link's text,
+        # once after the run of text nodes Jira splits that text into (one per mark), unless the text is the target.
+        run_href, run_text = "", ""
+        for child in node.get("content", []) or []:
+            if (href := href_of(child)) != run_href:
+                if run_href and run_href != run_text:
+                    buf.append(f" ({run_href})")
+                run_href, run_text = href, ""
+            run_text += child.get("text", "") if href else ""
+            walk(child, buf)
+        if run_href and run_href != run_text:
+            buf.append(f" ({run_href})")
+
     def walk(node: dict, buf: list[str]) -> None:
         ntype = node.get("type")
         if ntype == "text":
             buf.append(node.get("text", ""))
+            return
+        if ntype in {"inlineCard", "blockCard", "embedCard"}:
+            # A smart link: Jira keeps a pasted link as its URL alone, with no text node.
+            url = (node.get("attrs") or {}).get("url") or ""
+            if ntype == "inlineCard":
+                buf.append(url)
+            elif url:
+                lines.append(url)
             return
         if ntype == "hardBreak":
             buf.append("\n")
@@ -415,18 +444,16 @@ def _extract_adf_text(adf: dict) -> str:
         # placeholder gets flushed to its own line.
         block = ntype in {"paragraph", "listItem", "heading", "blockquote",
                           "codeBlock", "tableRow", "tableHeader", "tableCell",
-                          "orderedList", "bulletList",
+                          "orderedList", "bulletList", "taskItem", "decisionItem",
                           "mediaSingle", "mediaGroup"}
         if block:
             inner: list[str] = []
-            for child in node.get("content", []) or []:
-                walk(child, inner)
+            walk_children(node, inner)
             text = "".join(inner).strip()
             if text:
                 lines.append(text)
         else:
-            for child in node.get("content", []) or []:
-                walk(child, buf)
+            walk_children(node, buf)
 
     for child in adf.get("content", []) or []:
         walk(child, [])

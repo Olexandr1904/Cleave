@@ -12,7 +12,7 @@ import httpx
 
 from integrations.base.auth_failure import auth_failure_hook
 from integrations.base.ticket_key import carries_key
-from integrations.base.vcs import PRComment, PRStatus, VCSInterface, not_found
+from integrations.base.vcs import PRComment, PRStatus, VCSInterface
 
 logger = logging.getLogger(__name__)
 
@@ -58,12 +58,14 @@ class GitHubAdapter(VCSInterface):
     def _repo_path(self) -> str:
         return f"/repos/{self._owner}/{self._repo}"
 
-    async def _request(self, method: str, path: str, **kwargs: Any) -> dict | list:
-        """Make an HTTP request with retries."""
+    async def _request(self, method: str, path: str, *, missing_ok: bool = False, **kwargs: Any) -> dict | list | None:
+        """Make an HTTP request with retries. `missing_ok`: a 404 answers None at once, neither retried nor logged."""
         last_error = None
         for attempt in range(MAX_RETRIES):
             try:
                 response = await self._client.request(method, path, **kwargs)
+                if missing_ok and response.status_code == 404:
+                    return None
                 if response.status_code in (401, 403):
                     raise httpx.HTTPStatusError(
                         f"Authentication failed: {response.status_code}",
@@ -227,14 +229,15 @@ class GitHubAdapter(VCSInterface):
         ]
 
     async def open_pr_source_branch(self, number: int) -> str | None:
-        """The head branch of PR #number while it is open; None when it is not open or there is none."""
-        try:
-            pr = await self._request("GET", f"{self._repo_path}/pulls/{number}")
-        except RuntimeError as e:
-            if not_found(e):
-                return None
-            raise
-        return pr["head"]["ref"] if pr.get("state") == "open" else None
+        """The head branch of PR #number while it is open; None when it is not open, there is none, or it comes from
+        another repo (a fork: its branch is not on this one, nor is a deleted fork's)."""
+        pr = await self._request("GET", f"{self._repo_path}/pulls/{number}", missing_ok=True)
+        if pr is None:
+            return None
+        head = pr["head"].get("repo") or {}
+        if pr.get("state") != "open" or head.get("full_name") != pr["base"]["repo"]["full_name"]:
+            return None
+        return pr["head"]["ref"]
 
     async def get_pr_comments(self, pr_number: int) -> list[PRComment]:
         """Get all review comments on a PR (handles pagination)."""

@@ -1,6 +1,7 @@
 # tests/unit/test_github_adapter_prs.py
 from __future__ import annotations
 import json
+import logging
 import pytest, respx
 from integrations.github.github_adapter import GitHubAdapter
 
@@ -53,18 +54,43 @@ async def test_open_prs_for_key_leaves_out_a_key_inside_a_longer_one(adapter):
     ])
     assert await adapter.open_prs_for_key("AB-12") == [(2, "Fix (AB-12)", "y")]
 
+def pull(number, state, ref, head_repo="acme/app"):
+    """A PR as GitHub answers it: its head from `head_repo` (None: a fork since deleted), its base this repo."""
+    return {"number": number, "state": state,
+            "head": {"ref": ref, "repo": None if head_repo is None else {"full_name": head_repo}},
+            "base": {"ref": "develop", "repo": {"full_name": "acme/app"}}}
+
 @respx.mock
 async def test_open_pr_source_branch(adapter):
-    respx.get(f"{API}/pulls/8").respond(200, json={"number": 8, "state": "open", "head": {"ref": "fix/x"}})
-    respx.get(f"{API}/pulls/9").respond(200, json={"number": 9, "state": "closed", "head": {"ref": "old"}})
+    respx.get(f"{API}/pulls/8").respond(200, json=pull(8, "open", "fix/x"))
+    respx.get(f"{API}/pulls/9").respond(200, json=pull(9, "closed", "old"))
     assert await adapter.open_pr_source_branch(8) == "fix/x"
     assert await adapter.open_pr_source_branch(9) is None
 
 @respx.mock
-async def test_open_pr_source_branch_of_no_pr(adapter, monkeypatch):
+async def test_a_pr_from_a_fork_has_no_source_branch_here(adapter):
+    respx.get(f"{API}/pulls/8").respond(200, json=pull(8, "open", "fix/x", head_repo="someone/app"))
+    respx.get(f"{API}/pulls/9").respond(200, json=pull(9, "open", "fix/y", head_repo=None))
+    assert await adapter.open_pr_source_branch(8) is None
+    assert await adapter.open_pr_source_branch(9) is None
+
+@respx.mock
+async def test_open_pr_source_branch_of_no_pr(adapter, monkeypatch, caplog):
     monkeypatch.setattr("integrations.github.github_adapter.RETRY_BACKOFF", [0, 0, 0])
-    respx.get(f"{API}/pulls/7").respond(404, json={"message": "Not Found"})
-    respx.get(f"{API}/pulls/6").respond(500, json={})
-    assert await adapter.open_pr_source_branch(7) is None
+    missing = respx.get(f"{API}/pulls/7").respond(404, json={"message": "Not Found"})
+    failing = respx.get(f"{API}/pulls/6").respond(500, json={})
+    with caplog.at_level(logging.WARNING, logger="integrations.github.github_adapter"):
+        assert await adapter.open_pr_source_branch(7) is None
+    # No such PR is an answer, not a failure: asked once, nothing logged.
+    assert missing.call_count == 1 and caplog.records == []
     with pytest.raises(RuntimeError):
         await adapter.open_pr_source_branch(6)
+    assert failing.call_count == 3
+
+@respx.mock
+async def test_another_callers_404_is_still_retried(adapter, monkeypatch):
+    monkeypatch.setattr("integrations.github.github_adapter.RETRY_BACKOFF", [0, 0, 0])
+    missing = respx.get(f"{API}/pulls/7").respond(404, json={"message": "Not Found"})
+    with pytest.raises(RuntimeError, match="404"):
+        await adapter.pr_info(7)
+    assert missing.call_count == 3

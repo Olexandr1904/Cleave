@@ -12,7 +12,7 @@ import httpx
 
 from integrations.base.auth_failure import auth_failure_hook
 from integrations.base.ticket_key import carries_key
-from integrations.base.vcs import PRComment, PRStatus, VCSInterface, not_found
+from integrations.base.vcs import PRComment, PRStatus, VCSInterface
 
 logger = logging.getLogger(__name__)
 
@@ -43,12 +43,15 @@ class GitLabAdapter(VCSInterface):
         # get_pr_comments and used by reply_to_comment / resolve_comment.
         self._discussion_cache: dict[int, dict[int, str]] = {}
 
-    async def _request(self, method: str, path: str, **kwargs: Any) -> dict | list:
-        """HTTP request with retries; surfaces response body on final failure."""
+    async def _request(self, method: str, path: str, *, missing_ok: bool = False, **kwargs: Any) -> dict | list | None:
+        """HTTP request with retries; surfaces response body on final failure. `missing_ok`: a 404 answers None at
+        once, neither retried nor logged."""
         last_error: Exception | None = None
         for attempt in range(MAX_RETRIES):
             try:
                 response = await self._client.request(method, path, **kwargs)
+                if missing_ok and response.status_code == 404:
+                    return None
                 if response.status_code in (401, 403):
                     raise httpx.HTTPStatusError(
                         f"Authentication failed: {response.status_code}",
@@ -201,14 +204,12 @@ class GitLabAdapter(VCSInterface):
         ]
 
     async def open_pr_source_branch(self, number: int) -> str | None:
-        """The source branch of MR !number while it is open; None when it is not open or there is none."""
-        try:
-            mr = await self._request("GET", f"{self._mr_path}/{number}")
-        except RuntimeError as e:
-            if not_found(e):
-                return None
-            raise
-        return mr["source_branch"] if mr.get("state") == "opened" else None
+        """The source branch of MR !number while it is open; None when it is not open, there is none, or it comes
+        from another project (a fork: its branch is not on this one)."""
+        mr = await self._request("GET", f"{self._mr_path}/{number}", missing_ok=True)
+        if mr is None or mr.get("state") != "opened" or mr.get("source_project_id") != mr.get("target_project_id"):
+            return None
+        return mr["source_branch"]
 
     async def get_pr_comments(self, pr_number: int) -> list[PRComment]:
         """Fetch all diff-position notes across the MR's discussions.

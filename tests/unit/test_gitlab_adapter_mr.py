@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import respx
 
 from integrations.base.vcs import PRComment
 from integrations.gitlab.gitlab_adapter import GitLabAdapter
@@ -301,22 +303,51 @@ async def test_close_pr_sends_state_event_close():
 @pytest.mark.asyncio
 async def test_open_pr_source_branch_of_an_open_mr():
     adapter = _make_adapter()
-    adapter._request = AsyncMock(return_value={"iid": 12, "state": "opened", "source_branch": "fix/x"})
+    adapter._request = AsyncMock(return_value={"iid": 12, "state": "opened", "source_branch": "fix/x",
+                                                "source_project_id": 7, "target_project_id": 7})
     assert await adapter.open_pr_source_branch(12) == "fix/x"
     assert adapter._request.await_args.args == ("GET", "/projects/group%2Fproj/merge_requests/12")
 
 
 @pytest.mark.asyncio
-async def test_open_pr_source_branch_of_a_merged_or_missing_mr():
-    import httpx
+async def test_an_mr_from_a_fork_has_no_source_branch_here():
     adapter = _make_adapter()
-    adapter._request = AsyncMock(return_value={"iid": 12, "state": "merged", "source_branch": "fix/x"})
+    adapter._request = AsyncMock(return_value={"iid": 12, "state": "opened", "source_branch": "fix/x",
+                                                "source_project_id": 9, "target_project_id": 7})
     assert await adapter.open_pr_source_branch(12) is None
-    missing = httpx.HTTPStatusError("404", request=httpx.Request("GET", "u"), response=httpx.Response(404))
-    error = RuntimeError("GitLab GET … → 404")
-    error.__cause__ = missing
-    adapter._request = AsyncMock(side_effect=error)
-    assert await adapter.open_pr_source_branch(13) is None
-    adapter._request = AsyncMock(side_effect=RuntimeError("GitLab GET … → 500"))
+
+
+@pytest.mark.asyncio
+async def test_open_pr_source_branch_of_a_merged_mr():
+    adapter = _make_adapter()
+    adapter._request = AsyncMock(return_value={"iid": 12, "state": "merged", "source_branch": "fix/x",
+                                                "source_project_id": 7, "target_project_id": 7})
+    assert await adapter.open_pr_source_branch(12) is None
+
+
+MRS = "https://gitlab.example.com/api/v4/projects/group%2Fproj/merge_requests"
+
+
+@respx.mock
+async def test_open_pr_source_branch_of_no_mr(monkeypatch, caplog):
+    monkeypatch.setattr("integrations.gitlab.gitlab_adapter.RETRY_BACKOFF", [0, 0, 0])
+    adapter = GitLabAdapter("t", "group/proj", "https://gitlab.example.com")
+    missing = respx.get(f"{MRS}/13").respond(404, json={"message": "404 Not found"})
+    failing = respx.get(f"{MRS}/14").respond(500, json={})
+    with caplog.at_level(logging.WARNING, logger="integrations.gitlab.gitlab_adapter"):
+        assert await adapter.open_pr_source_branch(13) is None
+    # No such MR is an answer, not a failure: asked once, nothing logged.
+    assert missing.call_count == 1 and caplog.records == []
     with pytest.raises(RuntimeError):
         await adapter.open_pr_source_branch(14)
+    assert failing.call_count == 3
+
+
+@respx.mock
+async def test_another_callers_404_is_still_retried(monkeypatch):
+    monkeypatch.setattr("integrations.gitlab.gitlab_adapter.RETRY_BACKOFF", [0, 0, 0])
+    adapter = GitLabAdapter("t", "group/proj", "https://gitlab.example.com")
+    missing = respx.put(f"{MRS}/13").respond(404, json={"message": "404 Not found"})
+    with pytest.raises(RuntimeError, match="404"):
+        await adapter.close_pr(13)
+    assert missing.call_count == 3

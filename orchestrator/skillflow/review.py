@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 
 class ReviewSteps:
     """The plan review step of SkillRunner (a mixin): it uses the host's _turn, _read_turn, _save, _park, _defer,
-    _notes_rel, _base, _llm, _runs_dir, _secret_paths, _environ, _plugin_source and _from_deferred."""
+    _notes_rel, _base, _check_base, _llm, _runs_dir, _secret_paths, _environ, _plugin_source and _from_deferred."""
 
     def _reviewable(self, repo: SkillRepo, run: SkillRun) -> bool:
         """Whether the run's stop before code is read by a reader before the operator gets it."""
@@ -51,6 +51,7 @@ class ReviewSteps:
         that answer read as the turn's end. Until the park that sends the operator its message the run stays in the
         phase review with that message held, and the author's session gets nothing but the findings."""
         notes = repo.checkout.path / self._notes_rel(repo, run)
+        await self._check_base(repo, run)    # before the reader's prompt names the base, and before any turn
         if run.review.get("step", "read") == "read":
             found = await self._reader(repo, run, notes)
             if isinstance(found, Review) and found.titles:
@@ -110,7 +111,7 @@ class ReviewSteps:
             found_env = False
         prompt = reader_prompt(run, notes_rel=self._notes_rel(repo, run), files=plan_files(notes, run.skill),
                                base_branch=self._base(repo, run), environment=environment if found_env else None,
-                               stop=run.review["held"])
+                               stop=run.review["held"], default_branch=repo.checkout.base_branch)
         while True:
             # Saved before the session starts: each reader has its own stream file, a restart's next one too.
             run.review = {**run.review, "readers": run.review.get("readers", 0) + 1}

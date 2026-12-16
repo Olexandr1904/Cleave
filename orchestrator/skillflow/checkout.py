@@ -95,8 +95,8 @@ def _reason(stderr: str) -> str:
 
 
 class SkillCheckout:
-    """The clone at `path`, made once by hand; Cleave moves it to origin/<base> (detached) before each ticket, the
-    base a run's own (skill_flow.base_rules) or else base_branch, and never forces anything in it: a checkout, a push or a worktree removal git refuses is reported,
+    """The clone at `path`, made once by hand; Cleave moves it to origin/<base_branch> (detached) before each
+    ticket and never forces anything in it: a checkout, a push or a worktree removal git refuses is reported,
     not overridden.
 
     The session can write the checkout's .git/config, and git runs the programs it names (hooks, drivers,
@@ -119,15 +119,15 @@ class SkillCheckout:
         self._courier = self.path.parent / (self.path.name + ".courier.git")
         self._lock = asyncio.Lock()
 
-    async def prepare(self, base: str = "", *, move: bool = True, fetch: bool = True) -> str:
-        """Fetch every branch, move the checkout to origin/<base> detached (base_branch when `base` is ""), and
-        return the base sha. Untracked files (local.properties, say) stay; local changes the new base would
-        overwrite stop it. Not `move`: the fetch only, the checkout left where it is (another run's session works
-        in it). Not `fetch`: the move only, to what the last fetch brought."""
+    async def prepare(self, *, move: bool = True) -> str:
+        """Fetch every branch, move the checkout to origin/<base_branch> detached (the default branch, never a run's
+        own base), and return its sha. Untracked files (local.properties, say) stay; local changes the new base would
+        overwrite stop it. Not `move`: the fetch only, the checkout left where it is (another run's session works in
+        it)."""
         async with self._lock:
-            return await self._prepare(base or self.base_branch, move, fetch)
+            return await self._prepare(move)
 
-    async def _prepare(self, base_branch: str, move: bool, fetch: bool) -> str:
+    async def _prepare(self, move: bool) -> str:
         if not (self.path / ".git").exists():
             raise CheckoutError(f"the skill checkout is missing at {self.path}: "
                                 "clone it by hand (deploy/README.md)")
@@ -135,26 +135,24 @@ class SkillCheckout:
         # shallow file.
         if (self.path / ".git" / "shallow").exists():
             raise CheckoutError("the skill checkout is a shallow clone: clone it in full (deploy/README.md)")
-        if fetch:
-            # Made anew: refs left from an earlier run can clash with the checkout's or name objects it no longer
-            # has, and would stop this fetch every time.
-            await self._courier_ready()
-            # The courier starts from the checkout's branches, so the fetch asks the forge only for what is new.
-            # Not its tags: those would travel back, and a tag deleted in the checkout would return.
-            await self._git("fetch", ["fetch", "--prune", "--no-tags", str(self.path), _ORIGIN_REFS],
-                            _Courier.LOCAL)
-            await self._git("fetch", ["fetch", "--prune", self._url, "+refs/heads/*:refs/remotes/origin/*"],
-                            _Courier.FORGE)
-            # A submodule's own fetch would run here without the token, and read that submodule's config.
-            await self._git("fetch", ["fetch", "--prune", "--no-recurse-submodules", str(self._courier),
-                                      _ORIGIN_REFS], self.path)
-        base = f"refs/remotes/origin/{base_branch}"
+        # Made anew: refs left from an earlier run can clash with the checkout's or name objects it no longer
+        # has, and would stop this fetch every time.
+        await self._courier_ready()
+        # The courier starts from the checkout's branches, so the fetch asks the forge only for what is new.
+        # Not its tags: those would travel back, and a tag deleted in the checkout would return.
+        await self._git("fetch", ["fetch", "--prune", "--no-tags", str(self.path), _ORIGIN_REFS], _Courier.LOCAL)
+        await self._git("fetch", ["fetch", "--prune", self._url, "+refs/heads/*:refs/remotes/origin/*"],
+                        _Courier.FORGE)
+        # A submodule's own fetch would run here without the token, and read that submodule's config.
+        await self._git("fetch", ["fetch", "--prune", "--no-recurse-submodules", str(self._courier), _ORIGIN_REFS],
+                        self.path)
+        base = f"refs/remotes/origin/{self.base_branch}"
         if move:
             try:
                 await self._git("checkout", ["-c", "advice.detachedHead=false", "checkout", "--detach", base],
                                 self.path)
             except CheckoutError as e:
-                raise CheckoutError(f"the skill checkout could not move to origin/{base_branch}: {e}") \
+                raise CheckoutError(f"the skill checkout could not move to origin/{self.base_branch}: {e}") \
                     from None
         return (await self._git("rev-parse", ["rev-parse", f"{base}^{{commit}}"], self.path)).strip()
 
@@ -190,6 +188,33 @@ class SkillCheckout:
         # A pattern also matches the refs below it (origin/release matches origin/release/2.0): only the whole name.
         out = await self._git("for-each-ref", ["for-each-ref", "--format=%(refname)", ref], self.path)
         return ref in out.splitlines()
+
+    async def fetched_sha(self, branch: str) -> str:
+        """The sha of origin/<branch> as the last fetch brought it."""
+        return (await self._git("rev-parse", ["rev-parse", f"refs/remotes/origin/{branch}^{{commit}}"],
+                                self.path)).strip()
+
+    async def base_problem(self, worktree: Path, base: str, sha: str) -> str:
+        """What keeps the worktree's change from being built on a run's own base `base` (not base_branch); "" when
+        nothing. Built on it is a HEAD that holds origin/<base> as now fetched, or `sha` (origin/<base> at the run's
+        prepare) when the base only moved on from it since. A base rewritten since, so that it no longer holds `sha`
+        (force-pushed, its MR rebased, or forced back), wants the worktree on its new commits and none of `sha`'s.
+        And its commits past origin/<base> hold none of origin/<base_branch>'s: a worktree made from the checkout,
+        on base_branch, holds a base that is behind base_branch, but its PR would carry base_branch's later
+        commits."""
+        tip = await self.fetched_sha(base)
+        holds_tip = await self._holds(worktree, tip)
+        rewritten = sha != tip and await self._count(self.path, f"{tip}..{sha}") != 0
+        if rewritten and (not holds_tip or await self._holds(worktree, sha)):
+            return (f"the change is not built on origin/{base}: start the worktree from origin/{base} (origin/{base} "
+                    "may have been rewritten since the run started; Drop and take the ticket again if so)")
+        if not holds_tip and (sha == tip or not await self._holds(worktree, sha)):
+            return f"the change is not built on origin/{base}: start the worktree from origin/{base}"
+        past, default = f"refs/remotes/origin/{base}..HEAD", f"^refs/remotes/origin/{self.base_branch}"
+        if await self._count(worktree, past) != await self._count(worktree, past, default):
+            return (f"the change holds commits of origin/{self.base_branch} that origin/{base} lacks: start the "
+                    f"worktree from origin/{base}")
+        return ""
 
     def worktree(self, rel: str) -> Path:
         return self._inside(rel)
@@ -303,6 +328,14 @@ class SkillCheckout:
         if target == root or not target.is_relative_to(root):
             raise CheckoutError(f"{rel!r} is not inside the skill checkout at {self.path}")
         return self.path / rel
+
+    async def _holds(self, worktree: Path, sha: str) -> bool:
+        # Not `merge-base --is-ancestor`: it answers by its exit code, which _git reads as a failure. The commits of
+        # `sha` that HEAD lacks are counted instead.
+        return await self._count(worktree, f"HEAD..{sha}") == 0
+
+    async def _count(self, worktree: Path, *revisions: str) -> int:
+        return int((await self._git("rev-list", ["rev-list", "--count", *revisions], worktree)).strip())
 
     async def _commits_ahead(self, worktree: Path, base: str) -> int:
         args = ["rev-list", "--count", f"refs/remotes/origin/{base or self.base_branch}..HEAD"]

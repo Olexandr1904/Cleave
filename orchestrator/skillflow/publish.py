@@ -38,7 +38,8 @@ def _gate_detail(failures: list[GateResult]) -> str:
 
 class PublishSteps:
     """The commit, gates and push steps of SkillRunner (a mixin): it uses the host's _turn, _save, _park, _emit,
-    _env, _worktree, _notes_rel, _base, _slot, _from_deferred, _tracker_for and _stamp."""
+    _env, _worktree, _notes_rel, _base, _base_gone, _check_base, _slot, _from_deferred, _tracker_for and
+    _stamp."""
 
     async def _publish(self, repo: SkillRepo, run: SkillRun) -> None:
         """The commit, gates and push steps, from run.phase on. A step that passes moves the run to the next and
@@ -46,6 +47,9 @@ class PublishSteps:
         other phase, work among them (it is _work's), fails the run: nothing falls through to the push."""
         if run.phase not in PUBLISH_PHASES:
             raise ValueError(f"unknown phase {run.phase!r}")
+        # Before any turn: a base gone from the forge, or one stored before Cleave checked base names (it goes into
+        # the gate commands), stops the step.
+        await self._check_base(repo, run)
         if run.phase == "commit":
             await self._commit(repo, run)
         elif run.phase == "gates":
@@ -204,23 +208,33 @@ class PublishSteps:
         """(branch, problem): the change on a branch Cleave may push (none already on the forge but the one this
         run's last push went to), everything committed and past the base, and the PR description written; the
         problem is "" when there is none."""
+        base = self._base(repo, run)
         try:
-            branch, problem = await repo.checkout.commit_state(self._worktree(repo, run), self._base(repo, run))
+            if gone := await self._base_gone(repo, run):
+                return "", gone
+            worktree = self._worktree(repo, run)
+            branch, problem = await repo.checkout.commit_state(worktree, base)
             # A branch already on the forge is someone else's (a colleague's that carries the key, a release
             # branch): the push would fast-forward it under the operator's account. Only the branch this run's own
             # push may have put there is its own, landed or not as far as Cleave knows.
             own = branch == run.push_branch
             foreign = bool(branch) and not own and await repo.checkout.on_forge(branch)
+            # A worktree made from the checkout, which stays on the default branch, is not built on the run's own
+            # base (base_sha: origin/<base> at the prepare).
+            sha = run.facts.get("base_sha")
+            off_base = await repo.checkout.base_problem(worktree, base, sha) if sha else ""
         except CheckoutError as e:
             return "", str(e)
         # Neither a base (the default branch or the run's own) nor the staged flow's own branch: a push there would
         # land on someone else's work.
-        if branch and branch in (repo.checkout.base_branch, self._base(repo, run), run.facts.get("staged_branch")):
+        if branch and branch in (repo.checkout.base_branch, base, run.facts.get("staged_branch")):
             return branch, f"the change is on {branch}, which Cleave never pushes"
         if foreign:
             return branch, f"the change is on {branch}, which is already on the forge and is not this run's"
         if problem:
             return branch, problem
+        if off_base:
+            return branch, off_base
         if self._description_path(repo, run).is_symlink():
             return branch, "the PR description file is a symlink"
         if not self._description(repo, run).strip():

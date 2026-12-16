@@ -508,7 +508,7 @@ class SkillFlowConfig:
     environment_file: str = ""                               # beside the repo's YAML, as the YAML writes it
     environment_path: str = field(default="", init=False)    # set by the loader: the file's absolute path
     # Each rule a mapping of conditions (labels, types, priorities, branch_exists, mr_in_ticket), base and optional
-    # branch: the first that matches gives a run's base (orchestrator/skillflow/base_rules.py).
+    # branch and mr_names: the first that matches gives a run's base (orchestrator/skillflow/base_rules.py).
     base_rules: list[dict] = field(default_factory=list)
 
 

@@ -13,7 +13,7 @@ import logging
 import os
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -24,7 +24,7 @@ from config.skill_forge import clone_target
 from health.validators import host_git_identity, identity_missing
 from integrations.base.tracker import TrackerInterface
 from orchestrator.reviewer.service import _where, utcnow
-from orchestrator.skillflow.base_rules import BaseNotOnForge, choose_base, mr_link
+from orchestrator.skillflow.base_rules import BaseNotOnForge, BaseRefused, choose_base, mr_link, refusal
 from orchestrator.skillflow.build_slot import SLOTTED_BASH_TIMEOUTS, BuildSlotServer, build_tools, hook_command
 from orchestrator.skillflow.chat import SendError, SkillChat
 from orchestrator.skillflow.checkout import CheckoutError, SkillCheckout
@@ -69,6 +69,8 @@ MAX_DEFERRALS = 3
 WORKING = ("running", "gates")      # no reply takes a run in these states: the runner alone saves it
 _DEFERRED_TOO_OFTEN = f"deferred {MAX_DEFERRALS} times (usage limit or claude login)"
 _INTERRUPTED = "daemon restarted"
+# A run's base, as the base rules chose it, and the sha of origin/<base> at its prepare.
+_BASE_FACTS = ("base_branch", "base_reason", "branch_name", "base_sha")
 
 
 @dataclass(frozen=True)
@@ -383,9 +385,12 @@ class SkillRunner(PublishSteps, ReviewSteps):
             self._store.claim(run.id, (run.state,), self._stamp(), run.state, **changes)
 
     async def _work(self, repo: SkillRepo, run: SkillRun) -> None:
-        """The work phase: a run without a session is prepared; then a turn, and what its end means."""
+        """The work phase: a run without a session is prepared, one with a session has its base checked; then a turn,
+        and what its end means."""
         if not run.session_id:
             await self._prepare(repo, run)
+        else:
+            await self._check_base(repo, run)
         cold_if_failed = run.cut and not run.session_started
         prompt, resume = self._prompt(repo, run)
         outcome = await self._turn(repo, run, prompt, resume)
@@ -401,8 +406,13 @@ class SkillRunner(PublishSteps, ReviewSteps):
         Cleave skill its own copy of the plugin and read the host facts; then give the run its session. A failure
         stops the run with none of it kept but the base: Approve prepares again. While another run of the repo is
         at work its session reads and runs git in the checkout: the base is fetched, the checkout not moved (the
-        ticket's worktree starts from origin/<base> all the same). In a repo with base rules a run without a base
-        has one chosen once the branches are fetched, before the move, and the operator is told which and why."""
+        ticket's worktree starts from origin/<base> all the same). The checkout moves to the default branch only,
+        whatever the run's base: that is the worktree's. In a repo with base rules a run without a base has one
+        chosen from the branches the fetch brought, and the operator is told which and why. A base kept from an
+        earlier prepare that Cleave would not choose now (gone from the forge, or no plain branch name) is chosen
+        again; in a repo without base rules now, the run goes back to the default branch. A run whose base is not
+        the default branch keeps the sha of origin/<base> as fetched: the commit check wants the change built on
+        it."""
         checkout, flow, key = repo.checkout, repo.cfg.skill_flow, run.ticket_id
         busy = any(self._jobs[run_id][1].scope == run.scope
                    for run_id in self._in_checkout if run_id != run.id and run_id in self._jobs)
@@ -410,12 +420,21 @@ class SkillRunner(PublishSteps, ReviewSteps):
         # session, which starts once this prepare and the host facts are done.
         self._in_checkout.add(run.id)
         try:
-            chosen = bool(flow.base_rules) and "base_branch" not in run.facts
-            if chosen:
-                await checkout.prepare(move=False)   # the rules read the branches on the forge
-                run.facts = {**run.facts, **await self._choose_base(repo, run)}
+            await checkout.prepare(move=not busy)
+            stale = await self._stale_base(repo, run)
+            kept = {name: value for name, value in run.facts.items() if name not in _BASE_FACTS}
+            if flow.base_rules and (stale or "base_branch" not in run.facts):
+                # The stored base goes only once a choice stands: a failed one keeps it, and the next says why.
+                facts = await self._choose_base(repo, run)
+                run.facts = {**kept, **facts, "base_reason": stale + facts["base_reason"]}
                 await self._say(run, base_line(run))
-            await checkout.prepare(self._base(repo, run), move=not busy, fetch=not chosen)
+            elif stale:
+                told = {"base_branch": checkout.base_branch, "base_reason": f"{stale}the repo has no base rules"}
+                await self._say(run, base_line(replace(run, facts={**kept, **told})))
+                run.facts = kept
+            run.facts = {name: value for name, value in run.facts.items() if name != "base_sha"}
+            if (base := self._base(repo, run)) != checkout.base_branch:
+                run.facts = {**run.facts, "base_sha": await checkout.fetched_sha(base)}
             if missing := checkout.missing_files(flow.required_files):
                 raise Stop(f"required file missing in the skill checkout: {', '.join(missing)}")
             await self._env(repo)
@@ -455,24 +474,78 @@ class SkillRunner(PublishSteps, ReviewSteps):
 
     async def _choose_base(self, repo: SkillRepo, run: SkillRun) -> dict[str, str]:
         """The run's base facts by the repo's base rules: base_branch, base_reason, and branch_name when the rule
-        fixes it. A tracker or forge error, or a matched base not on the forge, stops the run."""
+        fixes it. A tracker or forge error, a matched base not on the forge, or a base or branch name that is not a
+        plain branch name, stops the run."""
         tracker = self._tracker_for(repo.project_id)
         if tracker is None:
             raise Stop("base branch not chosen: skill_flow.base_rules need the project's tracker")
-        key, vcs = run.ticket_id, repo.cfg.vcs
+        key, vcs, rules = run.ticket_id, repo.cfg.vcs, repo.cfg.skill_flow.base_rules
         try:
+            ticket = await tracker.get_ticket(key)
+            # Only mr_in_ticket reads the comments.
+            comments = await tracker.get_comments(key) if any(rule.get("mr_in_ticket") for rule in rules) else []
+            # The branches the ticket's runs worked on and pushed: an MR from one is Cleave's own.
+            own = {name for other in self._store.runs_for_ticket(run.scope, key)
+                   for name in (other.branch, other.push_branch) if name}
             base = await choose_base(
-                repo.cfg.skill_flow.base_rules, key=key, default=repo.checkout.base_branch,
-                ticket=await tracker.get_ticket(key), comments=await tracker.get_comments(key),
+                rules, key=key, default=repo.checkout.base_branch, ticket=ticket, comments=comments,
                 on_forge=repo.checkout.on_forge, open_mr_branch=repo.vcs.open_pr_source_branch,
-                link=mr_link(clone_target(vcs, repo.cfg.git)[0], vcs.provider))
+                link=mr_link(clone_target(vcs, repo.cfg.git)[0], vcs.provider), own_branches=own)
         except BaseNotOnForge as e:
             raise Stop(f"base branch not found: {e}") from None
+        except BaseRefused as e:
+            raise Stop(f"base branch refused: {e}") from None
         except Exception as e:  # noqa: BLE001 - whatever the tracker or forge raises, as for the host facts
             # The class only: a tracker's or forge's text is not Cleave's.
             raise Stop(f"base branch not chosen: {type(e).__name__}") from None
         facts = {"base_branch": base.branch, "base_reason": base.reason}
         return {**facts, "branch_name": base.branch_name} if base.branch_name else facts
+
+    async def _stale_base(self, repo: SkillRepo, run: SkillRun) -> str:
+        """Why the run's stored base is not kept, as the start of the next base reason; "" when it is kept or there is
+        none. A base or branch name Cleave would not choose now (stored before it checked them), or a base gone from
+        the forge. A refused name is not repeated: the reason reaches the prompt, the PR and Telegram. Raises
+        CheckoutError when the refs are not read."""
+        stored, branch_name = run.facts.get("base_branch", ""), run.facts.get("branch_name", "")
+        if stored and refusal(stored):
+            return "the stored base is not a plain branch name; "
+        if branch_name and refusal(branch_name):
+            return "the stored branch name is not a plain branch name; "
+        if branch_name and branch_name in (stored, repo.checkout.base_branch):
+            return f"the stored branch name is {'its base' if branch_name == stored else 'the default branch'}; "
+        if stored and not await repo.checkout.on_forge(stored):
+            return f"{stored} is gone from the forge; "
+        return ""
+
+    def _refused_base(self, run: SkillRun) -> str:
+        """The stop reason of a run whose stored base or branch name is not a plain branch name (stored before Cleave
+        checked them), once it has its session: both reach the gate commands or the prompt. "" when there is none."""
+        for name in (run.facts.get("base_branch", ""), run.facts.get("branch_name", "")):
+            if name and (refused := refusal(name)):
+                return f"base branch refused: {refused}"
+        return ""
+
+    async def _check_base(self, repo: SkillRepo, run: SkillRun) -> None:
+        """Stop a run that has its session, before its next turn or reader, whose stored base or branch name is not a
+        plain branch name, or whose base is gone from the forge: none of it reaches a prompt, and no paid turn runs
+        only to stop after it. Raises Stop."""
+        if refused := self._refused_base(run):
+            raise Stop(refused)
+        try:
+            gone = await self._base_gone(repo, run)
+        except CheckoutError as e:
+            raise Stop(str(e)) from None
+        if gone:
+            raise Stop(gone)
+
+    async def _base_gone(self, repo: SkillRepo, run: SkillRun) -> str:
+        """Why a run with its session cannot go on: its base chosen by the rules is gone from the forge since (at the
+        last fetch), and its change can no longer be read against it, nor opened into it; "" when it is there.
+        Raises CheckoutError when the refs are not read."""
+        base = run.facts.get("base_branch")
+        if base and not await repo.checkout.on_forge(base):
+            return f"base branch {base} is gone from the forge: Drop the run and take the ticket again"
+        return ""
 
     def _base(self, repo: SkillRepo, run: SkillRun) -> str:
         """The run's base: chosen by the repo's base rules; a run of a repo without them, or stored before them, has
@@ -493,7 +566,7 @@ class SkillRunner(PublishSteps, ReviewSteps):
     def _first_prompt(self, repo: SkillRepo, run: SkillRun) -> str:
         facts = HostFacts(self._base(repo, run), self._notes_rel(repo, run),
                           run.facts.get("other_branches", []), run.facts.get("other_prs", []),
-                          run.facts.get("base_reason", ""), run.facts.get("branch_name", ""))
+                          run.facts.get("base_reason", ""), run.facts.get("branch_name", ""), repo.checkout.base_branch)
         return first_prompt(run, repo.cfg.skill_flow, facts)
 
     async def _turn(self, repo: SkillRepo, run: SkillRun, prompt: str, resume: bool) -> TurnOutcome:
@@ -608,6 +681,10 @@ class SkillRunner(PublishSteps, ReviewSteps):
             return
         try:
             worktree = self._worktree(repo, run)
+            if refused := self._refused_base(run):
+                raise Stop(refused)
+            if gone := await self._base_gone(repo, run):
+                raise Stop(gone)
             changed = await repo.checkout.has_change(worktree, self._base(repo, run))
         except CheckoutError as e:
             raise Stop(f"worktree state not read: {e}") from None

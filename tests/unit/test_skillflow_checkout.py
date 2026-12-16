@@ -780,7 +780,7 @@ async def test_the_calls_that_move_the_checkout_take_turns(tmp_path, monkeypatch
     co = SkillCheckout(tmp_path / "checkout", "file:///x", "develop", "tok")
     held, entered = asyncio.Event(), []
 
-    async def prepare(base, move, fetch):
+    async def prepare(move):
         entered.append("prepare")
         await held.wait()
         return "sha"
@@ -815,26 +815,10 @@ async def test_prepare_without_a_move_fetches_and_leaves_the_checkout_where_it_i
 
 # --- a run's own base (skill_flow.base_rules) ---
 
-async def test_prepare_moves_to_the_runs_base(repo):
-    _, work, co = repo
-    commit_and_push_branch(work, "stage.txt", "stage")
-    sha = git("rev-parse", "HEAD", cwd=work)
-    assert await co.prepare("stage") == sha
-    assert git("rev-parse", "HEAD", cwd=co.path) == sha and (co.path / "stage.txt").exists()
-
-async def test_prepare_without_a_fetch_only_moves(repo):
-    _, work, co = repo
-    await co.prepare()
-    commit_and_push_branch(work, "stage.txt", "stage")
-    with pytest.raises(CheckoutError, match="origin/stage"):
-        await co.prepare("stage", fetch=False)       # not fetched yet
-    await co.prepare(move=False)
-    assert await co.prepare("stage", fetch=False) == git("rev-parse", "HEAD", cwd=work)
-
 async def test_the_change_is_read_against_the_runs_base(repo):
     _, work, co = repo
     commit_and_push_branch(work, "stage.txt", "stage")
-    await co.prepare("stage")
+    await co.prepare()
     wt = co.worktree(".claude/worktrees/ACME-1")
     git("worktree", "add", "--no-track", "-b", "ACME-1-fix", str(wt), "origin/stage", cwd=co.path)
     assert "no commit" in (await co.commit_state(wt, "stage"))[1]
@@ -843,6 +827,89 @@ async def test_the_change_is_read_against_the_runs_base(repo):
     (wt / "fix.txt").write_text("fix"); git("add", ".", cwd=wt); commit(wt, "fix")
     assert await co.commit_state(wt, "stage") == ("ACME-1-fix", "")
     assert await co.changed_files(wt, "stage") == ["fix.txt"]
+
+def fixed_in(co, key, start=None):
+    """A worktree of ACME-<key>-fix with one commit, from `start`; None: from the checkout's HEAD (on develop), as
+    `git worktree add -b` without a start point makes it."""
+    wt = co.worktree(f".claude/worktrees/ACME-{key}")
+    git("worktree", "add", *(["--no-track"] if start else []), "-b", f"ACME-{key}-fix", str(wt),
+        *([start] if start else []), cwd=co.path)
+    (wt / "fix.txt").write_text("fix"); git("add", ".", cwd=wt); commit(wt, "fix")
+    return wt
+
+NOT_ON_STAGE = "the change is not built on origin/stage: start the worktree from origin/stage"
+
+async def test_a_change_built_on_the_runs_base_has_no_base_problem(repo):
+    _, work, co = repo
+    commit_and_push_branch(work, "stage.txt", "stage")
+    await co.prepare()
+    stage = await co.fetched_sha("stage")
+    assert stage == git("rev-parse", "HEAD", cwd=work)
+    assert await co.base_problem(fixed_in(co, 1, "origin/stage"), "stage", stage) == ""
+
+async def test_a_change_from_the_default_branch_is_not_built_on_a_base_ahead_of_it(repo):
+    _, work, co = repo
+    commit_and_push_branch(work, "stage.txt", "stage")
+    await co.prepare()
+    assert await co.base_problem(fixed_in(co, 1), "stage", await co.fetched_sha("stage")) == NOT_ON_STAGE
+
+async def test_a_change_from_the_default_branch_carries_its_commits_into_a_base_behind_it(repo):
+    # stage cut from develop at D0; develop moved on to D1. A worktree from develop holds D0 (HEAD..D0 is empty),
+    # but its PR into stage would carry D1.
+    _, work, co = repo
+    git("push", "origin", "HEAD:refs/heads/stage", cwd=work)
+    commit_and_push(work, "d1.txt")
+    await co.prepare()
+    stage = await co.fetched_sha("stage")
+    assert await co.base_problem(fixed_in(co, 1, "origin/stage"), "stage", stage) == ""
+    assert await co.base_problem(fixed_in(co, 2), "stage", stage) == (
+        "the change holds commits of origin/develop that origin/stage lacks: start the worktree from origin/stage")
+
+async def test_a_base_rewritten_since_the_prepare(repo):
+    # The base force-pushed (its MR rebased) after the run kept its sha: a worktree on the new tip is built on it.
+    _, work, co = repo
+    commit_and_push_branch(work, "stage.txt", "stage")
+    await co.prepare()
+    kept = await co.fetched_sha("stage")
+    on_old = fixed_in(co, 3, kept)
+    develop = git("rev-parse", "origin/develop", cwd=work)
+    rewritten = git("-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", f"{kept}^{{tree}}", "-p", develop,
+                    "-m", "stage, rebased", cwd=work)
+    git("push", "--force", "origin", f"{rewritten}:refs/heads/stage", cwd=work)
+    await co.prepare(move=False)
+    assert await co.base_problem(fixed_in(co, 1, "origin/stage"), "stage", kept) == ""
+    rewritten_note = (f"{NOT_ON_STAGE} (origin/stage may have been rewritten since the run started; Drop and take the "
+                      "ticket again if so)")
+    assert await co.base_problem(fixed_in(co, 2), "stage", kept) == rewritten_note
+    # Built on the base as it was: its PR would carry the commits the rewrite dropped.
+    assert await co.base_problem(on_old, "stage", kept) == rewritten_note
+
+async def test_a_base_force_pushed_back_since_the_prepare(repo):
+    # S1, then S2 kept at the prepare; the base forced back to S1. A worktree on S2 holds S1 too, but its PR would carry
+    # S2, which the base dropped.
+    _, work, co = repo
+    commit_and_push_branch(work, "stage.txt", "stage")
+    s1 = git("rev-parse", "HEAD", cwd=work)
+    commit_and_push_branch(work, "stage2.txt", "stage")
+    await co.prepare()
+    kept = await co.fetched_sha("stage")
+    on_kept = fixed_in(co, 1, kept)
+    git("push", "--force", "origin", f"{s1}:refs/heads/stage", cwd=work)
+    await co.prepare(move=False)
+    assert await co.base_problem(on_kept, "stage", kept) == (
+        f"{NOT_ON_STAGE} (origin/stage may have been rewritten since the run started; Drop and take the ticket again "
+        "if so)")
+    assert await co.base_problem(fixed_in(co, 2, "origin/stage"), "stage", kept) == ""
+
+async def test_a_base_that_only_moved_on_since_the_prepare(repo):
+    _, work, co = repo
+    commit_and_push_branch(work, "stage.txt", "stage")
+    await co.prepare()
+    kept = await co.fetched_sha("stage")
+    commit_and_push_branch(work, "stage2.txt", "stage")       # a fast-forward of the base
+    await co.prepare(move=False)
+    assert await co.base_problem(fixed_in(co, 1, kept), "stage", kept) == ""
+    assert await co.base_problem(fixed_in(co, 2), "stage", kept) == NOT_ON_STAGE
 
 async def test_push_refuses_the_runs_base_and_the_default_branch(repo, monkeypatch):
     _, _, co = repo

@@ -22,6 +22,7 @@ import yaml
 
 logger = logging.getLogger(__name__)
 
+from config.branch_name import not_plain
 from config.environment_file import environment_problem
 from config.host_os import SUPPORTED_OS
 from config.url_host import UNREADABLE, url_host
@@ -1104,18 +1105,20 @@ def _parse_skill_flow(
         if posixpath.normpath(skill_flow.notes_dir) != "ai_instructions/{key}":
             raise fail(f"skill_flow.notes_dir must be 'ai_instructions/{{key}}' when a skill is Cleave's "
                        f"(got {skill_flow.notes_dir!r})", "skill_flow.notes_dir")
-    _check_base_rules(skill_flow.base_rules, fail)
+    _check_base_rules(skill_flow.base_rules, vcs.default_branch, fail, file_path)
     if environment:
         skill_flow.environment_path = str(environment_path)
     return ticket_flow, skill_flow, True
 
 
-_RULE_KEYS = ("labels", "types", "priorities", "branch_exists", "mr_in_ticket", "base", "branch")
+_RULE_KEYS = ("labels", "types", "priorities", "branch_exists", "mr_in_ticket", "base", "branch", "mr_names")
 
 
-def _check_base_rules(rules, fail) -> None:
-    """skill_flow.base_rules: a list of rules, each with a condition and a base, and only the placeholders Cleave
-    fills where it fills them."""
+def _check_base_rules(rules, default_branch: str, fail, file_path: str) -> None:
+    """skill_flow.base_rules: a list of rules, each with a condition and a base, only the placeholders Cleave fills
+    where it fills them, and plain branch names once filled (orchestrator/skillflow/base_rules.py checks them again
+    with the values a run fills in). An mr_in_ticket rule without mr_names is told in the log: it reads no bare
+    MR-<n>."""
     if not isinstance(rules, list):
         raise fail("skill_flow.base_rules must be a list of rules", "skill_flow.base_rules")
     for i, rule in enumerate(rules):
@@ -1134,11 +1137,19 @@ def _check_base_rules(rules, fail) -> None:
             # A bare string would be matched character by character.
             if not (isinstance(value, list) and value and all(isinstance(v, str) and v for v in value)):
                 raise fail(f"{where}.{name} must be a list of names", f"{where}.{name}")
-        if rule.get("mr_in_ticket", True) is not True:
-            raise fail(f"{where}.mr_in_ticket must be true (got {rule['mr_in_ticket']!r})", f"{where}.mr_in_ticket")
+        for name in ("mr_in_ticket", "mr_names"):
+            if rule.get(name, True) is not True:
+                raise fail(f"{where}.{name} must be true (got {rule[name]!r})", f"{where}.{name}")
+        if "mr_names" in rule and "mr_in_ticket" not in rule:
+            raise fail(f"{where}.mr_names is read only with mr_in_ticket: true", f"{where}.mr_names")
         for name in ("branch_exists", "branch"):
             if name in rule and not (isinstance(rule[name], str) and rule[name].strip()):
                 raise fail(f"{where}.{name} must be a branch name", f"{where}.{name}")
+        if rule.get("branch") == rule["base"]:
+            raise fail(f"{where}.branch must not be its base: Cleave never pushes a run's base", f"{where}.branch")
+        if rule.get("branch") == default_branch:
+            raise fail(f"{where}.branch must not be vcs.default_branch ({default_branch!r}): Cleave never pushes it",
+                       f"{where}.branch")
         filled = {"base": {"key", "mr_branch"} if "mr_in_ticket" in rule else {"key"},
                   "branch_exists": {"key"}, "branch": {"key"}}
         for name, names in filled.items():
@@ -1148,6 +1159,14 @@ def _check_base_rules(rules, fail) -> None:
                 if (name, placeholder) == ("base", "mr_branch"):
                     raise fail(f"{where}.base: {{mr_branch}} is filled only with mr_in_ticket", f"{where}.base")
                 raise fail(f"{where}.{name}: unknown placeholder {{{placeholder}}}", f"{where}.{name}")
+            # Filled with plain stand-ins for a ticket key and an MR's branch.
+            value = rule.get(name, "")
+            if value and (why := not_plain(value.replace("{key}", "ACME-1").replace("{mr_branch}", "mr-branch"))):
+                raise fail(f"{where}.{name} is not a plain branch name once filled ({why}): {value!r}",
+                           f"{where}.{name}")
+        if "mr_in_ticket" in rule and "mr_names" not in rule:
+            logger.warning("Config %s: %s reads only links to this repo's MRs: a bare MR-<n> is not matched without "
+                           "mr_names: true", file_path, where)
 
 
 def _load_repo_config(repo_path: Path, project_config: ProjectConfig, global_defaults_raw: dict, *,

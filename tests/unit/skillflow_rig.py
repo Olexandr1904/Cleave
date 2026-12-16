@@ -24,6 +24,7 @@ SCOPE = "acme/app"
 CHAT_ID = "-100"
 TOKEN = "ghp_not_a_real_token"     # the checkout's forge token, as its redact() masks it
 PR_URL = "https://github.com/acme/app/pull/5"
+BASE_SHA = "c" * 40                # what FakeCheckout answers for a fetched branch
 
 
 class Clock:
@@ -43,7 +44,8 @@ class FakeCheckout:
     `under_slot` names every other git call made while it was. `states` are commit_state's answers in order, the
     last one standing for every later check; `sha` is the worktree's HEAD; `forge_branches` are on the forge (none,
     so a run's own branch is never refused as someone else's); `pushed_shas` are the commits push was given.
-    `prepared` holds each prepare's (base, move, fetch); `bases` each other call's (name, base) that takes one."""
+    `bases` holds each call's (name, base) that takes one. A fetched branch's sha is BASE_SHA; `off_base` is
+    base_problem's answer."""
     base_branch = "develop"
 
     def __init__(self, path, slot):
@@ -54,12 +56,11 @@ class FakeCheckout:
         self.states, self.files, self.push_errors, self.remove_answer = [], [], [], ""
         self.worktree_errors, self.on_remove, self.under_slot = {}, None, []
         self.sha, self.forge_branches, self.pushed_shas = "b" * 40, set(), []
-        self.prepared, self.bases = [], []
+        self.bases, self.off_base = [], ""
         path.mkdir(parents=True)
 
-    async def prepare(self, base="", *, move=True, fetch=True):
+    async def prepare(self, *, move=True):
         self.calls.append("prepare" if move else "prepare without a move")
-        self.prepared.append((base, move, fetch))
         self.slot_during_prepare = self.slot.locked()
         if self.prepare_error:
             raise self.prepare_error
@@ -105,6 +106,14 @@ class FakeCheckout:
     async def on_forge(self, branch):
         self._git(("on_forge", branch))
         return branch in self.forge_branches
+
+    async def fetched_sha(self, branch):
+        self._git(("fetched_sha", branch))
+        return BASE_SHA
+
+    async def base_problem(self, worktree, base, sha):
+        self._git(("base_problem", base, sha))
+        return self.off_base
 
     async def changed_files(self, worktree, base=""):
         self._git("changed_files")
@@ -163,11 +172,13 @@ class FakeVcs:
 
 class FakeTracker:
     """The project's tracker: records each move and comment made; with `fail_transition` set a move raises.
-    `ticket` and `ticket_comments` are what it reads back (`read_error` raises instead); `reads` counts the reads."""
+    `ticket` and `ticket_comments` are what it reads back (`read_error` raises instead); `reads` counts the ticket's
+    reads, `comment_reads` its comments'."""
 
     def __init__(self):
         self.transitions, self.comments, self.fail_transition = [], [], False
         self.ticket, self.ticket_comments, self.read_error, self.reads = None, [], None, 0
+        self.comment_reads = 0
 
     async def get_ticket(self, ticket_id):
         self.reads += 1
@@ -176,6 +187,7 @@ class FakeTracker:
         return self.ticket
 
     async def get_comments(self, ticket_id):
+        self.comment_reads += 1
         return list(self.ticket_comments)
 
     async def transition_ticket(self, ticket_id, status):

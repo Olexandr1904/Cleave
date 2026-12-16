@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 
 import pytest
@@ -323,6 +324,7 @@ def test_base_rules_load(tmp_path):
     rules = [{"labels": ["FeatureTest"], "base": "feature/{key}", "branch": "{key}"},
              {"branch_exists": "feature/{key}", "base": "feature/{key}", "branch": "{key}"},
              {"mr_in_ticket": True, "base": "{mr_branch}"},
+             {"mr_in_ticket": True, "mr_names": True, "base": "{mr_branch}"},
              {"types": ["Bug", "Sub-bug"], "priorities": ["Urgent", "Blocker"], "base": "stage"}]
     assert load_repo(tmp_path, {"skill_flow": {**VALID, "base_rules": rules}}).skill_flow.base_rules == rules
 
@@ -343,8 +345,33 @@ def test_base_rules_load(tmp_path):
     ([{"mr_in_ticket": True, "base": "stage", "branch": "{mr_branch}"}],
      "skill_flow.base_rules[0].branch: unknown placeholder {mr_branch}"),
     ([{"labels": ["X"], "base": "stage"}, {"labels": ["X"]}], "skill_flow.base_rules[1] needs a base"),
+    ([{"mr_in_ticket": True, "mr_names": "yes", "base": "stage"}], "skill_flow.base_rules[0].mr_names must be true"),
+    ([{"labels": ["X"], "mr_names": True, "base": "stage"}],
+     "skill_flow.base_rules[0].mr_names is read only with mr_in_ticket: true"),
+    ([{"labels": ["X"], "base": "feature/{key}", "branch": "feature/{key}"}],
+     "skill_flow.base_rules[0].branch must not be its base: Cleave never pushes a run's base"),
+    ([{"labels": ["X"], "base": "release/{key};x"}],
+     ("skill_flow.base_rules[0].base is not a plain branch name once filled (only letters, digits, '.', '_', '/' and "
+      "'-' are taken): 'release/{key};x'")),
+    ([{"mr_in_ticket": True, "base": "{mr_branch}/"}],
+     "skill_flow.base_rules[0].base is not a plain branch name once filled (it ends with '/'): '{mr_branch}/'"),
+    ([{"labels": ["X"], "base": "stage", "branch": "-{key}"}],
+     "skill_flow.base_rules[0].branch is not a plain branch name once filled (it starts with '-'): '-{key}'"),
+    ([{"branch_exists": "feature//{key}", "base": "stage"}],
+     "skill_flow.base_rules[0].branch_exists is not a plain branch name once filled (it holds '//')"),
+    ([{"labels": ["X"], "base": "stage", "branch": "develop"}],
+     "skill_flow.base_rules[0].branch must not be vcs.default_branch ('develop'): Cleave never pushes it"),
 ])
 def test_a_malformed_base_rule_is_refused(tmp_path, rules, message):
     with pytest.raises(ConfigError) as e:
         load_repo(tmp_path, {"skill_flow": {**VALID, "base_rules": rules}})
     assert message in str(e.value) and e.value.field.startswith("skill_flow.base_rules")
+
+def test_an_mr_rule_without_mr_names_is_told_at_load(tmp_path, caplog):
+    rules = [{"mr_in_ticket": True, "base": "{mr_branch}"}, {"labels": ["X"], "base": "stage"},
+             {"mr_in_ticket": True, "mr_names": True, "base": "{mr_branch}"}]
+    with caplog.at_level(logging.WARNING, logger="config.config_loader"):
+        load_repo(tmp_path, {"skill_flow": {**VALID, "base_rules": rules}})
+    told = [r.getMessage() for r in caplog.records if "mr_names" in r.getMessage()]
+    assert len(told) == 1 and "skill_flow.base_rules[0]" in told[0] and "r1.yaml" in told[0]
+    assert "a bare MR-<n> is not matched without mr_names: true" in told[0]

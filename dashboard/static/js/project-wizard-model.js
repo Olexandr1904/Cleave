@@ -151,6 +151,17 @@ export function repoFromPath(path) {
   return { repo_id: repoSlug(name), repo_display_name: name };
 }
 
+// The form on `provider` (withProvider), its repo id and repo name taken again from the path that forge shows: the
+// other forge's path may name another repo, or none; their errors in `errors` (the step's), which were the other
+// path's, are dropped. Every change of the forge goes through it (the radio, the mode, the organization chosen).
+export function setProvider(form, provider, errors = {}) {
+  Object.assign(form.vcs, withProvider(form.vcs, provider));
+  const v = form.vcs;
+  Object.assign(form.identity, repoFromPath(v.provider === 'gitlab' ? v.gitlab.project_path : v.github.repo));
+  delete errors['identity.repo_id'];
+  delete errors['identity.repo_display_name'];
+}
+
 // The host of a URL, never its user or password.
 function hostOf(url) {
   try {

@@ -276,7 +276,7 @@ function chooseMode(mode, projectId = state.projects[0]?.id || '') {
   f.mode = mode;
   f.identity.project_id = mode === 'add_repo' ? projectId : '';
   if (mode === 'add_repo') {
-    Object.assign(f.vcs, M.withProvider(f.vcs, M.startingProvider(state.projects, projectId, f.vcs.provider)));
+    M.setProvider(f, M.startingProvider(state.projects, projectId, f.vcs.provider), state.errors);
   }
   f.identity.display_name = '';
   state.projectIdTyped = false;
@@ -322,7 +322,7 @@ function renderProject(body) {
     if (!id.project_id && state.projects.length) id.project_id = state.projects[0].id;
     const select = el('select', { onchange: ev => {
       id.project_id = ev.target.value;
-      Object.assign(f.vcs, M.withProvider(f.vcs, M.startingProvider(state.projects, id.project_id, f.vcs.provider)));
+      M.setProvider(f, M.startingProvider(state.projects, id.project_id, f.vcs.provider), state.errors);
       f.vcs.token_from_repo = '';
       state.checked.repo = false;
       showTitle();
@@ -603,7 +603,7 @@ function renderRepo(body) {
   const changed = setter => value => { setter(value); invalidateRepo(); };
   const providerRadio = (value, text) => el('label', { class: 'wizard-choice' },
     el('input', { type: 'radio', name: 'vcs-provider', value, checked: v.provider === value, onchange: () => {
-      Object.assign(v, M.withProvider(v, value));
+      M.setProvider(f, value, state.errors);
       v.token_from_repo = '';
       invalidateRepo();
       render();

@@ -205,6 +205,31 @@ test('withProvider: the forge set, GitLab\'s URL filled with https://gitlab.com 
   assert.equal(github.gitlab.url, '', 'GitHub fills no GitLab URL');
 });
 
+test('setProvider: the repo id and name follow the path of the forge now chosen', () => {
+  const form = W.emptyForm();
+  form.vcs.github.repo = 'sample-app';
+  Object.assign(form.identity, W.repoFromPath(form.vcs.github.repo));   // as typed on GitHub
+  form.vcs.gitlab.project_path = 'team/Other_App';
+  W.setProvider(form, 'gitlab');
+  assert.equal(form.vcs.provider, 'gitlab');
+  assert.equal(form.vcs.gitlab.url, 'https://gitlab.com', 'as withProvider');
+  assert.deepEqual(W.buildPayload(form).identity,
+    { project_id: '', display_name: '', repo_id: 'other-app', repo_display_name: 'Other_App' });
+  W.setProvider(form, 'github');
+  assert.deepEqual([form.identity.repo_id, form.identity.repo_display_name], ['sample-app', 'sample-app']);
+  form.vcs.gitlab.project_path = '';
+  W.setProvider(form, 'gitlab');
+  assert.deepEqual([form.identity.repo_id, form.identity.repo_display_name], ['', ''], 'no path, no repo');
+});
+
+test('setProvider: the errors of the repo id and name, which were the other path\'s, go', () => {
+  const errors = { 'identity.repo_id': 'Repo id taken', 'identity.repo_display_name': 'Too long',
+    'vcs.token': 'Token refused' };
+  W.setProvider(W.emptyForm(), 'gitlab', errors);
+  assert.deepEqual(errors, { 'vcs.token': 'Token refused' });
+  W.setProvider(W.emptyForm(), 'github');     // no errors given: none to drop
+});
+
 test('buildPayload: a label-free organization sends no tracker_label', () => {
   const fresh = newProjectForm();
   fresh.tracker.jira.trigger_labels = [];

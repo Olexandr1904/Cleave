@@ -28,7 +28,7 @@ from orchestrator.skillflow.base_rules import BaseNotOnForge, BaseRefused, choos
 from orchestrator.skillflow.build_slot import SLOTTED_BASH_TIMEOUTS, BuildSlotServer, build_tools, hook_command
 from orchestrator.skillflow.chat import SendError, SkillChat
 from orchestrator.skillflow.checkout import CheckoutError, SkillCheckout
-from orchestrator.skillflow.gates import gate_commands
+from orchestrator.skillflow.gates import BaseRuns, gate_commands
 from orchestrator.skillflow.messages import (
     WROTE_CODE,
     base_line,
@@ -151,6 +151,8 @@ class SkillRunner(PublishSteps, ReviewSteps):
         # The runs whose job took them from deferred and that have ended no turn ok since: the operator already
         # knows of their wait.
         self._from_deferred: set[str] = set()
+        # Each gate command's run on a base commit, shared by the runs on that base (gates.BaseRuns).
+        self._base_runs = BaseRuns()
 
     def wake(self) -> None:
         self._woken.set()

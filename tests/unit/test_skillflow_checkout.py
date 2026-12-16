@@ -917,3 +917,52 @@ async def test_push_refuses_the_runs_base_and_the_default_branch(repo, monkeypat
         await co.push("stage", "0" * 40, "stage")
     with pytest.raises(CheckoutError, match=r"^develop is the base branch, which Cleave never pushes$"):
         await co.push("develop", "0" * 40, "stage")
+
+# --- base-aware gates: the base a failing gate runs on ---
+
+async def test_merge_base_is_where_the_branch_left_the_base(repo):
+    _, work, co = repo
+    fork = await co.prepare()
+    wt = add_worktree(co); (wt / "fix.txt").write_text("fix"); git("add", ".", cwd=wt); commit(wt, "fix")
+    commit_and_push(work, "later.txt")
+    await co.prepare(move=False)                         # origin/develop moved on since the branch left it
+    assert await co.merge_base(wt) == fork
+
+async def test_merge_base_is_read_against_the_runs_base(repo):
+    _, work, co = repo
+    develop = git("rev-parse", "HEAD", cwd=work)
+    commit_and_push_branch(work, "stage.txt", "stage")
+    await co.prepare()
+    stage = await co.fetched_sha("stage")
+    wt = fixed_in(co, 1, "origin/stage")
+    assert await co.merge_base(wt, "stage") == stage and await co.merge_base(wt) == develop != stage
+
+async def test_a_base_worktree_is_the_commit_with_the_required_files_it_lacks_and_is_removed(repo):
+    _, work, co = repo
+    fork = await co.prepare()
+    (co.path / "local.properties").write_text("sdk.dir=/sdk\n")
+    (co.path / "docs" / "process.md").write_text("changed in the checkout\n")
+    commit_and_push(work, "later.txt"); await co.prepare(move=False)
+    async with co.base_worktree(fork, ["local.properties", "docs/process.md", "missing.txt"]) as base:
+        assert git("rev-parse", "HEAD", cwd=base) == fork and git("branch", "--show-current", cwd=base) == ""
+        assert (base / "local.properties").read_text() == "sdk.dir=/sdk\n"
+        assert (base / "docs" / "process.md").read_text() == "# Process\n" and not (base / "later.txt").exists()
+        assert base.parent == co.path.parent / "checkout.base" and str(base) in git("worktree", "list", cwd=co.path)
+        (base / "build").mkdir(); (base / "build" / "out.txt").write_text("x"); (base / "README").write_text("x")
+    assert not base.exists() and str(base) not in git("worktree", "list", cwd=co.path)
+
+async def test_a_base_worktree_is_removed_when_its_block_raises(repo):
+    _, _, co = repo
+    fork = await co.prepare()
+    with pytest.raises(RuntimeError, match="gate broke"):
+        async with co.base_worktree(fork, []) as base:
+            raise RuntimeError("gate broke")
+    assert not base.exists() and str(base) not in git("worktree", "list", cwd=co.path)
+
+async def test_a_base_worktree_that_cannot_be_made_is_a_checkout_error_and_leaves_nothing(repo):
+    _, _, co = repo
+    await co.prepare()
+    with pytest.raises(CheckoutError, match="git worktree add failed"):
+        async with co.base_worktree("0" * 40, []):
+            pass
+    assert list((co.path.parent / "checkout.base").iterdir()) == []

@@ -4,12 +4,13 @@ do the work is the skill's own."""
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from config.schemas import REVIEW_SKILL, SkillFlowConfig, is_cleave_skill
 from orchestrator.quality_gates import GateResult
-from orchestrator.skillflow.gates import FAKE_TESTS
+from orchestrator.skillflow.gates import FAKE_TESTS, OnBase
 from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.planreview import REVIEW_FILE
 
@@ -137,12 +138,38 @@ def commit_prompt(description: Path) -> str:
             f"`{description}`. Answer with one line when done.")
 
 
-def fix_prompt(failures: list[GateResult], description: Path) -> str:
-    """`description`: the absolute path of the PR description file."""
-    blocks = [f"{f.name}: `{f.command}` exited {f.exit_code}\n{_fenced(f.output_tail.rstrip())}" for f in failures]
+def fix_prompt(failures: list[GateResult], description: Path, bases: Mapping[str, OnBase] | None = None) -> str:
+    """`description`: the absolute path of the PR description file. `bases`: each failing gate's command run on the
+    base too, by gate name (a gate it lacks was not run there)."""
+    bases = bases or {}
+    blocks = [_failure(f, bases.get(f.name)) for f in failures]
+    on_base = any(f.name in bases and not bases[f.name].passed for f in failures)
+    base_rule = (" A gate that fails on the base too cannot pass here: for it, fix only what this change adds, run "
+                 "its command until nothing else is left, and leave the base's own failures as they are."
+                 if on_base else "")
     return ("Cleave's gates failed on the committed change:\n\n" + "\n\n".join(blocks) + "\n\n"
-            f"{_fix_instruction(failures)} Update `{description}` if what it says changed. "
+            f"{_fix_instruction(failures)}{base_rule} Update `{description}` if what it says changed. "
             "Do not push. Answer with one line when done.")
+
+
+def _failure(failure: GateResult, base: OnBase | None) -> str:
+    """The failing gate's block: its output's end, or, where its findings were compared with the base's, the new
+    ones and the base's own."""
+    head = f"{failure.name}: `{failure.command}` exited {failure.exit_code}"
+    output = _fenced(failure.output_tail.rstrip())
+    if base is None or base.passed:
+        return f"{head}\n{output}"
+    if not base.compared:
+        return (f"{head}\n{output}\nThe same command fails on the base too (`{base.sha}`), and Cleave could not "
+                "tell which of these failures are the base's.")
+    return (f"{head}, and the same command fails on the base too (`{base.sha}`). Cleave compared their findings.\n"
+            f"What this change adds, to fix:\n{_fenced(_lines(base.new))}\n"
+            f"What the base already has, which is not this change's: leave it as it is.\n"
+            f"{_fenced(_lines(base.known))}")
+
+
+def _lines(items: tuple) -> str:
+    return "\n".join(map(str, items))
 
 
 def _fix_instruction(failures: list[GateResult]) -> str:

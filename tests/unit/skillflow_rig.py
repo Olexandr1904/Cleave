@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 from types import SimpleNamespace
@@ -45,7 +46,9 @@ class FakeCheckout:
     last one standing for every later check; `sha` is the worktree's HEAD; `forge_branches` are on the forge (none,
     so a run's own branch is never refused as someone else's); `pushed_shas` are the commits push was given.
     `bases` holds each call's (name, base) that takes one. A fetched branch's sha is BASE_SHA; `off_base` is
-    base_problem's answer."""
+    base_problem's answer. merge_base answers `merge_bases` by base, else "a" * 40. base_worktree makes a real
+    directory under `path`'s parent holding `base_files` (name: text), and with `base_error` set raises it instead;
+    `base_dirs` are the directories it made, each removed when its block ends."""
     base_branch = "develop"
 
     def __init__(self, path, slot):
@@ -57,6 +60,7 @@ class FakeCheckout:
         self.worktree_errors, self.on_remove, self.under_slot = {}, None, []
         self.sha, self.forge_branches, self.pushed_shas = "b" * 40, set(), []
         self.bases, self.off_base = [], ""
+        self.base_files, self.base_error, self.base_dirs, self.merge_bases = {}, None, [], {}
         path.mkdir(parents=True)
 
     async def prepare(self, *, move=True):
@@ -123,6 +127,26 @@ class FakeCheckout:
     async def head(self, worktree):
         self._git("head")
         return self.sha
+
+    async def merge_base(self, worktree, base=""):
+        self._git("merge_base")
+        self.bases.append(("merge_base", base))
+        return self.merge_bases.get(base, "a" * 40)
+
+    @asynccontextmanager
+    async def base_worktree(self, sha, required):
+        self._git(("base_worktree", sha))
+        if self.base_error:
+            raise self.base_error
+        base = self.path.parent / f"base-{len(self.base_dirs)}"
+        base.mkdir()
+        self.base_dirs.append(base)
+        for name, text in self.base_files.items():
+            (base / name).write_text(text)
+        try:
+            yield base
+        finally:
+            shutil.rmtree(base)
 
     async def push(self, branch, sha, base=""):
         self._git(("push", branch))

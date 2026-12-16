@@ -55,6 +55,8 @@ class SkillRun:
     needs_user: bool = False
     branch: str = ""
     gated_sha: str = ""   # the commit the gates passed: the only one the push sends
+    # The gates that failed on gated_sha as they fail on the base (gates.inherited_record): the PR records them.
+    inherited: list[dict] = field(default_factory=list)
     pushed: bool = False  # a push of the branch landed: never cleared, whatever the run does next
     # The branch of the last push started, saved before git runs: a push that raised or was cut by a restart may
     # have reached the forge all the same.

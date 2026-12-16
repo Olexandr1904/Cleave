@@ -947,3 +947,158 @@ async def test_a_standalone_run_on_a_reviewed_repo_leaves_its_pr_to_reviewer_mod
     rig.runner._repos[SCOPE] = replace(rig.repo, reviewed=True)
     await rig.go()
     assert "Next: reviewer mode takes the PR from here" in rig.notifier.sent[-1].text
+
+
+# --- base-aware gates: a failure the base already has does not block the ticket ---
+
+CARD = "app/src/main/java/com/acme/shop/ui/HeaderCard.kt"
+DEBT = (f"{CARD}:428:34: Argument should be on a separate line (unless all arguments can fit a single line) "
+            f"[ArgumentListWrapping]\n"
+            f'{CARD}:428:122: Missing newline before ")" [ArgumentListWrapping]\n'
+            f"{CARD}:428:1: Exceeded max line length (120) [MaximumLineLength]\n")
+NEW = "app/src/main/java/com/acme/shop/Login.kt:7:1: Exceeded max line length (120) [MaximumLineLength]\n"
+# detekt as a lint gate prints it: each line of findings.txt with the absolute path it ran in
+LINT = {"lint": 'if [ -s findings.txt ]; then sed "s|^|$(pwd)/|" findings.txt; exit 1; fi'}
+MOVED = DEBT.replace(":428:", ":431:")                # the same findings, three lines further down
+BASE = "a" * 40
+
+
+def lint_debt(rig, head=DEBT, base=MOVED):
+    """findings.txt in the ticket's worktree and in each base worktree the run makes."""
+    (rig.worktree / "findings.txt").write_text(head)
+    rig.checkout.base_files = {"findings.txt": base}
+
+async def test_a_failure_the_base_has_too_reaches_the_push_with_no_fix_turn(tmp_path):
+    rig = ready(tmp_path, gates=LINT); lint_debt(rig)
+    run = await rig.go()
+    assert (run.state, len(rig.llm.calls), pushes(rig)) == ("pr_open", 2, 1)
+    assert run.inherited == [{"gate": "lint", "command": LINT["lint"], "base": BASE, "findings": [
+        (f"{CARD}: Argument should be on a separate line (unless all arguments can fit a single line) "
+         f"[ArgumentListWrapping]"),
+        f'{CARD}: Missing newline before ")" [ArgumentListWrapping]',
+        f"{CARD}: Exceeded max line length (120) [MaximumLineLength]"]}]
+    body = rig.vcs.opened[0][1]
+    assert body.startswith("d\n\n## Gates that fail on the base too\n\n") and f"on the base {BASE}:" in body
+    assert f"\n    {CARD}: Exceeded max line length (120) [MaximumLineLength]" in body
+    message = rig.notifier.sent[-1].text
+    assert "— PR opened" in message and "Gates: lint fails as on the base" in message
+    assert f"lint fails on the base {BASE[:12]} too" in message and f'{CARD}: Missing newline before ")"' in message
+    assert len(rig.checkout.base_dirs) == 1 and not rig.checkout.base_dirs[0].exists()
+
+async def test_a_new_finding_goes_back_alone_and_the_bases_are_named_to_be_left(tmp_path):
+    rig = ready(tmp_path, texts=[FIXED, "Committed.", "Fixed."], gates=LINT); lint_debt(rig, DEBT + NEW, DEBT)
+    rig.llm.after_call[2] = lambda: (rig.worktree / "findings.txt").write_text(DEBT)
+    run = await rig.go()
+    fix = rig.llm.calls[2]["prompt"]
+    new, known = fix.split("What the base already has")
+    assert "Login.kt: Exceeded max line length (120) [MaximumLineLength]" in new and CARD not in new
+    assert CARD in known and "Login.kt" not in known and ":428:" not in fix
+    assert f"fails on the base too (`{BASE}`)" in fix and "leave the base's own failures as they are" in fix
+    assert (run.state, run.gate_round, len(rig.checkout.base_dirs)) == ("pr_open", 1, 1)
+    assert [record["gate"] for record in run.inherited] == ["lint"]
+
+async def test_a_failure_the_base_has_too_that_cannot_be_read_still_goes_back_and_says_so(tmp_path):
+    rig = ready(tmp_path, texts=[FIXED, "Committed.", "Tried."], gates={"test": "echo something broke; exit 1"},
+                gate_rounds=1)
+    run = await rig.go()
+    assert (run.state, run.reason, pushes(rig)) == ("stopped", "gates still failing after 1 rounds: test", 0)
+    fix = rig.llm.calls[2]["prompt"]
+    assert "something broke" in fix and f"The same command fails on the base too (`{BASE}`)" in fix
+    assert run.inherited == [] and len(rig.checkout.base_dirs) == 1
+
+async def test_a_failure_the_base_does_not_have_goes_back_as_before(tmp_path):
+    rig = ready(tmp_path, texts=[FIXED, "Committed.", "Fixed."], gates=LINT); lint_debt(rig, NEW, "")
+    rig.llm.after_call[2] = lambda: (rig.worktree / "findings.txt").unlink()
+    run = await rig.go()
+    fix = rig.llm.calls[2]["prompt"]
+    assert "Login.kt:7:1: Exceeded max line length" in fix and "on the base" not in fix
+    assert (run.state, run.inherited) == ("pr_open", []) and "Gates: lint ok" in rig.notifier.sent[-1].text
+
+async def test_the_fake_tests_check_and_a_gate_that_could_not_run_never_run_on_the_base(tmp_path):
+    rig = ready(tmp_path, gates={"test": "exit 127"}, gate_rounds=0)
+    test = rig.worktree / "app" / "src" / "test" / "LoginTest.kt"
+    test.parent.mkdir(parents=True)
+    test.write_text('val source = File("app/src/main/java/Login.kt").readText()\n')
+    rig.checkout.files = ["app/src/test/LoginTest.kt"]
+    run = await rig.go()
+    assert (run.state, run.reason) == ("stopped", "gates still failing after 0 rounds: test, fake-tests")
+    assert "merge_base" not in rig.checkout.calls and rig.checkout.base_dirs == []
+
+async def test_with_base_aware_gates_off_no_gate_runs_on_the_base(tmp_path):
+    rig = ready(tmp_path, gates=LINT, gate_rounds=0); lint_debt(rig)
+    rig.repo.cfg.skill_flow.base_aware_gates = False
+    run = await rig.go()
+    assert (run.state, run.reason) == ("stopped", "gates still failing after 0 rounds: lint")
+    assert "merge_base" not in rig.checkout.calls and rig.checkout.base_dirs == []
+
+@pytest.mark.parametrize("where", ["merge_base", "base_worktree"])
+async def test_a_base_that_cannot_be_checked_leaves_the_gate_failing_as_it_is(tmp_path, caplog, where):
+    rig = ready(tmp_path, gates=LINT, gate_rounds=0); lint_debt(rig)
+    if where == "merge_base":
+        rig.checkout.merge_base = raising(CheckoutError("git merge-base failed: fatal: bad object"))
+    else:
+        rig.checkout.base_error = CheckoutError("git worktree add failed: fatal: no space left")
+    with caplog.at_level(logging.WARNING):
+        run = await rig.go()
+    assert (run.state, run.reason) == ("stopped", "gates still failing after 0 rounds: lint")
+    assert "fatal: bad object" in caplog.text or "fatal: no space left" in caplog.text
+
+async def test_a_gate_that_could_not_run_on_the_base_is_tried_there_again_next_round(tmp_path):
+    rig = ready(tmp_path, texts=[FIXED, "Committed.", "Tried."],
+                gates={"lint": 'if [ -f base.txt ]; then exit 124; fi; echo broke; exit 1'}, gate_rounds=1)
+    rig.checkout.base_files = {"base.txt": ""}
+    run = await rig.go()
+    assert (run.state, len(rig.checkout.base_dirs)) == ("stopped", 2)
+    assert "on the base" not in rig.llm.calls[2]["prompt"]
+
+async def test_the_bases_command_holds_the_slot_and_its_worktree_does_not(tmp_path, monkeypatch):
+    rig = ready(tmp_path, gates=LINT); lint_debt(rig)
+    real, seen = publish_module.run_gate, []
+
+    async def spy(worktree, *args, **kwargs):
+        seen.append((worktree, rig.slot.locked()))
+        return await real(worktree, *args, **kwargs)
+
+    monkeypatch.setattr(publish_module, "run_gate", spy)
+    run = await rig.go()
+    assert run.state == "pr_open" and seen == [(rig.checkout.base_dirs[0], True)]
+    assert ("base_worktree", BASE) in rig.checkout.calls and rig.checkout.under_slot == []
+
+async def test_a_push_retry_still_records_the_inherited_failure(tmp_path):
+    rig = ready(tmp_path, gates=LINT); lint_debt(rig)
+    rig.checkout.push_errors = [CheckoutError("push rejected: non-fast-forward")]
+    run = await rig.go()
+    rig.store.claim(run.id, ("stopped",), NOW, "queued")
+    run = await rig.go()
+    assert run.state == "pr_open" and "Gates: lint fails as on the base" in rig.notifier.sent[-1].text
+    assert CARD in rig.vcs.opened[0][1] and len(rig.checkout.base_dirs) == 1
+
+async def test_the_record_is_kept_whole_when_the_description_is_cut(tmp_path):
+    rig = ready(tmp_path, gates=LINT); lint_debt(rig); rig.write_description("d" * 70000)
+    await rig.go()
+    body = rig.vcs.opened[0][1]
+    assert len(body) == 60000 and body.endswith(f"{CARD}: Exceeded max line length (120) [MaximumLineLength]")
+
+async def test_real_git_a_failure_develop_already_has_is_published_with_its_record(tmp_path):
+    rig, co, bare = real_rig(tmp_path, [FIXED, "Committed."], gates=LINT)
+    work = tmp_path / "work"
+    (work / "findings.txt").write_text(DEBT)
+    git("add", ".", cwd=work); commit(work, "lint debt"); git("push", "origin", "HEAD:develop", cwd=work)
+    develop = git("rev-parse", "HEAD", cwd=work)
+    wt = co.worktree("worktrees/ACME-1")
+
+    def session_works():
+        git("worktree", "add", "--no-track", "-b", "ACME-1-fix", str(wt), "origin/develop", cwd=co.path)
+        (wt / "fix.txt").write_text("fix")
+
+    def session_commits():
+        git("add", ".", cwd=wt); commit(wt, "ACME-1: fix")
+        (co.path / "ai_instructions" / "ACME-1" / "PR_DESCRIPTION.md").write_text("d")
+
+    rig.llm.after_call[0], rig.llm.after_call[1] = session_works, session_commits
+    run = await rig.go()
+    assert (run.state, len(rig.llm.calls), run.inherited[0]["base"]) == ("pr_open", 2, develop)
+    assert git("rev-parse", "refs/heads/ACME-1-fix", cwd=bare) == git("rev-parse", "HEAD", cwd=wt)
+    assert f"on the base {develop}:" in rig.vcs.opened[0][1]
+    assert list((tmp_path / "checkout.base").iterdir()) == [] and str(tmp_path / "checkout.base") not in git(
+        "worktree", "list", cwd=co.path)

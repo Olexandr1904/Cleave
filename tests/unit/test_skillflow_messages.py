@@ -428,3 +428,26 @@ def test_in_ukrainian_the_findings_block_counts_in_ukrainian_and_marks_the_title
         block = review_findings(TITLES[:1], {}, Path("/n/R.md"))
     assert block.startswith("Рев'ю плану: 1 зауваження")
     assert marked_texts(block) == [TITLES[0]]
+
+
+# --- base-aware gates: the PR message records a gate that fails as on the base ---
+
+CARD = "app/src/main/java/com/acme/shop/ui/HeaderCard.kt"
+INHERITED = replace(RUN, inherited=[{"gate": "lint", "command": "./gradlew detekt", "base": "a" * 40,
+                                     "findings": [f"{CARD}: Rule {n} broken [R{n}]" for n in range(12)]}])
+LINT_FAILED = [GateResult("test", "t", 0, True, ""), GateResult("lint", "./gradlew detekt", 1, True, "")]
+
+def test_the_pr_message_shows_a_gate_that_fails_as_on_the_base_with_its_first_findings():
+    lines = pr_message(INHERITED, LINT_FAILED).splitlines()
+    start = lines.index("Gates: test ok, lint fails as on the base")
+    assert lines[start + 1] == ("lint fails on the base aaaaaaaaaaaa too; what the base already has, not this "
+                                "change's (12 findings):")
+    assert lines[start + 2:start + 13] == [f"{CARD}: Rule {n} broken [R{n}]" for n in range(10)] + ["… and 2 more"]
+    assert pr_message(INHERITED, [GateResult("lint", "./gradlew detekt", 0, True, "")]).count(
+        "lint fails as on the base") == 1                           # a push retry's gates, all passed as configured
+
+def test_the_pr_message_of_an_inherited_gate_in_ukrainian():
+    with telegram_language("uk"):
+        text = pr_message(INHERITED, LINT_FAILED)
+    assert "Перевірки: test ok, lint падає, як і на базі" in text and "(12 зауважень):" in text
+    assert f"{CARD}: Rule 0 broken [R0]" in text and "… і ще 2" in text

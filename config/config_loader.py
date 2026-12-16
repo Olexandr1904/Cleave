@@ -1063,9 +1063,9 @@ def _parse_skill_flow(
         # bool is an int subclass; `true` is never a count.
         if not isinstance(value, int) or isinstance(value, bool) or value < least:
             raise fail(f"skill_flow.{name} must be an integer of at least {least}", f"skill_flow.{name}")
-    if not isinstance(skill_flow.plan_review, bool):
-        raise fail(f"skill_flow.plan_review must be true or false (got {skill_flow.plan_review!r})",
-                   "skill_flow.plan_review")
+    for name in ("plan_review", "base_aware_gates"):
+        if not isinstance(value := getattr(skill_flow, name), bool):
+            raise fail(f"skill_flow.{name} must be true or false (got {value!r})", f"skill_flow.{name}")
     if not isinstance(skill_flow.build_env, list):
         raise fail("skill_flow.build_env must be a list of environment variable names", "skill_flow.build_env")
     for name in skill_flow.build_env:

@@ -329,3 +329,24 @@ async def test_a_base_gone_stops_the_commit_step_before_its_turn(tmp_path):
     run = await rig.go()
     assert run.state == "stopped" and rig.llm.calls == []
     assert run.reason == "base branch stage is gone from the forge: Drop the run and take the ticket again"
+
+# --- base-aware gates: a failing gate runs on the run's own base ---
+
+DEBT = "app/src/main/java/com/acme/shop/ui/HeaderCard.kt:428:1: Exceeded max line length (120) [MaximumLineLength]\n"
+LINT = {"lint": 'test -n "{base}" && if [ -s findings.txt ]; then sed "s|^|$(pwd)/|" findings.txt; exit 1; fi'}
+ON_FEATURE, ON_DEVELOP = "c" * 40, "a" * 40
+
+async def test_a_failing_gate_is_compared_with_the_runs_own_base(tmp_path):
+    rig = ready(tmp_path, [FEATURE], gates=LINT, labels=["feature-test"])
+    rig.checkout.merge_bases = {"feature/ACME-1": ON_FEATURE, "develop": ON_DEVELOP}
+    (rig.worktree / "findings.txt").write_text(DEBT)
+    rig.checkout.base_files = {"findings.txt": DEBT}
+    run = await rig.go()
+    assert (run.state, len(rig.llm.calls)) == ("pr_open", 2)
+    assert ("merge_base", "feature/ACME-1") in rig.checkout.bases
+    assert ("base_worktree", ON_FEATURE) in rig.checkout.calls and ("base_worktree", ON_DEVELOP) not in rig.checkout.calls
+    [record] = run.inherited
+    assert (record["base"], record["command"]) == (ON_FEATURE, LINT["lint"].replace("{base}", "feature/ACME-1"))
+    _, body, _, target, _ = rig.vcs.opened[0]
+    assert target == "feature/ACME-1" and body.startswith(f"Base branch: `feature/ACME-1` ({REASON})\n\n")
+    assert f"on the base {ON_FEATURE}:" in body

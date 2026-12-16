@@ -34,6 +34,10 @@ TEXTS: dict[str, str] = {
     "Check the ticket and make only the write that is missing: Cleave does not try them again.":
         "Перевірте тікет і зробіть лише той запис, якого бракує: Cleave їх не повторює.",
     "Gates: {results}": "Перевірки: {results}",
+    "{gate} fails as on the base": "{gate} падає, як і на базі",
+    "{gate} fails on the base {sha} too; what the base already has, not this change's ({findings}):":
+        "{gate} падає і на базі {sha}; це вже є на базі, а не від цієї зміни ({findings}):",
+    "… and {n} more": "… і ще {n}",
     "none configured": "не налаштовано",
     "Next: reviewer mode takes the PR from here; its turns come to the reviewer chat.":
         "Далі цим PR займається режим рев'юера; його черги приходять у чат рев'юера.",

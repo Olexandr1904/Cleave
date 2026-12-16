@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import re
 import shutil
-from contextlib import suppress
+import tempfile
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from enum import Enum
 from itertools import islice, takewhile
 from pathlib import Path
@@ -105,8 +107,8 @@ class SkillCheckout:
     alternates; token-less local calls move refs between the two. The token lives only in those two calls'
     environment, never in a config file, and the origin URL in .git/config is left as the operator set it.
 
-    Runs of several tickets work at once: the git calls that move the checkout or its refs, or remake the courier
-    (prepare, push, remove_worktree), take turns under one lock."""
+    Runs of several tickets work at once: the git calls that move the checkout or its refs, remake the courier, or
+    add or remove a worktree (prepare, push, remove_worktree, base_worktree), take turns under one lock."""
 
     def __init__(self, path: Path, url: str, base_branch: str, token: str, timeout: float = 300.0, *,
                  auth_user: str = "x-access-token"):
@@ -253,6 +255,41 @@ class SkillCheckout:
         out = await self._git("diff", ["diff", "--name-only", "-z",
                                        f"refs/remotes/origin/{base or self.base_branch}...HEAD"], worktree)
         return [rel for rel in out.split("\0") if rel]
+
+    async def merge_base(self, worktree: Path, base: str = "") -> str:
+        """The commit the worktree's branch left origin/<base> at; base_branch when `base` is ""."""
+        args = ["merge-base", "HEAD", f"refs/remotes/origin/{base or self.base_branch}"]
+        return (await self._git("merge-base", args, worktree)).strip()
+
+    @asynccontextmanager
+    async def base_worktree(self, sha: str, required: list[str]) -> AsyncIterator[Path]:
+        """A worktree of the commit `sha`, detached, in <path>.base beside the checkout, with each of `required`
+        that the commit lacks copied in from the checkout (a local build properties file, say); removed when the
+        block ends, also when it raises. Its removal is forced: the worktree is Cleave's own, and a build leaves
+        files in it."""
+        root = self.path.parent / (self.path.name + ".base")
+        try:
+            root.mkdir(exist_ok=True)
+            path = Path(tempfile.mkdtemp(prefix=f"{sha[:12]}-", dir=root))
+        except OSError as e:
+            raise CheckoutError(f"no base worktree can be made in {root}: {e}"[:_REASON_LIMIT]) from None
+        try:
+            async with self._lock:
+                await self._git("worktree add", ["worktree", "add", "--detach", str(path), f"{sha}^{{commit}}"],
+                                self.path)
+            try:
+                for rel in required:
+                    if (self.path / rel).is_file() and not (path / rel).exists():
+                        (path / rel).parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(self.path / rel, path / rel)
+            except OSError as e:
+                raise CheckoutError(f"the base worktree did not get its files: {e}"[:_REASON_LIMIT]) from None
+            yield path
+        finally:
+            async with self._lock:
+                with suppress(CheckoutError):
+                    await self._git("worktree remove", ["worktree", "remove", "--force", str(path)], self.path)
+            shutil.rmtree(path, ignore_errors=True)
 
     async def push(self, branch: str, sha: str, base: str = "") -> None:
         """Push the commit `sha` to the branch of the same name; a remote that moved on rejects it. The commit, not

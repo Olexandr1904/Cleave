@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 from config.schemas import SkillFlowConfig
 from orchestrator.quality_gates import GateResult
+from orchestrator.skillflow.gates import Finding, OnBase
 from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.prompts import (CONTINUE, CUT_PREFIX, DESCRIPTION_FILE, END_RULE, STOP_LINE, HostFacts,
                                             commit_prompt, first_prompt, fix_prompt, reader_prompt, resume_prompt,
@@ -272,3 +273,27 @@ def test_a_rule_chosen_base_says_the_checkout_holds_the_default_branch():
 def test_the_reader_is_told_the_checkout_holds_the_default_branch():
     assert f"\n- {CHECKOUT_NOTE}.\n" in reader(base_branch="feature/ACME-1", default_branch="develop")
     assert "The checkout's working tree" not in reader(default_branch="develop")
+
+# --- base-aware gates: a failing gate's command run on the base too ---
+
+LINT = GateResult("lint", "./gradlew detekt", 1, True, "/wt/app/A.kt:3:1: Exceeded max line length (120) [MaxLine]")
+SHA = "a" * 40
+KNOWN, NEW = Finding("app/B.kt", "Too long", "LongMethod"), Finding("app/A.kt", "Exceeded max line length (120)",
+                                                                    "MaxLine")
+BASE_RULE = "A gate that fails on the base too cannot pass here"
+
+def test_a_gate_whose_findings_were_compared_lists_the_new_ones_and_the_bases_to_leave():
+    text = fix_prompt([LINT], DESCRIPTION, {"lint": OnBase(SHA, False, compared=True, new=(NEW,), known=(KNOWN,))})
+    assert (f"lint: `./gradlew detekt` exited 1, and the same command fails on the base too (`{SHA}`). Cleave "
+            f"compared their findings.\nWhat this change adds, to fix:\n```\n{NEW}\n```\nWhat the base already has, "
+            f"which is not this change's: leave it as it is.\n```\n{KNOWN}\n```\n") in text
+    assert "/wt/app/A.kt:3:1" not in text and BASE_RULE in text
+
+def test_a_gate_the_base_fails_without_readable_findings_keeps_its_output_and_says_so():
+    text = fix_prompt([LINT], DESCRIPTION, {"lint": OnBase(SHA, False)})
+    assert "/wt/app/A.kt:3:1" in text and BASE_RULE in text
+    assert f"The same command fails on the base too (`{SHA}`), and Cleave could not tell which" in text
+
+def test_a_gate_the_base_passes_is_asked_for_as_before():
+    assert fix_prompt([LINT], DESCRIPTION, {"lint": OnBase(SHA, True)}) == fix_prompt([LINT], DESCRIPTION)
+    assert BASE_RULE not in fix_prompt([LINT, TEST], DESCRIPTION, {"lint": OnBase(SHA, True)})

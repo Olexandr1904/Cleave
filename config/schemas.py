@@ -505,6 +505,7 @@ class SkillFlowConfig:
     effort: str = ""
     timeout_seconds: int = 14400
     plan_review: bool = True                                 # a reader checks a run's plan before its stop
+    base_aware_gates: bool = True                            # a failing gate's command runs on the base too
     environment_file: str = ""                               # beside the repo's YAML, as the YAML writes it
     environment_path: str = field(default="", init=False)    # set by the loader: the file's absolute path
     # Each rule a mapping of conditions (labels, types, priorities, branch_exists, mr_in_ticket), base and optional

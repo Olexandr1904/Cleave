@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +39,9 @@ class GateResult:
     exit_code: int
     hard_gate: bool
     output_tail: str
+    # The whole output, of which output_tail is the end, for the skill flow's findings (skillflow/gates.py); ""
+    # where it was not kept.
+    output: str = field(default="", repr=False)
 
     @property
     def passed(self) -> bool:

@@ -58,10 +58,13 @@ class GitHubAdapter(VCSInterface):
     def _repo_path(self) -> str:
         return f"/repos/{self._owner}/{self._repo}"
 
-    async def _request(self, method: str, path: str, *, missing_ok: bool = False, **kwargs: Any) -> dict | list | None:
-        """Make an HTTP request with retries. `missing_ok`: a 404 answers None at once, neither retried nor logged."""
+    async def _request(self, method: str, path: str, *, missing_ok: bool = False, retry: bool = True,
+                       **kwargs: Any) -> dict | list | None:
+        """Make an HTTP request with retries. `missing_ok`: a 404 answers None at once, neither retried nor logged.
+        Not `retry`: sent once, for a write that must not land twice."""
         last_error = None
-        for attempt in range(MAX_RETRIES):
+        tries = MAX_RETRIES if retry else 1
+        for attempt in range(tries):
             try:
                 response = await self._client.request(method, path, **kwargs)
                 if missing_ok and response.status_code == 404:
@@ -80,7 +83,7 @@ class GitHubAdapter(VCSInterface):
                 last_error = e
                 if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403):
                     raise
-                if attempt < MAX_RETRIES - 1:
+                if attempt < tries - 1:
                     await asyncio.sleep(RETRY_BACKOFF[attempt])
                     logger.warning(
                         "GitHub request retry %d/%d for %s %s: %s",
@@ -92,8 +95,8 @@ class GitHubAdapter(VCSInterface):
         if isinstance(last_error, httpx.HTTPStatusError) and last_error.response is not None:
             body = last_error.response.text[:1500]
             logger.error(
-                "GitHub %s %s failed after %d retries → %d: %s",
-                method, path, MAX_RETRIES, last_error.response.status_code, body[:500],
+                "GitHub %s %s failed after %d tries → %d: %s",
+                method, path, tries, last_error.response.status_code, body[:500],
             )
             raise RuntimeError(
                 f"GitHub {method} {path} → {last_error.response.status_code}: {body[:500]}"
@@ -416,9 +419,10 @@ class GitHubAdapter(VCSInterface):
         )
 
     async def comment_on_pr(self, pr_number: int, body: str) -> None:
-        """Post a conversation comment on a PR."""
+        """Post a conversation comment on a PR. Sent once: a comment whose answer was lost (a timeout, a 5xx) may
+        stand, and a second POST would post it twice."""
         await self._request(
-            "POST", f"{self._repo_path}/issues/{pr_number}/comments", json={"body": body},
+            "POST", f"{self._repo_path}/issues/{pr_number}/comments", json={"body": body}, retry=False,
         )
 
     async def close(self) -> None:

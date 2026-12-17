@@ -80,6 +80,10 @@ class VCSInterface(ABC):
         """Mark a PR review comment thread as resolved."""
 
     @abstractmethod
+    async def comment_on_pr(self, pr_number: int, body: str) -> None:
+        """Post a top-level comment on a PR (a merge request note on GitLab)."""
+
+    @abstractmethod
     async def check_pr_status(self, pr_number: int) -> PRStatus:
         """Check whether all CI checks are passing."""
 

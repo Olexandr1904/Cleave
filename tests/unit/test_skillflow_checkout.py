@@ -1,11 +1,11 @@
 # tests/unit/test_skillflow_checkout.py
 from __future__ import annotations
-import asyncio, base64, shutil, subprocess
+import asyncio, base64, logging, shutil, subprocess
 from pathlib import Path
 import pytest
 from integrations.base.ticket_key import carries_key
 from orchestrator.reviewer.commands import CommandResult, run_command
-from orchestrator.skillflow.checkout import CheckoutError, SkillCheckout
+from orchestrator.skillflow.checkout import _BASES_MARK, CheckoutError, SkillCheckout
 
 def git(*args, cwd=None):
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
@@ -917,3 +917,286 @@ async def test_push_refuses_the_runs_base_and_the_default_branch(repo, monkeypat
         await co.push("stage", "0" * 40, "stage")
     with pytest.raises(CheckoutError, match=r"^develop is the base branch, which Cleave never pushes$"):
         await co.push("develop", "0" * 40, "stage")
+
+# --- base-aware gates: the base a failing gate runs on ---
+
+async def test_merge_base_is_where_the_branch_left_the_base(repo):
+    _, work, co = repo
+    fork = await co.prepare()
+    wt = add_worktree(co); (wt / "fix.txt").write_text("fix"); git("add", ".", cwd=wt); commit(wt, "fix")
+    commit_and_push(work, "later.txt")
+    await co.prepare(move=False)                         # origin/develop moved on since the branch left it
+    assert await co.merge_base(wt) == fork
+
+async def test_merge_base_is_read_against_the_runs_base(repo):
+    _, work, co = repo
+    develop = git("rev-parse", "HEAD", cwd=work)
+    commit_and_push_branch(work, "stage.txt", "stage")
+    await co.prepare()
+    stage = await co.fetched_sha("stage")
+    wt = fixed_in(co, 1, "origin/stage")
+    assert await co.merge_base(wt, "stage") == stage and await co.merge_base(wt) == develop != stage
+
+async def test_a_base_worktree_is_the_commit_with_the_required_files_it_lacks_and_is_removed(repo):
+    _, work, co = repo
+    fork = await co.prepare()
+    (co.path / "local.properties").write_text("sdk.dir=/sdk\n")
+    (co.path / "docs" / "process.md").write_text("changed in the checkout\n")
+    commit_and_push(work, "later.txt"); await co.prepare(move=False)
+    async with co.base_worktree(fork, ["local.properties", "docs/process.md", "missing.txt"]) as base:
+        assert git("rev-parse", "HEAD", cwd=base) == fork and git("branch", "--show-current", cwd=base) == ""
+        assert (base / "local.properties").read_text() == "sdk.dir=/sdk\n"
+        assert (base / "docs" / "process.md").read_text() == "# Process\n" and not (base / "later.txt").exists()
+        assert base.parent == co.path.parent / "checkout.base" and str(base) in git("worktree", "list", cwd=co.path)
+        (base / "build").mkdir(); (base / "build" / "out.txt").write_text("x"); (base / "README").write_text("x")
+    assert not base.exists() and str(base) not in git("worktree", "list", cwd=co.path)
+
+async def test_a_base_worktree_is_removed_when_its_block_raises(repo):
+    _, _, co = repo
+    fork = await co.prepare()
+    with pytest.raises(RuntimeError, match="gate broke"):
+        async with co.base_worktree(fork, []) as base:
+            raise RuntimeError("gate broke")
+    assert not base.exists() and str(base) not in git("worktree", "list", cwd=co.path)
+
+async def test_a_base_worktree_that_cannot_be_made_is_a_checkout_error_and_leaves_nothing(repo):
+    _, _, co = repo
+    await co.prepare()
+    with pytest.raises(CheckoutError, match="git worktree add failed"):
+        async with co.base_worktree("0" * 40, []):
+            pass
+    assert [entry.name for entry in (co.path.parent / "checkout.base").iterdir()] == [_BASES_MARK]
+
+async def test_a_base_worktree_gets_a_required_directory_the_commit_lacks_with_its_symlinks_kept(repo):
+    _, _, co = repo
+    fork = await co.prepare()
+    keystore = co.path / "keystore"
+    (keystore / "old").mkdir(parents=True)
+    (keystore / "release.jks").write_bytes(b"\x00key"); (keystore / "old" / "debug.jks").write_text("debug")
+    (keystore / "current.jks").symlink_to("release.jks")
+    async with co.base_worktree(fork, ["keystore"]) as base:
+        assert (base / "keystore" / "release.jks").read_bytes() == b"\x00key"
+        assert (base / "keystore" / "old" / "debug.jks").read_text() == "debug"
+        assert (base / "keystore" / "current.jks").is_symlink()
+        assert (base / "keystore" / "current.jks").readlink() == Path("release.jks")
+
+async def test_a_base_worktree_is_deleted_in_a_thread_outside_the_lock_then_pruned(repo, monkeypatch):
+    import threading
+    _, _, co = repo
+    fork = await co.prepare()
+    real, seen = shutil.rmtree, []
+
+    def spy(path, *args, **kwargs):
+        seen.append((Path(path), threading.current_thread() is threading.main_thread(), co._lock.locked()))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr("orchestrator.skillflow.checkout.shutil.rmtree", spy)
+    async with co.base_worktree(fork, []) as base:
+        (base / "build").mkdir(); (base / "build" / "out.txt").write_text("x")
+    assert seen == [(base, False, False)]           # off the event loop, and no other git call waits for it
+    assert not base.exists() and str(base) not in git("worktree", "list", cwd=co.path)
+
+async def test_a_base_worktree_is_removed_even_when_taking_the_lock_is_cancelled(repo):
+    _, _, co = repo
+    fork = await co.prepare()
+    made = []
+
+    async def gate():
+        async with co.base_worktree(fork, []) as base:
+            made.append(base)
+            await co._lock.acquire()            # the lock is busy as the block ends: its prune waits for it
+
+    task = asyncio.create_task(gate())
+    for _ in range(300):
+        if made and not made[0].exists():
+            break
+        await asyncio.sleep(0.01)
+    assert made and not made[0].exists() and not task.done()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    co._lock.release()
+    assert str(made[0]) in git("worktree", "list", cwd=co.path)     # git's record of it, left for the sweep
+    await co.sweep_bases()
+    assert str(made[0]) not in git("worktree", "list", cwd=co.path)
+
+def leave_base_worktrees(co, fork):
+    """What a daemon stopped while gates ran on the base leaves in <checkout>.base, which a base worktree marked as
+    Cleave's: a worktree, and the record of one whose directory is gone."""
+    bases = co.path.parent / "checkout.base"
+    bases.mkdir(exist_ok=True); (bases / _BASES_MARK).write_text("")
+    left, gone = bases / f"{fork[:12]}-left1", bases / f"{fork[:12]}-gone1"
+    git("worktree", "add", "--detach", str(left), fork, cwd=co.path)
+    (left / "build").mkdir(); (left / "build" / "out.txt").write_text("x")
+    git("worktree", "add", "--detach", str(gone), fork, cwd=co.path)
+    shutil.rmtree(gone)
+    assert git("worktree", "list", cwd=co.path).count("checkout.base") == 2
+    return bases
+
+async def test_sweep_bases_removes_what_base_worktrees_left_and_their_records(repo):
+    _, _, co = repo
+    bases = leave_base_worktrees(co, await co.prepare())
+    (bases / "notes.txt").write_text("an operator's")       # no base worktree's name: not Cleave's to remove
+    await co.sweep_bases()
+    assert sorted(entry.name for entry in bases.iterdir()) == [_BASES_MARK, "notes.txt"]
+    assert "checkout.base" not in git("worktree", "list", cwd=co.path)
+
+async def test_prepare_sweeps_nothing_and_a_fresh_checkouts_prepare_leaves_a_base_worktree_in_use(repo):
+    _, _, co = repo
+    fork = await co.prepare()
+    bases = leave_base_worktrees(co, fork)
+    async with co.base_worktree(fork, []) as base:
+        # The setup's own SkillCheckout of the same clone, which knows nothing of this one's base runs.
+        await SkillCheckout(co.path, co._url, "develop", "tok").prepare()
+        await co.prepare(move=False)
+        assert base.exists() and str(base) in git("worktree", "list", cwd=co.path)
+    assert (bases / f"{fork[:12]}-left1").exists()          # only the daemon's runner sweeps
+
+async def test_sweep_bases_leaves_a_base_worktree_in_use_alone(repo):
+    _, _, co = repo
+    fork = await co.prepare()
+    async with co.base_worktree(fork, []) as base:
+        await co.sweep_bases()
+        assert base.exists() and str(base) in git("worktree", "list", cwd=co.path)
+    assert not base.exists()
+
+async def test_another_repos_checkout_at_the_base_worktrees_path_is_left_alone(repo, tmp_path, caplog):
+    # Repo "checkout.base" of the same project, cloned beside repo "checkout": not Cleave's base worktrees.
+    bare, _, co = repo
+    fork = await co.prepare()
+    other = tmp_path / "checkout.base"
+    git("clone", str(bare), str(other))
+    (other / f"{fork[:12]}-mine1").mkdir()
+    before = sorted(entry.name for entry in other.iterdir())
+    with caplog.at_level(logging.INFO, logger="orchestrator.skillflow.checkout"):
+        await co.sweep_bases(); await co.sweep_bases()
+    assert sorted(entry.name for entry in other.iterdir()) == before
+    assert caplog.text.count("not marked as Cleave's") == 1
+    with pytest.raises(CheckoutError, match="Cleave did not make"):
+        async with co.base_worktree(fork, []):
+            pass
+    assert sorted(entry.name for entry in other.iterdir()) == before
+
+async def test_sweep_bases_lists_under_the_lock_and_removes_in_a_thread_outside_it(repo, monkeypatch):
+    import threading
+    _, _, co = repo
+    fork = await co.prepare()
+    bases = leave_base_worktrees(co, fork)
+    real, seen = shutil.rmtree, []
+
+    def spy(path, *args, **kwargs):
+        seen.append((Path(path).name, threading.current_thread() is threading.main_thread(), co._lock.locked()))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr("orchestrator.skillflow.checkout.shutil.rmtree", spy)
+    await co.sweep_bases()
+    assert seen == [(f"{fork[:12]}-left1", False, False)]      # off the event loop, and no git call waits for it
+    assert [entry.name for entry in bases.iterdir()] == [_BASES_MARK]
+
+async def test_sweep_bases_never_raises_without_a_checkout(tmp_path):
+    missing = SkillCheckout(tmp_path / "missing", "file:///nowhere", "develop", "tok")
+    bases = tmp_path / "missing.base"
+    (bases / "aaaaaaaaaaaa-left1").mkdir(parents=True); (bases / _BASES_MARK).write_text("")
+    await missing.sweep_bases()                     # no checkout to prune in: its leftovers go all the same
+    assert [entry.name for entry in bases.iterdir()] == [_BASES_MARK]
+
+async def test_a_required_symlink_is_made_again_to_reach_what_it_reaches_from_the_checkout(repo):
+    _, _, co = repo
+    fork = await co.prepare()
+    (co.path.parent / "shared").mkdir(); (co.path.parent / "shared" / "local.properties").write_text("sdk.dir=/sdk")
+    (co.path / "local.properties").symlink_to("../shared/local.properties")     # relative, out of the repo's tree
+    (co.path / "keys").symlink_to(co.path.parent / "shared")                     # a directory's link, absolute
+    async with co.base_worktree(fork, ["local.properties", "keys"]) as base:
+        assert (base / "local.properties").is_symlink() and (base / "keys").is_symlink()
+        assert (base / "local.properties").readlink() == (co.path.parent / "shared" / "local.properties").resolve()
+        assert (base / "local.properties").read_text() == "sdk.dir=/sdk"
+        assert (base / "keys").readlink() == co.path.parent / "shared"            # as written
+
+async def test_a_repo_whose_gates_never_ran_on_the_base_gets_no_sweep(repo, monkeypatch):
+    _, _, co = repo
+    await co.prepare()
+    real, verbs = run_command, []
+
+    async def recording(argv, **kwargs):
+        verbs.append(argv[3:5])
+        return await real(argv, **kwargs)
+
+    monkeypatch.setattr("orchestrator.skillflow.checkout.run_command", recording)
+    await co.prepare(); await co.sweep_bases()
+    assert not [verb for verb in verbs if verb[:1] == ["worktree"]]
+
+async def test_a_locked_record_of_a_gone_base_worktree_is_unlocked_and_pruned_and_one_elsewhere_kept(repo, tmp_path):
+    _, _, co = repo
+    fork = await co.prepare()
+    bases = co.path.parent / "checkout.base"
+    bases.mkdir(); (bases / _BASES_MARK).write_text("")
+    inside, outside = bases / f"{fork[:12]}-lock1", tmp_path / "elsewhere"
+    for path in (inside, outside):      # as a `git worktree add` killed part-way leaves it: locked, its directory gone
+        git("worktree", "add", "--lock", "--detach", str(path), fork, cwd=co.path)
+        shutil.rmtree(path)
+    await co.sweep_bases()
+    listed = git("worktree", "list", cwd=co.path)
+    assert str(inside) not in listed and str(outside) in listed
+
+async def test_a_base_worktree_locked_while_in_use_is_still_pruned_when_its_block_ends(repo):
+    _, _, co = repo
+    fork = await co.prepare()
+    async with co.base_worktree(fork, []) as base:
+        git("worktree", "lock", str(base), cwd=co.path)
+    assert not base.exists() and str(base) not in git("worktree", "list", cwd=co.path)
+
+def stale_records(co, fork, tmp_path):
+    """Records whose directories are gone: two base worktrees' in the marked <checkout>.base, one locked, and the
+    operator's own worktree of the checkout elsewhere, unlocked, which a repo-wide prune would drop."""
+    bases = co.path.parent / "checkout.base"
+    bases.mkdir(exist_ok=True); (bases / _BASES_MARK).write_text("")
+    locked, unlocked, theirs = bases / f"{fork[:12]}-lock1", bases / f"{fork[:12]}-free1", tmp_path / "theirs"
+    for path, lock in ((locked, True), (unlocked, False), (theirs, False)):
+        git("worktree", "add", *(["--lock"] if lock else []), "--detach", str(path), fork, cwd=co.path)
+        shutil.rmtree(path)
+    return locked, unlocked, theirs
+
+def recording_git(monkeypatch):
+    real, verbs = run_command, []
+
+    async def recording(argv, **kwargs):
+        verbs.append(argv[3:5])
+        return await real(argv, **kwargs)
+
+    monkeypatch.setattr("orchestrator.skillflow.checkout.run_command", recording)
+    return verbs
+
+async def test_a_sweep_removes_only_the_base_worktrees_records_and_never_prunes_the_repo(repo, tmp_path, monkeypatch):
+    _, _, co = repo
+    locked, unlocked, theirs = stale_records(co, await co.prepare(), tmp_path)
+    verbs = recording_git(monkeypatch)
+    await co.sweep_bases()
+    listed = git("worktree", "list", cwd=co.path)
+    assert str(locked) not in listed and str(unlocked) not in listed and str(theirs) in listed
+    assert ["worktree", "prune"] not in verbs
+
+async def test_a_base_runs_cleanup_removes_its_own_record_and_leaves_the_operators(repo, tmp_path, monkeypatch):
+    _, _, co = repo
+    fork = await co.prepare()
+    theirs = tmp_path / "theirs"
+    git("worktree", "add", "--detach", str(theirs), fork, cwd=co.path); shutil.rmtree(theirs)
+    verbs = recording_git(monkeypatch)
+    async with co.base_worktree(fork, []) as base:
+        pass
+    listed = git("worktree", "list", cwd=co.path)
+    assert str(base) not in listed and str(theirs) in listed and ["worktree", "prune"] not in verbs
+
+async def test_a_record_git_will_not_remove_goes_with_its_own_admin_directory(repo, tmp_path, monkeypatch):
+    _, _, co = repo
+    locked, unlocked, theirs = stale_records(co, await co.prepare(), tmp_path)
+    real = run_command
+
+    async def refusing(argv, **kwargs):     # an older git that refuses to remove a worktree whose directory is gone
+        if argv[3:5] == ["worktree", "remove"]:
+            return CommandResult(returncode=128, stdout="", stderr="fatal: '/x' does not exist\n", timed_out=False)
+        return await real(argv, **kwargs)
+
+    monkeypatch.setattr("orchestrator.skillflow.checkout.run_command", refusing)
+    await co.sweep_bases()
+    listed = git("worktree", "list", cwd=co.path)
+    assert str(locked) not in listed and str(unlocked) not in listed and str(theirs) in listed

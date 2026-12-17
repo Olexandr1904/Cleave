@@ -5,7 +5,7 @@
 
 | # | Feature | Status | Description |
 |---|---------|--------|-------------|
-| 22 | [Skill flow](../skill-flow.md) | Implemented | One `claude` session per ticket runs a skill, Cleave's own or the repo's; Cleave relays its questions to Telegram, runs its gates, pushes and opens the PR |
+| 22 | [Skill flow](../skill-flow.md) | Implemented | One `claude` session per ticket runs a skill, Cleave's own or the repo's; Cleave relays its questions to Telegram, runs its gates (with `base_aware_gates: true`, a failure the base already has does not block the ticket), pushes and opens the PR |
 | 4 | [Configuration Cascade](configuration-cascade.md) | Implemented | 3-level config hierarchy with VCS/CI/tracker provider abstraction and helper script paths |
 | 5 | [Jira Integration](jira-integration.md) | Implemented | Poll tickets with AND semantics on trigger_labels, sync status, transition on completion |
 | 6 | [GitHub Integration](github-integration.md) | Implemented | Branch creation, PR management, review handling (no auto-merge) |

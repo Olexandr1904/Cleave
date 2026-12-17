@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 import respx
 
@@ -351,3 +353,28 @@ async def test_another_callers_404_is_still_retried(monkeypatch):
     with pytest.raises(RuntimeError, match="404"):
         await adapter.close_pr(13)
     assert missing.call_count == 3
+
+
+@respx.mock
+async def test_comment_on_pr_posts_a_top_level_note_on_the_mr(monkeypatch):
+    monkeypatch.setattr("integrations.gitlab.gitlab_adapter.RETRY_BACKOFF", [0, 0, 0])
+    adapter = GitLabAdapter("t", "group/proj", "https://gitlab.example.com")
+    route = respx.post(f"{MRS}/13/notes").respond(201, json={"id": 1})
+    assert await adapter.comment_on_pr(13, "## Gates that fail on the base too") is None
+    [call] = route.calls
+    assert call.request.method == "POST" and call.request.headers["Private-Token"] == "t"
+    assert json.loads(call.request.content) == {"body": "## Gates that fail on the base too"}
+    # Sent once, never again: a note whose answer was lost may stand, and a second POST would post it twice.
+    failing = respx.post(f"{MRS}/14/notes").respond(500, json={"message": "500 Internal Server Error"})
+    with pytest.raises(RuntimeError, match="500"):
+        await adapter.comment_on_pr(14, "x")
+    lost = respx.post(f"{MRS}/15/notes").mock(side_effect=httpx.ReadTimeout("timed out"))
+    with pytest.raises(httpx.TimeoutException):
+        await adapter.comment_on_pr(15, "x")
+    assert (failing.call_count, lost.call_count) == (1, 1)
+    # Other writes keep their retries.
+    closing = respx.put(f"{MRS}/16").respond(500, json={})
+    with pytest.raises(RuntimeError):
+        await adapter.close_pr(16)
+    assert closing.call_count == 3
+    await adapter.close()

@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 from config.schemas import SkillFlowConfig
 from orchestrator.quality_gates import GateResult
+from orchestrator.skillflow.gates import INHERITED_LISTED, Finding, OnBase
 from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.prompts import (CONTINUE, CUT_PREFIX, DESCRIPTION_FILE, END_RULE, STOP_LINE, HostFacts,
                                             commit_prompt, first_prompt, fix_prompt, reader_prompt, resume_prompt,
@@ -272,3 +273,59 @@ def test_a_rule_chosen_base_says_the_checkout_holds_the_default_branch():
 def test_the_reader_is_told_the_checkout_holds_the_default_branch():
     assert f"\n- {CHECKOUT_NOTE}.\n" in reader(base_branch="feature/ACME-1", default_branch="develop")
     assert "The checkout's working tree" not in reader(default_branch="develop")
+
+# --- base-aware gates: a failing gate's command run on the base too ---
+
+TAIL = "/wt/app/A.kt:3:1: Exceeded max line length (120) [MaxLine]"
+LINT = GateResult("lint", "./gradlew detekt", 1, True, TAIL)
+SHA = "a" * 40
+KNOWN, NEW = Finding("app/B.kt", "Too long", "LongMethod"), Finding("app/A.kt", "Exceeded max line length (120)",
+                                                                    "MaxLine")
+COMPARED = OnBase(SHA, False, compared=True, new=(NEW,), known=(KNOWN,))
+UNTIL_BASE = "run the failing command yourself until only the base's own findings remain, leaving those as they are"
+
+def test_a_gate_whose_findings_were_compared_keeps_its_output_and_lists_the_new_ones_and_the_bases_to_leave():
+    text = fix_prompt([LINT], DESCRIPTION, {"lint": COMPARED})
+    assert (f"lint: `./gradlew detekt` exited 1\n```\n{TAIL}\n```\nThe same command fails on the base too (`{SHA}`), "
+            f"and Cleave compared their findings. What this change adds, to fix:\n```\n{NEW}\n```\nWhat the base "
+            f"already has, which is not this change's: leave it as it is.\n```\n{KNOWN}\n```\n") in text
+
+def test_a_gate_that_fails_on_the_base_too_is_run_until_only_the_bases_findings_remain():
+    text = fix_prompt([LINT], DESCRIPTION, {"lint": COMPARED})
+    assert f"Fix the cause, {UNTIL_BASE}, and commit the fix" in text
+    assert RUN_IT not in text and "cannot pass" not in text
+    # Not compared: Cleave cannot accept "only the base's own" there, so it asks for a pass.
+    not_compared = fix_prompt([LINT], DESCRIPTION, {"lint": OnBase(SHA, False)})
+    assert RUN_IT in not_compared and UNTIL_BASE not in not_compared
+    mixed = fix_prompt([LINT, TEST, FAKE], DESCRIPTION, {"lint": COMPARED})
+    assert ("For the others, fix the cause and run the failing command yourself until it passes, or, for lint, which "
+            "fails on the base too, until only the base's own findings remain, leaving those as they are. Then commit"
+            ) in mixed and "cannot pass" not in mixed
+
+def test_a_gate_the_base_fails_without_readable_findings_keeps_its_output_and_says_so():
+    text = fix_prompt([LINT], DESCRIPTION, {"lint": OnBase(SHA, False)})
+    assert TAIL in text and f"The same command fails on the base too (`{SHA}`), and Cleave could not tell which" in text
+
+def test_a_gate_the_base_passes_is_asked_for_as_before():
+    assert fix_prompt([LINT], DESCRIPTION, {"lint": OnBase(SHA, True)}) == fix_prompt([LINT], DESCRIPTION)
+    assert fix_prompt([LINT, TEST], DESCRIPTION, {"lint": OnBase(SHA, True)}) == fix_prompt([LINT, TEST], DESCRIPTION)
+
+def test_the_bases_findings_in_the_fix_prompt_are_capped_as_in_the_pr_record():
+    known = tuple(Finding(f"app/F{n}.kt", "Too long", "LongMethod") for n in range(3000))
+    text = fix_prompt([LINT], DESCRIPTION, {"lint": OnBase(SHA, False, compared=True, new=(NEW,), known=known)})
+    listed = known[:INHERITED_LISTED]
+    assert f"```\n{chr(10).join(map(str, listed))}\n… and {3000 - INHERITED_LISTED} more\n```" in text
+    assert str(known[INHERITED_LISTED]) not in text and str(NEW) in text
+
+def test_the_new_findings_in_the_fix_prompt_are_capped_too():
+    new = tuple(Finding(f"app/N{n}.kt", "Too long", "LongMethod") for n in range(2500))
+    text = fix_prompt([LINT], DESCRIPTION, {"lint": OnBase(SHA, False, compared=True, new=new, known=(KNOWN,))})
+    listed = "\n".join(map(str, new[:INHERITED_LISTED]))
+    more = 2500 - INHERITED_LISTED
+    assert (f"What this change adds, to fix:\n```\n{listed}\n… and {more} more; run the command to see them all\n```"
+            ) in text and str(new[INHERITED_LISTED]) not in text
+
+def test_a_compared_gate_with_none_of_the_bases_findings_is_asked_to_pass():
+    text = fix_prompt([LINT], DESCRIPTION, {"lint": OnBase(SHA, False, compared=True, new=(NEW,), known=())})
+    assert "What the base already has" not in text and "```\n```" not in text and str(NEW) in text
+    assert RUN_IT in text and UNTIL_BASE not in text

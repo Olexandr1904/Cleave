@@ -24,6 +24,7 @@ RELAY_LIMIT = 9000
 _CUT = N_("… (cut: see the notes directory for the session's files)")
 # The review block is one line a finding: the reader's whole answer is in the report file the block names.
 TITLE_LIMIT = 200       # characters of a finding's title in a message
+FINDINGS_SHOWN = 10     # of a gate that fails as on the base, in the PR message: the PR body has them all
 ANSWER_LIMIT = 300      # characters of the author's answer line in a message
 WROTE_CODE = "the session wrote code before the plan was approved"     # a stop reason: plain English
 READER_FAILED = N_("the reader's session failed")
@@ -157,9 +158,20 @@ def pr_message(run: SkillRun, gates: list[GateResult], *, tracker: list[str] | N
     """The run is final. `tracker`: None with no tracker, [] when both
     writes were made, else one line per write that was not, which is never tried again and so the operator's to make.
     `cut`: a restart cut the writes (`tracker` says so), so any of them may have landed. `reviewed`: reviewer mode is
-    on for the repo."""
-    results = ", ".join(f"{g.name} {'ok' if g.passed else f'exit {g.exit_code}'}" for g in gates)
+    on for the repo. A gate in run.inherited failed as it fails on the base: its findings follow the gates line."""
+    inherited = {record["gate"] for record in run.inherited}
+    results = ", ".join(tr("{gate} fails as on the base", gate=g.name) if g.name in inherited
+                        else f"{g.name} {'ok' if g.passed else f'exit {g.exit_code}'}" for g in gates)
     gates_line = tr("Gates: {results}", results=results or tr("none configured"))
+    for record in run.inherited:
+        # A record keeps its first findings only, and how many it has.
+        total = record.get("count", len(record["findings"]))
+        shown = record["findings"][:FINDINGS_SHOWN]
+        more = total - len(shown)
+        gates_line += "\n" + "\n".join([
+            tr("{gate} fails on the base {sha} too; what the base already has, not this change's ({findings}):",
+               gate=record["gate"], sha=record["base"][:12], findings=count(total, "finding")),
+            *shown, *([tr("… and {n} more", n=more)] if more > 0 else [])])
     if tracker:
         first = tr("{header} — PR opened, tracker writes left to you: {url}", header=header(run), url=run.pr_url)
         writes = [tr("Tracker: {problem}", problem=problem) for problem in tracker]

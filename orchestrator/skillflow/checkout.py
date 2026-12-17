@@ -3,9 +3,13 @@ worktree per ticket, and every git call Cleave itself makes there and in its cou
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
 import re
 import shutil
-from contextlib import suppress
+import tempfile
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from enum import Enum
 from itertools import islice, takewhile
 from pathlib import Path
@@ -19,7 +23,11 @@ _REASON_LIMIT = 300
 _LISTED = 3   # the file names kept from a list git prints after a reason
 _ORIGIN_REFS = "+refs/remotes/origin/*:refs/remotes/origin/*"   # between the checkout and the courier
 _COURIER_MARK = "cleave-courier"   # in every courier Cleave made; nothing else at that path is used or removed
+_BASES_MARK = "cleave-base-worktrees"    # in every <checkout>.base Cleave made; the sweep touches no other
+_BASE_NAME = re.compile(r"[0-9a-f]{12}-[a-z0-9_]+")    # a base worktree's directory, as base_worktree names it
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
+
+logger = logging.getLogger(__name__)
 # Settings that make git start a program or reach into another repository, held off on the calls that carry the
 # token (GIT_ALLOW_PROTOCOL holds those to the URL's transport). Those calls read only the courier's config,
 # which Cleave wrote, so most of these are a second line.
@@ -79,6 +87,16 @@ def _network_env(token: str, url: str, user: str) -> dict[str, str]:
     return env
 
 
+def _remove(paths: list[Path]) -> None:
+    """Remove each file, symlink or directory, best effort: what is left, a later sweep tries again."""
+    for path in paths:
+        with suppress(OSError):
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink()
+
+
 def _reason(stderr: str) -> str:
     """The line of git's stderr that says why (the first error, fatal or rejected line, with up to three of the
     file names git lists under it), else its last line; cut to _REASON_LIMIT characters."""
@@ -105,8 +123,10 @@ class SkillCheckout:
     alternates; token-less local calls move refs between the two. The token lives only in those two calls'
     environment, never in a config file, and the origin URL in .git/config is left as the operator set it.
 
-    Runs of several tickets work at once: the git calls that move the checkout or its refs, or remake the courier
-    (prepare, push, remove_worktree), take turns under one lock."""
+    Runs of several tickets work at once: the git calls that move the checkout or its refs, remake the courier, or
+    add or remove a worktree or its record (prepare, push, remove_worktree, base_worktree, sweep_bases), take turns
+    under one lock. That lock and the count of base worktrees in use are this object's: only the daemon's runner, which
+    makes the base worktrees, sweeps them (sweep_bases), never another SkillCheckout of the same clone (the setup's)."""
 
     def __init__(self, path: Path, url: str, base_branch: str, token: str, timeout: float = 300.0, *,
                  auth_user: str = "x-access-token"):
@@ -117,6 +137,9 @@ class SkillCheckout:
         self._auth_user = auth_user
         self._timeout = timeout
         self._courier = self.path.parent / (self.path.name + ".courier.git")
+        self._bases = self.path.parent / (self.path.name + ".base")    # the base worktrees (base_worktree)
+        self._bases_in_use = 0      # base worktrees made, in use or being removed: no sweep while there is one
+        self._unmarked_told = False  # the log named a <path>.base Cleave did not mark
         self._lock = asyncio.Lock()
 
     async def prepare(self, *, move: bool = True) -> str:
@@ -253,6 +276,142 @@ class SkillCheckout:
         out = await self._git("diff", ["diff", "--name-only", "-z",
                                        f"refs/remotes/origin/{base or self.base_branch}...HEAD"], worktree)
         return [rel for rel in out.split("\0") if rel]
+
+    async def merge_base(self, worktree: Path, base: str = "") -> str:
+        """The commit the worktree's branch left origin/<base> at; base_branch when `base` is ""."""
+        args = ["merge-base", "HEAD", f"refs/remotes/origin/{base or self.base_branch}"]
+        return (await self._git("merge-base", args, worktree)).strip()
+
+    @asynccontextmanager
+    async def base_worktree(self, sha: str, required: list[str]) -> AsyncIterator[Path]:
+        """A worktree of the commit `sha`, detached, in <path>.base beside the checkout (marked as Cleave's,
+        _BASES_MARK), with each of `required` that the commit lacks taken from the checkout: a file or a directory
+        copied (a local build properties file, a keystore directory, its symlinks kept), a symlink made again to reach
+        what it reaches from the checkout (a relative one pointing at its target's absolute path). Removed when the
+        block ends, also when it raises or is cancelled: its directory first, in a thread and outside the lock (a build
+        leaves much in it, and the lock is the whole repo's), then git's record of it, under the lock (_forget_bases);
+        what a removal leaves, sweep_bases takes. A <path>.base Cleave did not make (another checkout, say) is not
+        used."""
+        self._bases_in_use += 1
+        try:
+            try:
+                self._bases_ready()
+                path = Path(tempfile.mkdtemp(prefix=f"{sha[:12]}-", dir=self._bases))
+            except OSError as e:
+                raise CheckoutError(f"no base worktree can be made in {self._bases}: {e}"[:_REASON_LIMIT]) from None
+            try:
+                async with self._lock:
+                    await self._git("worktree add", ["worktree", "add", "--detach", str(path), f"{sha}^{{commit}}"],
+                                    self.path)
+                try:
+                    for rel in required:
+                        source, target = self.path / rel, path / rel
+                        if target.exists() or target.is_symlink():
+                            continue
+                        if source.is_symlink():
+                            # To what it reaches from the checkout: a relative link written as it is would read
+                            # from the base worktree.
+                            link = os.readlink(source)
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            os.symlink(link if os.path.isabs(link) else source.resolve(), target)
+                        elif source.is_dir():
+                            shutil.copytree(source, target, symlinks=True)
+                        elif source.is_file():
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(source, target)
+                except OSError as e:
+                    raise CheckoutError(f"the base worktree did not get its files: {e}"[:_REASON_LIMIT]) from None
+                yield path
+            finally:
+                await asyncio.to_thread(_remove, [path])
+                async with self._lock:
+                    await self._forget_bases([path])
+        finally:
+            self._bases_in_use -= 1
+
+    def _bases_ready(self) -> None:
+        """<path>.base, made and marked as Cleave's, or taken when it is already: marked, or empty (made, then stopped
+        before the mark). Anything else there is not Cleave's (another repo's checkout, an operator's folder):
+        CheckoutError."""
+        bases = self._bases
+        if bases.is_symlink() or bases.exists() and not (bases / _BASES_MARK).is_file() and (
+                not bases.is_dir() or any(bases.iterdir())):
+            raise CheckoutError(f"Cleave did not make {bases}, where the base worktrees go: move it away for the gates "
+                                "to run on the base")
+        bases.mkdir(exist_ok=True)
+        if not (bases / _BASES_MARK).is_file():
+            (bases / _BASES_MARK).write_text("Cleave's base worktrees: Cleave removes what a stopped daemon left.\n")
+
+    async def sweep_bases(self) -> None:
+        """Remove what base worktrees left in <path>.base (a daemon stopped while a gate ran on the base, a removal cut
+        short), then git's records of them (_forget_bases). The daemon's runner calls it on its own checkout, at
+        its start and when it prepares a run; nothing is swept while a base worktree of this checkout is in use. Only a
+        <path>.base Cleave marked is touched, and in it only base worktrees' directories (_BASE_NAME): another repo's
+        checkout at that path, or an operator's folder, is left alone. The leftovers are listed under the lock and
+        removed outside it, in a thread. Best effort, and never raises: what is left, the next sweep takes. No
+        <path>.base, no git call: a repo whose gates never ran on the base sweeps nothing."""
+        async with self._lock:
+            if (left := self._leftovers()) is None:
+                return
+        await asyncio.to_thread(_remove, left)
+        async with self._lock:
+            await self._forget_bases(left)
+
+    async def _forget_bases(self, mine: list[Path]) -> None:
+        """Remove git's records of base worktrees, under the lock; best effort. Only records of worktrees in the marked
+        <path>.base, and of those only `mine` (a base run's own, the sweep's leftovers) and those whose directory is
+        gone: one that is there and not `mine` is a base run's under way. Each is unlocked first when locked (a `git
+        worktree add` killed part-way leaves its record locked), then removed with `git worktree remove --force
+        --force`; when git refuses one whose directory is gone, its own directory under .git/worktrees goes instead.
+        No repo-wide prune: it would drop the records of the operator's own worktrees too."""
+        try:
+            out = await self._git("worktree list", ["worktree", "list", "--porcelain"], self.path)
+            bases, ours = self._bases.resolve(), {path.resolve() for path in mine}
+        except (CheckoutError, OSError):
+            return
+        for block in out.split("\n\n"):
+            lines = block.splitlines()
+            if not lines or not lines[0].startswith("worktree "):
+                continue
+            path = Path(lines[0].removeprefix("worktree "))
+            try:
+                if not path.resolve().is_relative_to(bases) or (path.resolve() not in ours and path.exists()):
+                    continue
+            except OSError:
+                continue
+            if any(line == "locked" or line.startswith("locked ") for line in lines):
+                with suppress(CheckoutError):
+                    await self._git("worktree unlock", ["worktree", "unlock", str(path)], self.path)
+            try:
+                await self._git("worktree remove", ["worktree", "remove", "--force", "--force", str(path)], self.path)
+            except CheckoutError:
+                if not path.exists():
+                    self._drop_record(path)
+
+    def _drop_record(self, path: Path) -> None:
+        """Remove the record of the worktree at `path` from .git/worktrees: the directory whose gitdir file names it.
+        Best effort."""
+        with suppress(OSError):
+            for record in (self.path / ".git" / "worktrees").iterdir():
+                gitdir = Path((record / "gitdir").read_text().strip())
+                if gitdir.parent.resolve() == path.resolve():
+                    shutil.rmtree(record, ignore_errors=True)
+                    return
+
+    def _leftovers(self) -> list[Path] | None:
+        """The base worktrees' directories in <path>.base; None when nothing is to be swept: no such directory, a base
+        worktree in use, or a directory Cleave did not mark (named in the log once)."""
+        try:
+            if self._bases_in_use or self._bases.is_symlink() or not self._bases.is_dir():
+                return None
+            if not (self._bases / _BASES_MARK).is_file():
+                if not self._unmarked_told:
+                    logger.info("%s is not marked as Cleave's: no base worktree is swept there", self._bases)
+                    self._unmarked_told = True
+                return None
+            return [entry for entry in self._bases.iterdir() if _BASE_NAME.fullmatch(entry.name)]
+        except OSError:
+            return None
 
     async def push(self, branch: str, sha: str, base: str = "") -> None:
         """Push the commit `sha` to the branch of the same name; a remote that moved on rejects it. The commit, not

@@ -43,11 +43,13 @@ class GitLabAdapter(VCSInterface):
         # get_pr_comments and used by reply_to_comment / resolve_comment.
         self._discussion_cache: dict[int, dict[int, str]] = {}
 
-    async def _request(self, method: str, path: str, *, missing_ok: bool = False, **kwargs: Any) -> dict | list | None:
+    async def _request(self, method: str, path: str, *, missing_ok: bool = False, retry: bool = True,
+                       **kwargs: Any) -> dict | list | None:
         """HTTP request with retries; surfaces response body on final failure. `missing_ok`: a 404 answers None at
-        once, neither retried nor logged."""
+        once, neither retried nor logged. Not `retry`: sent once, for a write that must not land twice."""
         last_error: Exception | None = None
-        for attempt in range(MAX_RETRIES):
+        tries = MAX_RETRIES if retry else 1
+        for attempt in range(tries):
             try:
                 response = await self._client.request(method, path, **kwargs)
                 if missing_ok and response.status_code == 404:
@@ -65,7 +67,7 @@ class GitLabAdapter(VCSInterface):
                 last_error = e
                 if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403):
                     raise
-                if attempt < MAX_RETRIES - 1:
+                if attempt < tries - 1:
                     await asyncio.sleep(RETRY_BACKOFF[attempt])
                     logger.warning(
                         "GitLab request retry %d/%d for %s %s: %s",
@@ -74,8 +76,8 @@ class GitLabAdapter(VCSInterface):
         if isinstance(last_error, httpx.HTTPStatusError) and last_error.response is not None:
             body = last_error.response.text[:1500]
             logger.error(
-                "GitLab %s %s failed after %d retries → %d: %s",
-                method, path, MAX_RETRIES, last_error.response.status_code, body[:500],
+                "GitLab %s %s failed after %d tries → %d: %s",
+                method, path, tries, last_error.response.status_code, body[:500],
             )
             raise RuntimeError(
                 f"GitLab {method} {path} → {last_error.response.status_code}: {body[:500]}"
@@ -277,6 +279,16 @@ class GitLabAdapter(VCSInterface):
             "POST",
             f"/projects/{self._project_path}/merge_requests/{pr_number}/discussions/{disc_id}/notes",
             json={"body": body},
+        )
+
+    async def comment_on_pr(self, pr_number: int, body: str) -> None:
+        """Post a top-level note on MR !pr_number, outside any discussion. Sent once: a note whose answer was lost (a
+        timeout, a 5xx from a proxy) may stand, and a second POST would post it twice."""
+        await self._request(
+            "POST",
+            f"{self._mr_path}/{pr_number}/notes",
+            json={"body": body},
+            retry=False,
         )
 
     async def resolve_comment(self, pr_number: int, comment_id: int) -> None:

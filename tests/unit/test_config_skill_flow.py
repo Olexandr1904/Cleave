@@ -260,6 +260,17 @@ def test_plan_review_must_be_true_or_false(tmp_path, value, shown):
     assert str(e.value).startswith(f"skill_flow.plan_review must be true or false (got {shown})")
     assert e.value.field == "skill_flow.plan_review"
 
+def test_base_aware_gates_are_off_by_default_and_can_be_turned_on(tmp_path):
+    assert load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": VALID}).skill_flow.base_aware_gates is False
+    flow = load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": {**VALID, "base_aware_gates": True}}).skill_flow
+    assert flow.base_aware_gates is True
+
+def test_base_aware_gates_must_be_true_or_false(tmp_path):
+    with pytest.raises(ConfigError) as e:
+        load_repo(tmp_path, {"ticket_flow": "skill", "skill_flow": {**VALID, "base_aware_gates": "yes"}})
+    assert str(e.value).startswith("skill_flow.base_aware_gates must be true or false (got 'yes')")
+    assert e.value.field == "skill_flow.base_aware_gates"
+
 @pytest.mark.parametrize("name", ["bug_skill", "task_skill"])
 def test_the_readers_skill_is_no_ticket_skill(tmp_path, name):                  # guard
     environment(tmp_path)

@@ -142,10 +142,15 @@ def test_body_problems(text, problems):
     ("`a@b.com` in a span", []),
     ("```\nadmin@evil.example\n```", []),
     ("user@host without a dot", []),
+    # GitHub links mailto: and xmpp: only as part of an address: without an "@" they stay text (a report's title
+    # "Long-pressing a mailto:/tel: link …" was refused, 2026-12-17).
+    ("**Long-pressing a mailto:/tel: link now opens an empty screen**", []),
+    ("mailto:foo and xmpp:/x", []),
+    ("mailto:/tel:x@evil.example", ["links to mailto:/tel:x@evil.example"]),
 ])
 def test_body_problems_refuse_email_autolinks(text, problems):
-    """GitHub autolinks a bare `user@host.tld`, `mailto:…` and `xmpp:…`: each is a link outside the allowlist, so
-    it fails closed (/code-review C9). Code is still skipped."""
+    """GitHub autolinks a bare `user@host.tld`, and `mailto:` or `xmpp:` before one: each is a link outside the
+    allowlist, so it fails closed (/code-review C9). Code is still skipped."""
     assert body_problems(text, ALLOWED) == problems
 
 

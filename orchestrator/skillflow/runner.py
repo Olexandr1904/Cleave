@@ -28,7 +28,7 @@ from orchestrator.skillflow.base_rules import BaseNotOnForge, BaseRefused, choos
 from orchestrator.skillflow.build_slot import SLOTTED_BASH_TIMEOUTS, BuildSlotServer, build_tools, hook_command
 from orchestrator.skillflow.chat import SendError, SkillChat
 from orchestrator.skillflow.checkout import CheckoutError, SkillCheckout
-from orchestrator.skillflow.gates import BaseRuns, gate_commands
+from orchestrator.skillflow.gates import gate_commands
 from orchestrator.skillflow.messages import (
     WROTE_CODE,
     base_line,
@@ -79,7 +79,7 @@ class SkillRepo:
     repo_id: str          # the key of project.repos
     cfg: RepoConfig
     checkout: SkillCheckout
-    vcs: Any              # the repo's GitHubAdapter
+    vcs: Any              # the repo's forge adapter, a VCSInterface (GitHub's or GitLab's)
     reviewed: bool = False  # reviewer mode is on for the repo
 
     @property
@@ -151,18 +151,27 @@ class SkillRunner(PublishSteps, ReviewSteps):
         # The runs whose job took them from deferred and that have ended no turn ok since: the operator already
         # knows of their wait.
         self._from_deferred: set[str] = set()
-        # Each gate command's run on a base commit, shared by the runs on that base (gates.BaseRuns).
-        self._base_runs = BaseRuns()
 
     def wake(self) -> None:
         self._woken.set()
 
     async def start(self) -> None:
-        """recover() once, at start-up; the loop sends what it queued. Never raises."""
+        """recover() once, at start-up; the loop sends what it queued. Then each checkout's sweep of the base
+        worktrees a stopped daemon left (SkillCheckout.sweep_bases). Never raises."""
         try:
             self.recover()
         except Exception as e:
             logger.warning("Skill runs not recovered: %s", _where(e))
+        for repo in self._repos.values():
+            await self._sweep_bases(repo)
+
+    async def _sweep_bases(self, repo: SkillRepo) -> None:
+        """The base worktrees a stopped daemon left beside the repo's checkout (SkillCheckout.sweep_bases), through this
+        runner's own checkout, which counts its base runs: none in use is touched. Never raises."""
+        try:
+            await repo.checkout.sweep_bases()
+        except Exception as e:  # noqa: BLE001 - a sweep that fails holds back neither a start nor a run
+            logger.warning("%s: base worktrees not swept: %s", repo.scope, _where(e))
 
     async def loop(self, stop: asyncio.Event) -> None:
         """The outboxes of the runs no job works, then a job for each run next_run gives, then the dropped runs'
@@ -414,13 +423,14 @@ class SkillRunner(PublishSteps, ReviewSteps):
         earlier prepare that Cleave would not choose now (gone from the forge, or no plain branch name) is chosen
         again; in a repo without base rules now, the run goes back to the default branch. A run whose base is not
         the default branch keeps the sha of origin/<base> as fetched: the commit check wants the change built on
-        it."""
+        it. The base worktrees a stopped daemon left are swept first (_sweep_bases)."""
         checkout, flow, key = repo.checkout, repo.cfg.skill_flow, run.ticket_id
         busy = any(self._jobs[run_id][1].scope == run.scope
                    for run_id in self._in_checkout if run_id != run.id and run_id in self._jobs)
         # Reserved before the first await: a run prepared meanwhile must not move the checkout under this run's
         # session, which starts once this prepare and the host facts are done.
         self._in_checkout.add(run.id)
+        await self._sweep_bases(repo)
         try:
             await checkout.prepare(move=not busy)
             stale = await self._stale_base(repo, run)

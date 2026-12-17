@@ -57,6 +57,11 @@ class SkillRun:
     gated_sha: str = ""   # the commit the gates passed: the only one the push sends
     # The gates that failed on gated_sha as they fail on the base (gates.inherited_record): the PR records them.
     inherited: list[dict] = field(default_factory=list)
+    # The PR's last record of gates that fail on the base too, as {"pr": its number, "sha": the gated_sha, "inherited":
+    # its gates}: in the body of a PR the run opened, or in a comment on one it found open, saved before the comment is
+    # made, so that neither a retry nor a restart posts it twice. {} while the PR has none of the run's; one for
+    # another PR counts as none.
+    pr_record: dict = field(default_factory=dict)
     pushed: bool = False  # a push of the branch landed: never cleared, whatever the run does next
     # The branch of the last push started, saved before git runs: a push that raised or was cut by a restart may
     # have reached the forge all the same.

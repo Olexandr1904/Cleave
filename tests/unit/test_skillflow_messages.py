@@ -433,7 +433,7 @@ def test_in_ukrainian_the_findings_block_counts_in_ukrainian_and_marks_the_title
 # --- base-aware gates: the PR message records a gate that fails as on the base ---
 
 CARD = "app/src/main/java/com/acme/shop/ui/HeaderCard.kt"
-INHERITED = replace(RUN, inherited=[{"gate": "lint", "command": "./gradlew detekt", "base": "a" * 40,
+INHERITED = replace(RUN, inherited=[{"gate": "lint", "base": "a" * 40,
                                      "findings": [f"{CARD}: Rule {n} broken [R{n}]" for n in range(12)]}])
 LINT_FAILED = [GateResult("test", "t", 0, True, ""), GateResult("lint", "./gradlew detekt", 1, True, "")]
 
@@ -451,3 +451,9 @@ def test_the_pr_message_of_an_inherited_gate_in_ukrainian():
         text = pr_message(INHERITED, LINT_FAILED)
     assert "Перевірки: test ok, lint падає, як і на базі" in text and "(12 зауважень):" in text
     assert f"{CARD}: Rule 0 broken [R0]" in text and "… і ще 2" in text
+
+def test_the_pr_message_counts_a_stored_records_findings_beyond_those_kept():
+    stored = replace(RUN, inherited=[{"gate": "lint", "base": "a" * 40, "count": 3000, "digest": "0" * 12,
+                                      "findings": [f"{CARD}: Rule {n} broken [R{n}]" for n in range(30)]}])
+    text = pr_message(stored, LINT_FAILED)
+    assert "(3000 findings):" in text and "… and 2990 more" in text

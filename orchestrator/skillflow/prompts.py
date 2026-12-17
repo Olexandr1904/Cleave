@@ -10,7 +10,7 @@ from pathlib import Path
 
 from config.schemas import REVIEW_SKILL, SkillFlowConfig, is_cleave_skill
 from orchestrator.quality_gates import GateResult
-from orchestrator.skillflow.gates import FAKE_TESTS, OnBase
+from orchestrator.skillflow.gates import FAKE_TESTS, INHERITED_LISTED, OnBase
 from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.planreview import REVIEW_FILE
 
@@ -143,48 +143,67 @@ def fix_prompt(failures: list[GateResult], description: Path, bases: Mapping[str
     base too, by gate name (a gate it lacks was not run there)."""
     bases = bases or {}
     blocks = [_failure(f, bases.get(f.name)) for f in failures]
-    on_base = any(f.name in bases and not bases[f.name].passed for f in failures)
-    base_rule = (" A gate that fails on the base too cannot pass here: for it, fix only what this change adds, run "
-                 "its command until nothing else is left, and leave the base's own failures as they are."
-                 if on_base else "")
     return ("Cleave's gates failed on the committed change:\n\n" + "\n\n".join(blocks) + "\n\n"
-            f"{_fix_instruction(failures)}{base_rule} Update `{description}` if what it says changed. "
+            f"{_fix_instruction(failures, bases)} Update `{description}` if what it says changed. "
             "Do not push. Answer with one line when done.")
 
 
 def _failure(failure: GateResult, base: OnBase | None) -> str:
-    """The failing gate's block: its output's end, or, where its findings were compared with the base's, the new
-    ones and the base's own."""
-    head = f"{failure.name}: `{failure.command}` exited {failure.exit_code}"
-    output = _fenced(failure.output_tail.rstrip())
+    """The failing gate's block: its output's end and, when its command fails on the base too, what Cleave could tell
+    of that: where it compared their findings, the new ones and the base's own."""
+    block = f"{failure.name}: `{failure.command}` exited {failure.exit_code}\n{_fenced(failure.output_tail.rstrip())}"
     if base is None or base.passed:
-        return f"{head}\n{output}"
+        return block
     if not base.compared:
-        return (f"{head}\n{output}\nThe same command fails on the base too (`{base.sha}`), and Cleave could not "
-                "tell which of these failures are the base's.")
-    return (f"{head}, and the same command fails on the base too (`{base.sha}`). Cleave compared their findings.\n"
-            f"What this change adds, to fix:\n{_fenced(_lines(base.new))}\n"
-            f"What the base already has, which is not this change's: leave it as it is.\n"
-            f"{_fenced(_lines(base.known))}")
+        return (f"{block}\nThe same command fails on the base too (`{base.sha}`), and Cleave could not tell which of "
+                "these failures are the base's.")
+    # At most INHERITED_LISTED findings of each list, as in the PR's record: thousands would bury the rest of the
+    # prompt.
+    text = (f"{block}\nThe same command fails on the base too (`{base.sha}`), and Cleave compared their findings. "
+            f"What this change adds, to fix:\n{_fenced(_capped(base.new, '; run the command to see them all'))}")
+    if not base.known:      # none of its findings is the base's: nothing to leave
+        return text
+    return (f"{text}\nWhat the base already has, which is not this change's: leave it as it is.\n"
+            f"{_fenced(_capped(base.known))}")
 
 
-def _lines(items: tuple) -> str:
-    return "\n".join(map(str, items))
+def _capped(findings: tuple, more_note: str = "") -> str:
+    """The first INHERITED_LISTED findings, one a line, then how many more there are."""
+    lines = [*map(str, findings[:INHERITED_LISTED])]
+    if (more := len(findings) - INHERITED_LISTED) > 0:
+        lines.append(f"… and {more} more{more_note}")
+    return "\n".join(lines)
 
 
-def _fix_instruction(failures: list[GateResult]) -> str:
+def _fix_instruction(failures: list[GateResult], bases: Mapping[str, OnBase]) -> str:
     commit = "commit the fix (amend or a new commit, by the repo's convention)."
     fake = any(f.name == FAKE_TESTS for f in failures)
-    commands = any(f.name != FAKE_TESTS for f in failures)
+    commands = [f for f in failures if f.name != FAKE_TESTS]
     # The fake-tests check is Cleave's own reading of the changed files: there is no command to run for it.
     rewrite = ("rewrite those tests so that they test behaviour instead of reading source files as text; that check "
                "is Cleave's own and has no command to run")
+    run = _run_until(commands, bases)
     if not fake:
-        return f"Fix the cause, run the failing command yourself until it passes, and {commit}"
+        return f"Fix the cause, {run}, and {commit}"
     if not commands:
         return f"For {FAKE_TESTS}, {rewrite}. Then {commit}"
-    return (f"For {FAKE_TESTS}, {rewrite}. For the others, fix the cause and run the failing command yourself until "
-            f"it passes. Then {commit}")
+    return f"For {FAKE_TESTS}, {rewrite}. For the others, fix the cause and {run}. Then {commit}"
+
+
+def _run_until(commands: list[GateResult], bases: Mapping[str, OnBase]) -> str:
+    """How long the session runs the failing commands: until they pass, but a command whose findings Cleave compared
+    with the base's, the base having some of them, cannot pass on this change, so that one until only the base's own
+    findings remain. Any other is asked to pass: a command the base fails too but which was not compared, or none of
+    whose findings is the base's."""
+    on_base = [f.name for f in commands if f.name in bases and bases[f.name].compared and bases[f.name].known]
+    until_base = "until only the base's own findings remain, leaving those as they are"
+    if not on_base:
+        return "run the failing command yourself until it passes"
+    if len(on_base) == len(commands):
+        return f"run the failing command yourself {until_base}"
+    named = ", ".join(on_base)
+    return (f"run the failing command yourself until it passes, or, for {named}, which "
+            f"{'fails' if len(on_base) == 1 else 'fail'} on the base too, {until_base}")
 
 
 def _host_notes(run: SkillRun, cfg: SkillFlowConfig, facts: HostFacts) -> str:

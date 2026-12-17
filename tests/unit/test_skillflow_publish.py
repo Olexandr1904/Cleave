@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import replace
 from datetime import timedelta
 
 import httpx
 import pytest
+import respx
 
+from integrations.gitlab.gitlab_adapter import GitLabAdapter
 from integrations.llm.claude_code_adapter import QuotaExhaustedError
 from orchestrator.skillflow import publish as publish_module
-from orchestrator.skillflow.checkout import CheckoutError, SkillCheckout
+from orchestrator.skillflow.checkout import _BASES_MARK, CheckoutError, SkillCheckout
 from orchestrator.skillflow.prompts import CUT_PREFIX
 from orchestrator.skillflow.runner import SkillRepo
 from tests.unit.skillflow_rig import CHAT_ID, NOW, PR_URL, SCOPE, T0, TOKEN, Rig
@@ -374,12 +377,12 @@ def pushes(rig, branch="ACME-1-fix"):
     return rig.checkout.calls.count(("push", branch))
 
 
-def real_rig(tmp_path, texts, gates=None):
+def real_rig(tmp_path, texts, gates=None, **kwargs):
     """The rig with the real SkillCheckout on a hand-made clone of a local bare forge."""
     bare, _ = make_origin(tmp_path)
     git("clone", str(bare), str(tmp_path / "checkout"))
     (tmp_path / "rig").mkdir()
-    rig = Rig(tmp_path / "rig", texts=texts, gates=gates)
+    rig = Rig(tmp_path / "rig", texts=texts, gates=gates, **kwargs)
     checkout = SkillCheckout(tmp_path / "checkout", f"file://{bare}", "develop", "tok")
     (checkout.path / "local.properties").write_text("sdk.dir=/sdk\n")
     rig.runner._repos[SCOPE] = SkillRepo("acme", "app", rig.repo.cfg, checkout, rig.vcs)
@@ -963,20 +966,26 @@ MOVED = DEBT.replace(":428:", ":431:")                # the same findings, three
 BASE = "a" * 40
 
 
+def aware(tmp_path, texts=(FIXED, "Committed."), **kwargs):
+    """ready(), on a repo with base_aware_gates: true."""
+    return ready(tmp_path, texts, base_aware_gates=True, **kwargs)
+
 def lint_debt(rig, head=DEBT, base=MOVED):
     """findings.txt in the ticket's worktree and in each base worktree the run makes."""
     (rig.worktree / "findings.txt").write_text(head)
     rig.checkout.base_files = {"findings.txt": base}
 
 async def test_a_failure_the_base_has_too_reaches_the_push_with_no_fix_turn(tmp_path):
-    rig = ready(tmp_path, gates=LINT); lint_debt(rig)
+    rig = aware(tmp_path, gates=LINT); lint_debt(rig)
     run = await rig.go()
     assert (run.state, len(rig.llm.calls), pushes(rig)) == ("pr_open", 2, 1)
-    assert run.inherited == [{"gate": "lint", "command": LINT["lint"], "base": BASE, "findings": [
+    [record] = run.inherited
+    assert (record["gate"], record["base"], record["count"], len(record["digest"])) == ("lint", BASE, 3, 12)
+    assert record["findings"] == [
         (f"{CARD}: Argument should be on a separate line (unless all arguments can fit a single line) "
          f"[ArgumentListWrapping]"),
         f'{CARD}: Missing newline before ")" [ArgumentListWrapping]',
-        f"{CARD}: Exceeded max line length (120) [MaximumLineLength]"]}]
+        f"{CARD}: Exceeded max line length (120) [MaximumLineLength]"]
     body = rig.vcs.opened[0][1]
     assert body.startswith("d\n\n## Gates that fail on the base too\n\n") and f"on the base {BASE}:" in body
     assert f"\n    {CARD}: Exceeded max line length (120) [MaximumLineLength]" in body
@@ -986,28 +995,44 @@ async def test_a_failure_the_base_has_too_reaches_the_push_with_no_fix_turn(tmp_
     assert len(rig.checkout.base_dirs) == 1 and not rig.checkout.base_dirs[0].exists()
 
 async def test_a_new_finding_goes_back_alone_and_the_bases_are_named_to_be_left(tmp_path):
-    rig = ready(tmp_path, texts=[FIXED, "Committed.", "Fixed."], gates=LINT); lint_debt(rig, DEBT + NEW, DEBT)
+    rig = aware(tmp_path, texts=[FIXED, "Committed.", "Fixed."], gates=LINT); lint_debt(rig, DEBT + NEW, DEBT)
     rig.llm.after_call[2] = lambda: (rig.worktree / "findings.txt").write_text(DEBT)
     run = await rig.go()
     fix = rig.llm.calls[2]["prompt"]
-    new, known = fix.split("What the base already has")
+    output, compared = fix.split(f"The same command fails on the base too (`{BASE}`), and Cleave compared")
+    assert f"{rig.worktree}/{CARD}:428:1: Exceeded max line length" in output       # the output's end, as before
+    assert f"{rig.worktree}/app/src/main/java/com/acme/shop/Login.kt:7:1: Exceeded" in output
+    new, known = compared.split("What the base already has")
     assert "Login.kt: Exceeded max line length (120) [MaximumLineLength]" in new and CARD not in new
-    assert CARD in known and "Login.kt" not in known and ":428:" not in fix
-    assert f"fails on the base too (`{BASE}`)" in fix and "leave the base's own failures as they are" in fix
+    assert CARD in known and "Login.kt" not in known and ":428:" not in compared
+    assert "until only the base's own findings remain" in fix and "until it passes" not in fix
     assert (run.state, run.gate_round, len(rig.checkout.base_dirs)) == ("pr_open", 1, 1)
     assert [record["gate"] for record in run.inherited] == ["lint"]
 
-async def test_a_failure_the_base_has_too_that_cannot_be_read_still_goes_back_and_says_so(tmp_path):
-    rig = ready(tmp_path, texts=[FIXED, "Committed.", "Tried."], gates={"test": "echo something broke; exit 1"},
-                gate_rounds=1)
+@pytest.mark.parametrize("output", ["echo something broke", "echo \"Execution failed for task ':app:detekt'.\""])
+async def test_a_gate_whose_output_names_no_finding_never_runs_on_the_base(tmp_path, output):
+    # Nothing to compare: whatever the base did, the gate would go back.
+    rig = aware(tmp_path, texts=[FIXED, "Committed.", "Tried."], gates={"test": f"{output}; exit 1"}, gate_rounds=1)
     run = await rig.go()
     assert (run.state, run.reason, pushes(rig)) == ("stopped", "gates still failing after 1 rounds: test", 0)
     fix = rig.llm.calls[2]["prompt"]
-    assert "something broke" in fix and f"The same command fails on the base too (`{BASE}`)" in fix
-    assert run.inherited == [] and len(rig.checkout.base_dirs) == 1
+    assert output.removeprefix("echo ").strip('"') in fix and "on the base" not in fix
+    assert run.inherited == [] and rig.checkout.base_dirs == [] and "merge_base" not in rig.checkout.calls
+
+# ktlint's plain reporter: no detekt [Rule] at the end, so no finding Cleave reads
+KTLINT = 'app/src/main/java/com/acme/shop/Login.kt:77:5: Unexpected blank line(s) before "}" (standard:no-blank-line)\n'
+
+async def test_a_failure_line_the_base_does_not_print_goes_back_and_says_the_base_fails_too(tmp_path):
+    rig = aware(tmp_path, texts=[FIXED, "Committed.", "Tried."], gates=LINT, gate_rounds=1)
+    lint_debt(rig, DEBT + KTLINT, MOVED)
+    run = await rig.go()
+    assert (run.state, run.reason, run.inherited) == ("stopped", "gates still failing after 1 rounds: lint", [])
+    fix = rig.llm.calls[2]["prompt"]
+    assert "Login.kt:77:5: Unexpected blank line(s)" in fix
+    assert f"The same command fails on the base too (`{BASE}`), and Cleave could not tell which" in fix
 
 async def test_a_failure_the_base_does_not_have_goes_back_as_before(tmp_path):
-    rig = ready(tmp_path, texts=[FIXED, "Committed.", "Fixed."], gates=LINT); lint_debt(rig, NEW, "")
+    rig = aware(tmp_path, texts=[FIXED, "Committed.", "Fixed."], gates=LINT); lint_debt(rig, NEW, "")
     rig.llm.after_call[2] = lambda: (rig.worktree / "findings.txt").unlink()
     run = await rig.go()
     fix = rig.llm.calls[2]["prompt"]
@@ -1015,7 +1040,7 @@ async def test_a_failure_the_base_does_not_have_goes_back_as_before(tmp_path):
     assert (run.state, run.inherited) == ("pr_open", []) and "Gates: lint ok" in rig.notifier.sent[-1].text
 
 async def test_the_fake_tests_check_and_a_gate_that_could_not_run_never_run_on_the_base(tmp_path):
-    rig = ready(tmp_path, gates={"test": "exit 127"}, gate_rounds=0)
+    rig = aware(tmp_path, gates={"test": "exit 127"}, gate_rounds=0)
     test = rig.worktree / "app" / "src" / "test" / "LoginTest.kt"
     test.parent.mkdir(parents=True)
     test.write_text('val source = File("app/src/main/java/Login.kt").readText()\n')
@@ -1024,16 +1049,15 @@ async def test_the_fake_tests_check_and_a_gate_that_could_not_run_never_run_on_t
     assert (run.state, run.reason) == ("stopped", "gates still failing after 0 rounds: test, fake-tests")
     assert "merge_base" not in rig.checkout.calls and rig.checkout.base_dirs == []
 
-async def test_with_base_aware_gates_off_no_gate_runs_on_the_base(tmp_path):
-    rig = ready(tmp_path, gates=LINT, gate_rounds=0); lint_debt(rig)
-    rig.repo.cfg.skill_flow.base_aware_gates = False
+async def test_without_base_aware_gates_no_gate_runs_on_the_base(tmp_path):
+    rig = ready(tmp_path, gates=LINT, gate_rounds=0); lint_debt(rig)       # the key left out: off by default
     run = await rig.go()
     assert (run.state, run.reason) == ("stopped", "gates still failing after 0 rounds: lint")
     assert "merge_base" not in rig.checkout.calls and rig.checkout.base_dirs == []
 
 @pytest.mark.parametrize("where", ["merge_base", "base_worktree"])
 async def test_a_base_that_cannot_be_checked_leaves_the_gate_failing_as_it_is(tmp_path, caplog, where):
-    rig = ready(tmp_path, gates=LINT, gate_rounds=0); lint_debt(rig)
+    rig = aware(tmp_path, gates=LINT, gate_rounds=0); lint_debt(rig)
     if where == "merge_base":
         rig.checkout.merge_base = raising(CheckoutError("git merge-base failed: fatal: bad object"))
     else:
@@ -1043,16 +1067,59 @@ async def test_a_base_that_cannot_be_checked_leaves_the_gate_failing_as_it_is(tm
     assert (run.state, run.reason) == ("stopped", "gates still failing after 0 rounds: lint")
     assert "fatal: bad object" in caplog.text or "fatal: no space left" in caplog.text
 
-async def test_a_gate_that_could_not_run_on_the_base_is_tried_there_again_next_round(tmp_path):
-    rig = ready(tmp_path, texts=[FIXED, "Committed.", "Tried."],
-                gates={"lint": 'if [ -f base.txt ]; then exit 124; fi; echo broke; exit 1'}, gate_rounds=1)
-    rig.checkout.base_files = {"base.txt": ""}
+async def test_a_gate_that_could_not_run_on_the_base_is_not_tried_there_again_next_round(tmp_path, caplog):
+    gates = {"lint": f'if [ -f base.txt ]; then exit 124; fi; {LINT["lint"]}'}
+    rig = aware(tmp_path, texts=[FIXED, "Committed.", "Tried."], gates=gates, gate_rounds=1); lint_debt(rig)
+    rig.checkout.base_files["base.txt"] = ""
+    with caplog.at_level(logging.WARNING):
+        run = await rig.go()
+    assert (run.state, run.gate_round, len(rig.checkout.base_dirs)) == ("stopped", 1, 1)
+    assert "on the base" not in rig.llm.calls[2]["prompt"] and caplog.text.count("not run on the base") == 2
+
+async def test_a_gates_steps_rounds_run_the_base_once_and_a_new_step_runs_it_again(tmp_path):
+    rig = aware(tmp_path, texts=[FIXED, "Committed.", "Tried."], gates=LINT, gate_rounds=1)
+    lint_debt(rig, DEBT + NEW, MOVED)                  # the new finding stays: both rounds compare with the base
+    run = await rig.go()
+    assert (run.state, run.gate_round, len(rig.checkout.base_dirs)) == ("stopped", 1, 1)
+    # Approve: a new gates step, which keeps nothing of the last one's base runs.
+    rig.store.claim(run.id, ("stopped",), NOW, "queued")
+    rig.llm.items = ["Tried again."]
     run = await rig.go()
     assert (run.state, len(rig.checkout.base_dirs)) == ("stopped", 2)
-    assert "on the base" not in rig.llm.calls[2]["prompt"]
+
+async def test_a_second_run_on_the_same_base_runs_the_base_itself(tmp_path):
+    rig = aware(tmp_path, texts=[FIXED, "Committed.", FIXED.replace("ACME-1", "ACME-2"), "Committed."], gates=LINT)
+    lint_debt(rig)
+    first = await rig.go()
+    rig.add_run("ACME-2", NOW, summary="Logout hangs")
+    other = rig.checkout.worktree("worktrees/ACME-2"); other.mkdir(parents=True)
+    (other / "findings.txt").write_text(DEBT); rig.write_description("d", key="ACME-2")
+    second = await rig.go()
+    assert (first.state, second.state, second.ticket_id) == ("pr_open", "pr_open", "ACME-2")
+    assert [record["base"] for record in first.inherited + second.inherited] == [BASE, BASE]
+    assert rig.checkout.calls.count(("base_worktree", BASE)) == 2 and len(rig.checkout.base_dirs) == 2
+
+@pytest.mark.parametrize("killed", ["exit 137", "kill -9 $$"])      # the shell's report of a kill, and Python's
+async def test_a_gate_a_signal_ended_goes_back_as_it_is_without_a_base_run(tmp_path, killed):
+    rig = aware(tmp_path, gates={"lint": f'sed "s|^|$(pwd)/|" findings.txt; {killed}'}, gate_rounds=0)
+    lint_debt(rig)
+    run = await rig.go()
+    assert (run.state, run.reason) == ("stopped", "gates still failing after 0 rounds: lint")
+    assert "merge_base" not in rig.checkout.calls and rig.checkout.base_dirs == []
+
+@pytest.mark.parametrize("killed", ["exit 137", "kill -9 $$"])
+async def test_a_base_run_a_signal_ended_could_not_run_there(tmp_path, caplog, killed):
+    rig = aware(tmp_path, gates={"lint": f'sed "s|^|$(pwd)/|" findings.txt; if [ -f base.txt ]; then {killed}; fi; '
+                                         "exit 1"}, gate_rounds=0)
+    lint_debt(rig, DEBT, DEBT)
+    rig.checkout.base_files["base.txt"] = ""
+    with caplog.at_level(logging.WARNING):
+        run = await rig.go()
+    assert (run.state, run.reason) == ("stopped", "gates still failing after 0 rounds: lint")
+    assert len(rig.checkout.base_dirs) == 1 and "ended by a signal" in caplog.text
 
 async def test_the_bases_command_holds_the_slot_and_its_worktree_does_not(tmp_path, monkeypatch):
-    rig = ready(tmp_path, gates=LINT); lint_debt(rig)
+    rig = aware(tmp_path, gates=LINT); lint_debt(rig)
     real, seen = publish_module.run_gate, []
 
     async def spy(worktree, *args, **kwargs):
@@ -1064,8 +1131,17 @@ async def test_the_bases_command_holds_the_slot_and_its_worktree_does_not(tmp_pa
     assert run.state == "pr_open" and seen == [(rig.checkout.base_dirs[0], True)]
     assert ("base_worktree", BASE) in rig.checkout.calls and rig.checkout.under_slot == []
 
+async def test_the_findings_are_stored_redacted_so_no_message_shows_the_token(tmp_path):
+    secret = f"{CARD}:12:1: Hardcoded token {TOKEN} in a URL [HardcodedSecret]\n"
+    rig = aware(tmp_path, gates=LINT); lint_debt(rig, DEBT + secret, MOVED + secret)
+    run = await rig.go()
+    assert run.state == "pr_open" and f"{CARD}: Hardcoded token *** in a URL [HardcodedSecret]" in run.inherited[0][
+        "findings"]
+    assert TOKEN not in repr(run.inherited) and TOKEN not in rig.notifier.sent[-1].text
+    assert "Hardcoded token *** in a URL" in rig.notifier.sent[-1].text
+
 async def test_a_push_retry_still_records_the_inherited_failure(tmp_path):
-    rig = ready(tmp_path, gates=LINT); lint_debt(rig)
+    rig = aware(tmp_path, gates=LINT); lint_debt(rig)
     rig.checkout.push_errors = [CheckoutError("push rejected: non-fast-forward")]
     run = await rig.go()
     rig.store.claim(run.id, ("stopped",), NOW, "queued")
@@ -1073,14 +1149,209 @@ async def test_a_push_retry_still_records_the_inherited_failure(tmp_path):
     assert run.state == "pr_open" and "Gates: lint fails as on the base" in rig.notifier.sent[-1].text
     assert CARD in rig.vcs.opened[0][1] and len(rig.checkout.base_dirs) == 1
 
-async def test_the_record_is_kept_whole_when_the_description_is_cut(tmp_path):
-    rig = ready(tmp_path, gates=LINT); lint_debt(rig); rig.write_description("d" * 70000)
+async def test_the_record_stays_whole_when_the_description_is_cut(tmp_path):
+    rig = aware(tmp_path, gates=LINT); lint_debt(rig); rig.write_description("d" * 70000)
     await rig.go()
     body = rig.vcs.opened[0][1]
     assert len(body) == 60000 and body.endswith(f"{CARD}: Exceeded max line length (120) [MaximumLineLength]")
 
+def rule_findings(count, width=0):
+    return [f"{CARD}: Rule {n} broken{' ' + 'x' * width if width else ''} [R{n}]" for n in range(count)]
+
+async def test_a_long_record_is_capped_and_leaves_the_note_and_the_description_their_room(tmp_path):
+    rig = aware(tmp_path); rig.write_description("d" * 70000)
+    [run] = rig.store.runs_for_ticket(SCOPE, "ACME-1")
+    run.branch, run.facts = "ACME-1-fix", {**run.facts, "base_branch": "develop", "base_reason": "a rule"}
+    run.inherited = [{"gate": "lint", "base": BASE, "findings": rule_findings(700)}]
+    await rig.runner._open_pr(rig.repo, run)
+    body = rig.vcs.opened[0][1]
+    assert len(body) <= publish_module.DESCRIPTION_LIMIT and body.startswith("Base branch: `develop` (a rule)\n\nddd")
+    description, section = body.split("\n\n## Gates that fail on the base too\n\n")
+    assert len(description) >= publish_module.DESCRIPTION_KEPT and set(description.split("\n\n")[1]) == {"d"}
+    assert f"\n    {CARD}: Rule 29 broken [R29]\n\n… and 670 more" in section and "Rule 30 broken" not in section
+
+def test_a_record_too_long_for_its_room_lists_fewer_findings_each_whole():
+    records = [{"gate": gate, "base": BASE, "findings": rule_findings(700, 1000)}
+               for gate in ("test", "lint", "build")]
+    section = publish_module._inherited_section(records, 57000)
+    assert len(section) <= 57000
+    listed = [line[4:] for line in section.splitlines() if line.startswith("    ")]
+    assert 0 < len(listed) < 3 * publish_module.INHERITED_LISTED and set(listed) <= set(rule_findings(700, 1000))
+    assert section.count(f"… and {700 - len(listed) // 3} more") == 3
+    assert publish_module._inherited_section([], 57000) == ""
+    # A room too small even for the gates' lines: whole lines only, no finding.
+    tiny = publish_module._inherited_section(records, 300)
+    whole = {*publish_module._inherited_section(records, 10**9).split("\n"), "… and 700 more"}
+    assert 0 < len(tiny) <= 300 and set(tiny.split("\n")) <= whole and tiny.endswith("… and 700 more")
+
+async def test_an_open_pr_found_for_the_branch_gets_the_record_as_a_comment(tmp_path):
+    rig = aware(tmp_path, gates=LINT); lint_debt(rig)
+    rig.vcs.existing = {"ACME-1-fix": (7, URL_7)}
+    run = await rig.go()
+    assert (run.state, run.pr_number, rig.vcs.opened) == ("pr_open", 7, [])
+    [(number, comment)] = rig.vcs.comments
+    assert number == 7 and comment.startswith("## Gates that fail on the base too\n\nCleave's gates below failed")
+    assert f"`lint` on the base {BASE}:" in comment and f"\n    {CARD}: Exceeded max" in comment
+    # Approve after a restart cut the push step: the record is not posted again.
+    rig.store.claim(run.id, ("pr_open",), NOW, "queued")
+    await rig.go()
+    assert len(rig.vcs.comments) == 1
+
+async def test_no_published_record_shows_the_gate_command_and_the_secret_it_holds(tmp_path):
+    secret = "s3cr3t-value-42"                  # as the loader resolved ${API_SECRET} into the command
+    gates = {"lint": f"export API_SECRET={secret}; {LINT['lint']}"}
+    for case in ("new PR", "open PR"):
+        rig = aware(tmp_path / case, gates=gates); lint_debt(rig)
+        if case == "open PR":
+            rig.vcs.existing = {"ACME-1-fix": (7, URL_7)}
+        run = await rig.go()
+        assert run.state == "pr_open" and run.inherited and secret not in repr(run.inherited)
+        published = [body for _, body, *_ in rig.vcs.opened] + [body for _, body in rig.vcs.comments]
+        assert len(published) == 1 and "`lint` on the base" in published[0] and CARD in published[0]
+        assert secret not in published[0] and secret not in rig.notifier.sent[-1].text
+
+async def test_a_pr_found_after_its_opening_failed_gets_the_record_as_a_comment(tmp_path):
+    rig = aware(tmp_path, gates=LINT); lint_debt(rig)
+
+    async def open_pr(*args, **kwargs):
+        rig.vcs.existing["ACME-1-fix"] = (7, URL_7)     # it stands, but its answer was lost
+        raise httpx.ReadTimeout("timed out")
+
+    rig.vcs.open_pr = open_pr
+    run = await rig.go()
+    assert (run.state, run.pr_number) == ("pr_open", 7)
+    [(number, comment)] = rig.vcs.comments
+    assert number == 7 and CARD in comment
+
+def next_commit(rig, run, sha, findings_txt):
+    """The run gated again (Approve after a reply's commit, say) on `sha`, its lint output now `findings_txt`."""
+    rig.checkout.sha = sha
+    (rig.worktree / "findings.txt").write_text(findings_txt)
+    rig.store.claim(run.id, ("pr_open",), NOW, "queued", phase="gates")
+
+async def test_a_later_commit_whose_gates_all_pass_says_the_earlier_record_no_longer_applies(tmp_path):
+    rig = aware(tmp_path, gates=LINT); lint_debt(rig)
+    rig.vcs.existing = {"ACME-1-fix": (7, URL_7)}
+    run = await rig.go()
+    next_commit(rig, run, "d" * 40, "")
+    run = await rig.go()
+    assert (run.state, run.inherited, len(rig.vcs.comments)) == ("pr_open", [], 2)
+    assert rig.vcs.comments[1] == (7, ("## Gates that fail on the base too\n\nCleave's gates all pass on `ddddddd`: "
+                                       "the earlier note on gates that fail on the base no longer applies."))
+
+async def test_a_later_commit_with_another_record_posts_it_and_the_same_record_is_not_posted_again(tmp_path):
+    rig = aware(tmp_path, gates=LINT); lint_debt(rig, DEBT + NEW, MOVED + NEW)
+    run = await rig.go()                                # the run opens the PR: the record is in its body
+    assert rig.vcs.comments == [] and "Login.kt" in rig.vcs.opened[0][1]
+    next_commit(rig, run, "d" * 40, DEBT + NEW)         # the same findings: nothing new to say
+    run = await rig.go()
+    assert rig.vcs.comments == []
+    next_commit(rig, run, "e" * 40, DEBT)               # one finding fewer: the record changed
+    run = await rig.go()
+    [(number, comment)] = rig.vcs.comments
+    assert number == 5 and CARD in comment and "Login.kt" not in comment
+
+@pytest.mark.parametrize("command", [f"{LINT['lint']} && true", f"{LINT['lint']} || exit 1"])
+async def test_a_chained_gate_command_goes_back_without_a_base_run(tmp_path, command):
+    rig = aware(tmp_path, gates={"lint": command}, gate_rounds=0); lint_debt(rig)
+    run = await rig.go()
+    assert (run.state, run.reason) == ("stopped", "gates still failing after 0 rounds: lint")
+    assert "merge_base" not in rig.checkout.calls and rig.checkout.base_dirs == []
+
+@pytest.mark.parametrize("command", [
+    f"set -e\n{LINT['lint']}",                                                       # errexit, as a chain
+    ('sed "s|^|$(pwd)/|" findings.txt; '                                            # tests failed, none named
+     "echo '> There were failing tests. See the report at: file:///r/index.html'; exit 1"),
+])
+async def test_an_errexit_command_or_quiet_tests_go_back_without_a_base_run(tmp_path, command):
+    rig = aware(tmp_path, gates={"test": command}, gate_rounds=0); lint_debt(rig)
+    run = await rig.go()
+    assert (run.state, run.reason) == ("stopped", "gates still failing after 0 rounds: test")
+    assert "merge_base" not in rig.checkout.calls and rig.checkout.base_dirs == []
+
+async def test_a_record_another_pr_got_counts_as_none_and_the_pr_now_found_gets_it(tmp_path):
+    rig = aware(tmp_path, gates=LINT); lint_debt(rig)
+    run = await rig.go()                                    # #5, opened by the run with the record in its body
+    rig.vcs.existing = {"ACME-1-fix": (7, URL_7)}           # #5 closed since; the branch's open PR is #7
+    next_commit(rig, run, "d" * 40, DEBT)                   # the same findings
+    run = await rig.go()
+    [(number, comment)] = rig.vcs.comments
+    assert (run.pr_number, number, run.pr_record["pr"]) == (7, 7, 7) and CARD in comment
+
+async def test_a_description_cut_inside_a_code_block_has_it_closed_before_the_record(tmp_path):
+    rig = aware(tmp_path, gates=LINT); lint_debt(rig)
+    rig.write_description("Logs:\n```text\n" + "line\n" * 20000 + "```\nThe end.")
+    await rig.go()
+    body = rig.vcs.opened[0][1]
+    description, section = body.split("\n\n## Gates that fail on the base too")
+    assert len(body) <= publish_module.DESCRIPTION_LIMIT and description.endswith("\n```")
+    assert sum(line.startswith("```") for line in description.split("\n")) == 2 and CARD in section
+
+def test_a_stored_record_is_rendered_with_its_count():
+    stored = [{"gate": "lint", "base": BASE, "findings": rule_findings(30), "count": 700, "digest": "0" * 12}]
+    section = publish_module._inherited_section(stored, 57000)
+    assert f"    {CARD}: Rule 29 broken [R29]\n\n… and 670 more" in section
+
+async def test_a_later_commit_whose_findings_differ_past_the_listed_ones_posts_the_new_record(tmp_path):
+    def lines(names):
+        return "".join(f"app/src/main/{name}.kt:1:1: Function too long [LongMethod]\n" for name in names)
+
+    names = [f"F{n:02}" for n in range(40)]
+    rig = aware(tmp_path, gates=LINT); lint_debt(rig, lines(names), lines(names + ["G39"]))
+    rig.vcs.existing = {"ACME-1-fix": (7, URL_7)}
+    run = await rig.go()
+    next_commit(rig, run, "d" * 40, lines(names[:-1] + ["G39"]))      # the same first 30, another 40th
+    run = await rig.go()
+    first, second = rig.vcs.comments                # the record changed, though not in the findings it lists
+    assert "… and 10 more" in first[1] and second == first
+    # A base that moved on, with the same findings: the PR's record still holds.
+    rig.checkout.merge_bases = {"develop": "f" * 40}
+    next_commit(rig, run, "e" * 40, lines(names[:-1] + ["G39"]))
+    run = await rig.go()
+    assert run.inherited[0]["base"] == "f" * 40 and len(rig.vcs.comments) == 2
+
+async def test_a_pr_the_run_opens_has_the_record_in_its_body_and_gets_no_comment(tmp_path):
+    rig = aware(tmp_path, gates=LINT); lint_debt(rig)
+    run = await rig.go()
+    assert CARD in rig.vcs.opened[0][1] and rig.vcs.comments == []
+    rig.store.claim(run.id, ("pr_open",), NOW, "queued")    # the PR it opened is found now
+    await rig.go()
+    assert rig.vcs.comments == []
+
+async def test_an_open_pr_gets_no_comment_when_no_gate_fails_as_on_the_base(tmp_path):
+    rig = aware(tmp_path, gates={"lint": "true"})
+    rig.vcs.existing = {"ACME-1-fix": (7, URL_7)}
+    assert (await rig.go()).state == "pr_open" and rig.vcs.comments == []
+
+async def test_a_comment_the_forge_refuses_leaves_the_record_to_the_pr_message(tmp_path, caplog):
+    rig = aware(tmp_path, gates=LINT); lint_debt(rig)
+    rig.vcs.existing = {"ACME-1-fix": (7, URL_7)}
+    rig.vcs.comment_error = httpx.ReadTimeout("timed out")
+    with caplog.at_level(logging.WARNING):
+        run = await rig.go()
+    assert run.state == "pr_open" and rig.vcs.comments == [] and "timed out" in caplog.text
+    assert "Gates: lint fails as on the base" in rig.notifier.sent[-1].text
+
+@respx.mock
+async def test_a_merge_request_open_on_gitlab_gets_the_record_as_a_note(tmp_path):
+    mrs = "https://gitlab.example.com/api/v4/projects/team%2Fsample-app/merge_requests"
+    mr_url = "https://gitlab.example.com/team/sample-app/-/merge_requests/7"
+    rig = aware(tmp_path, gates=LINT); lint_debt(rig)
+    gitlab = GitLabAdapter("t", "team/sample-app", "https://gitlab.example.com")
+    rig.runner._repos[SCOPE] = replace(rig.repo, vcs=gitlab)
+    respx.get(mrs).respond(200, json=[{"iid": 7, "web_url": mr_url, "title": "ACME-1: Login crashes",
+                                       "source_branch": "ACME-1-fix"}])
+    opened, note = respx.post(mrs).respond(201, json={}), respx.post(f"{mrs}/7/notes").respond(201, json={"id": 1})
+    run = await rig.go()
+    assert (run.state, run.pr_number, run.pr_url, opened.called) == ("pr_open", 7, mr_url, False)
+    [call] = note.calls
+    body = json.loads(call.request.content)["body"]
+    assert body.startswith("## Gates that fail on the base too") and "`lint` on the base" in body
+    assert f"\n    {CARD}: Exceeded max line length (120) [MaximumLineLength]" in body
+    await gitlab.close()
+
 async def test_real_git_a_failure_develop_already_has_is_published_with_its_record(tmp_path):
-    rig, co, bare = real_rig(tmp_path, [FIXED, "Committed."], gates=LINT)
+    rig, co, bare = real_rig(tmp_path, [FIXED, "Committed."], gates=LINT, base_aware_gates=True)
     work = tmp_path / "work"
     (work / "findings.txt").write_text(DEBT)
     git("add", ".", cwd=work); commit(work, "lint debt"); git("push", "origin", "HEAD:develop", cwd=work)
@@ -1100,5 +1371,6 @@ async def test_real_git_a_failure_develop_already_has_is_published_with_its_reco
     assert (run.state, len(rig.llm.calls), run.inherited[0]["base"]) == ("pr_open", 2, develop)
     assert git("rev-parse", "refs/heads/ACME-1-fix", cwd=bare) == git("rev-parse", "HEAD", cwd=wt)
     assert f"on the base {develop}:" in rig.vcs.opened[0][1]
-    assert list((tmp_path / "checkout.base").iterdir()) == [] and str(tmp_path / "checkout.base") not in git(
+    assert [entry.name for entry in (tmp_path / "checkout.base").iterdir()] == [_BASES_MARK]
+    assert str(tmp_path / "checkout.base") not in git(
         "worktree", "list", cwd=co.path)

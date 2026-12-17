@@ -125,4 +125,5 @@ reviewer:
 #   effort: xhigh
 #   timeout_seconds: 14400
 #   plan_review: true                   # a reader checks the plan before the stop before code
-#   base_aware_gates: true              # a failing gate's command runs on the base too
+#   base_aware_gates: true              # opt-in, off when left out: a failing gate's command runs on the base too
+#                                       # (a Gradle gate is compared only with --continue: "./gradlew detekt --continue")

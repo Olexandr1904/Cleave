@@ -15,17 +15,20 @@ from orchestrator.pr_writes import pr_title, tracker_writes_for_pr
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.checkout import CheckoutError
 from orchestrator.skillflow.gates import (
-    FAKE_TESTS,
+    INHERITED_LISTED,
     BaseNotRun,
     BaseRun,
+    BaseRuns,
     OnBase,
+    base_run,
     failing,
-    findings,
     gate_commands,
     inherited_record,
     on_base,
     run_gate,
     run_gates,
+    unfinished,
+    worth_comparing,
 )
 from orchestrator.skillflow.messages import pr_message, relay
 from orchestrator.skillflow.models import PUBLISH_PHASES, SkillRun
@@ -39,6 +42,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DESCRIPTION_LIMIT = 60000           # characters of the PR body (GitHub takes 65536)
+DESCRIPTION_KEPT = 2000             # description characters the record of failing-on-the-base gates never takes
+_RECORD_HEADING = "## Gates that fail on the base too"
+_FENCE_CLOSE = "\n```"
 # How many times the push step gates a branch again that moved since its gates before it stops the run: a gate that
 # commits on every run would otherwise gate for ever. Two: one move by hand and one by a gate are both gated.
 MAX_REGATES = 2
@@ -53,23 +59,43 @@ def _gate_detail(failures: list[GateResult]) -> str:
                        for f in failures)
 
 
-def _inherited_section(run: SkillRun) -> str:
-    """The PR body's record of the gates that failed as they fail on the base; "" when none did."""
-    if not run.inherited:
+def _inherited_section(inherited: list[dict], room: int) -> str:
+    """The PR's record of the gates that failed as they fail on the base (SkillRun.inherited), in at most `room`
+    characters; "" when none did. Each gate is named, never its command (which may hold a secret), and lists its first
+    INHERITED_LISTED findings, fewer when they do not fit (each one whole), then how many more it has (its `count`: a
+    record keeps only the findings it lists)."""
+    if not inherited:
         return ""
-    parts = ["", "## Gates that fail on the base too",
-             ("Cleave's gates below failed on this change with only findings the base already has: the change does "
-              "not add them, and leaves them as they are.")]
-    for record in run.inherited:
-        parts.append(f"`{record['gate']}` (`{record['command']}`) on the base {record['base']}:")
-        parts.append("\n".join(f"    {finding}" for finding in record["findings"]))
-    return "\n\n".join(parts)
+    for listed in range(INHERITED_LISTED, -1, -1):
+        parts = [_RECORD_HEADING,
+                 ("Cleave's gates below failed on this change with only findings the base already has: the change "
+                  "does not add them, and leaves them as they are.")]
+        for record in inherited:
+            shown = record["findings"][:listed]
+            more = record.get("count", len(record["findings"])) - len(shown)
+            parts.append(f"`{record['gate']}` on the base {record['base']}:")
+            parts += ["\n".join(f"    {finding}" for finding in shown)] if shown else []
+            parts += [f"… and {more} more"] if more > 0 else []
+        if len(section := "\n\n".join(parts)) <= room:
+            return section
+    return section[:room].rpartition("\n")[0].rstrip()   # too many gates for the room even with no finding: whole lines
+
+
+def _open_fence(text: str) -> bool:
+    """Whether `text` ends inside a ``` code block: it holds an odd number of lines that start with ```."""
+    return sum(line.startswith("```") for line in text.split("\n")) % 2 == 1
+
+
+def _record_key(inherited: list[dict]) -> list[tuple[str, str]]:
+    """What tells two records of gates that fail on the base apart: their gates and the digests of all their findings,
+    not the base commit nor the findings they list."""
+    return [(record["gate"], record.get("digest", "")) for record in inherited]
 
 
 class PublishSteps:
     """The commit, gates and push steps of SkillRunner (a mixin): it uses the host's _turn, _save, _park, _emit,
-    _env, _worktree, _notes_rel, _base, _base_gone, _check_base, _slot, _base_runs, _from_deferred, _tracker_for
-    and _stamp."""
+    _env, _worktree, _notes_rel, _base, _base_gone, _check_base, _slot, _from_deferred, _tracker_for and
+    _stamp."""
 
     async def _publish(self, repo: SkillRepo, run: SkillRun) -> None:
         """The commit, gates and push steps, from run.phase on. A step that passes moves the run to the next and
@@ -111,10 +137,11 @@ class PublishSteps:
         run.state = "gates"
         self._save(run)
         self._emit(run)
+        base_runs = BaseRuns()      # this step's runs on the base: its rounds reuse them, and they end with it
         while True:
             judged = await self._head(repo, run)
             results = await self._run_gates(repo, run)
-            bases = await self._on_base(repo, run, failing(results))
+            bases = await self._on_base(repo, run, failing(results), base_runs)
             if not (failures := failing(results, bases)):
                 break
             if run.gate_round >= repo.cfg.skill_flow.gate_rounds:
@@ -125,7 +152,7 @@ class PublishSteps:
             prompt = fix_prompt(failures, self._description_path(repo, run), bases)
             text = await self._publish_turn(repo, run, prompt)
             await self._check_commit(repo, run, text)
-        run.inherited = inherited_record(results, bases)
+        run.inherited = inherited_record(results, bases, repo.checkout.redact)
         run.gated_sha = judged
         run.phase = "push"
         self._save(run)
@@ -142,15 +169,19 @@ class PublishSteps:
             return await run_gates(worktree, gate_commands(repo.cfg, self._base(repo, run)), env,
                                    changed_files=changed)
 
-    async def _on_base(self, repo: SkillRepo, run: SkillRun, failures: list[GateResult]) -> dict[str, OnBase]:
-        """Each failing gate's command, run on the base too (by gate name): on the commit the branch left the run's
-        own base at (_base), in a worktree of its own, with the gates' environment and in the slot, once per base
-        commit and command (_base_runs). Not the fake-tests check, which has no command, nor a gate that could not
-        run. A base that cannot be checked leaves its gate out: it fails as it is."""
-        commands = [f for f in failures if f.name != FAKE_TESTS and not f.could_not_run]
-        if not (commands and repo.cfg.skill_flow.base_aware_gates):
+    async def _on_base(self, repo: SkillRepo, run: SkillRun, failures: list[GateResult],
+                       base_runs: BaseRuns) -> dict[str, OnBase]:
+        """Each failing gate's command, run on the base too (by gate name), with base_aware_gates on: on the commit
+        the branch left the run's own base at (_base), in a worktree of its own, with the gates' environment and in
+        the slot, once per gates step, repo, base commit and command (`base_runs`). Only a gate worth it
+        (worth_comparing): not the fake-tests check, which has no command, a gate that did not finish, or one whose
+        output names no finding Cleave reads. A base that cannot be checked leaves its gate out: it fails as it is."""
+        if not repo.cfg.skill_flow.base_aware_gates:
             return {}
-        worktree, env = self._worktree(repo, run), await self._env(repo)
+        worktree = self._worktree(repo, run)
+        if not (commands := [f for f in failures if worth_comparing(f, worktree)]):
+            return {}
+        env = await self._env(repo)
         try:
             sha = await repo.checkout.merge_base(worktree, self._base(repo, run))
         except CheckoutError as e:
@@ -160,8 +191,8 @@ class PublishSteps:
         for gate in commands:
             make = partial(self._run_on_base, repo, sha, gate.name, gate.command, env)
             try:
-                base = await self._base_runs.get(sha, gate.command, make)
-            except (CheckoutError, BaseNotRun) as e:
+                base = await base_runs.get((repo.scope, sha, gate.command), make)
+            except BaseNotRun as e:
                 logger.warning("%s: gate %s not run on the base %s: %s", run.ticket_id, gate.name, sha, e)
                 continue
             bases[gate.name] = on_base(gate, worktree, sha, base)
@@ -169,13 +200,17 @@ class PublishSteps:
 
     async def _run_on_base(self, repo: SkillRepo, sha: str, name: str, command: str,
                            env: dict[str, str]) -> BaseRun:
-        """The gate's command in a worktree of the base commit `sha`; only the command holds the slot."""
-        async with repo.checkout.base_worktree(sha, repo.cfg.skill_flow.required_files) as path:
-            async with self._slot:
-                result = await run_gate(path, name, command, env)
-            if why := result.could_not_run:
-                raise BaseNotRun(why)
-            return BaseRun(result.passed, findings(result.output, path))
+        """The gate's command in a worktree of the base commit `sha`; only the command holds the slot. BaseNotRun
+        when it could not be checked there: no worktree, or a command that did not finish (unfinished)."""
+        try:
+            async with repo.checkout.base_worktree(sha, repo.cfg.skill_flow.required_files) as path:
+                async with self._slot:
+                    result = await run_gate(path, name, command, env)
+                if why := unfinished(result):
+                    raise BaseNotRun(why)
+                return base_run(result, path)
+        except CheckoutError as e:
+            raise BaseNotRun(str(e)) from None
 
     async def _push(self, repo: SkillRepo, run: SkillRun, passed: list[GateResult] | None) -> None:
         """Push the commit the gates passed, then take the branch's open PR or open one; the run ends as pr_open, a
@@ -207,11 +242,22 @@ class PublishSteps:
         run.pushed = True
         self._save(run)
         # After the push, never instead of it: a PR open for the branch since an earlier try shows this commit too.
-        found = await repo.vcs.find_pr_by_branch(run.branch) or await self._open_pr(repo, run)
+        if (found := await repo.vcs.find_pr_by_branch(run.branch)) is None:
+            number, url, opened = await self._open_pr(repo, run)
+            found = (number, url)
+            if opened:
+                # Its body holds the record. A restart between the PR's making and the save below posts the record
+                # again, as a comment: accepted.
+                run.pr_record = {"pr": number, "sha": run.gated_sha, "inherited": run.inherited}
+            # A PR found after a failed open may hold the record in its body already (its POST landed, the answer was
+            # lost), but find_pr_by_branch gives no body to tell: it gets the record as a comment too, which may then
+            # show twice. Accepted, rather than one more forge call.
         run.pr_number, run.pr_url = found
         self._save(run)  # the PR stands: kept even when its message cannot be built
-        # Only a run whose gates all passed reaches this step. On a retry their results are gone with the job that
-        # ran them, and the gates that passed are the configured ones.
+        await self._post_inherited(repo, run)
+        # Only a run whose gates passed, but for those that fail as they fail on the base (run.inherited), reaches
+        # this step. On a retry their results are gone with the job that ran them: the configured gates stand for
+        # them, each as passed, and pr_message names those of run.inherited as failing as on the base.
         commands = gate_commands(repo.cfg, self._base(repo, run))
         gates = passed if passed is not None else [GateResult(name, command, 0, True, "")
                                                     for name, command in commands.items()]
@@ -237,23 +283,63 @@ class PublishSteps:
         self._save(run)
         return await tracker_writes_for_pr(tracker, repo.cfg, run.ticket_id, run.pr_url), False
 
-    async def _open_pr(self, repo: SkillRepo, run: SkillRun) -> tuple[int, str]:
+    async def _post_inherited(self, repo: SkillRepo, run: SkillRun) -> None:
+        """Keep the record of the gates that fail on the base too up to date on a PR the run did not open with it, in
+        a comment (a merge request note on GitLab): the gated commit's record when the PR's last one (pr_record) is
+        another, or, when the PR has a record of an earlier commit and this one has none, that the gates all pass.
+        Once per gated commit: pr_record is saved before the comment is made, so neither a retry nor a restart posts
+        it twice. A comment the forge refuses leaves it to the PR message, and the daemon's log says so."""
+        # A record another PR got (one closed since, the branch's open PR another) is none for this one.
+        posted = run.pr_record if run.pr_record.get("pr") == run.pr_number else {}
+        if posted.get("sha") == run.gated_sha:
+            return
+        if run.inherited and _record_key(run.inherited) != _record_key(posted.get("inherited", [])):
+            body = _inherited_section(run.inherited, DESCRIPTION_LIMIT)
+        elif not run.inherited and posted.get("inherited"):
+            body = (f"{_RECORD_HEADING}\n\nCleave's gates all pass on `{run.gated_sha[:7]}`: the earlier note on gates "
+                    "that fail on the base no longer applies.")
+        else:
+            body = ""       # the PR's record, or its lack of one, holds for this commit too
+        run.pr_record = {"pr": run.pr_number, "sha": run.gated_sha, "inherited": run.inherited}
+        self._save(run)
+        if not body:
+            return
+        try:
+            await repo.vcs.comment_on_pr(run.pr_number, repo.checkout.redact(body))
+        except FORGE_ERRORS as e:
+            # Redacted before it is cut, so a token straddling the cut cannot leak in part.
+            text = " ".join(repo.checkout.redact(str(e)).split())[:_FORGE_REASON]
+            logger.warning("%s: the record of the gates that fail on the base too not posted on PR #%d: %s",
+                           run.ticket_id, run.pr_number, text)
+
+    async def _open_pr(self, repo: SkillRepo, run: SkillRun) -> tuple[int, str, bool]:
+        """(number, url, opened): `opened` when the PR was made with this body, not found after a failed open."""
         title = pr_title(run.ticket_id, run.summary)
         base = self._base(repo, run)
-        # First, so the cut never drops it; only a run of a repo with base rules has a reason to give.
+        # First, and the record below leaves it room, so no cut drops it; only a run of a repo with base rules has a
+        # reason to give.
         note = f"Base branch: `{base}` ({run.facts['base_reason']})\n\n" if run.facts.get("base_reason") else ""
-        # The record goes in whole, after the description cut to leave it room.
-        inherited = repo.checkout.redact(_inherited_section(run))[:DESCRIPTION_LIMIT]
-        body = repo.checkout.redact(note + self._description(repo, run))[:DESCRIPTION_LIMIT - len(inherited)]
-        body += inherited
+        # The record of the gates that fail on the base too goes last, capped so that it leaves the note and
+        # DESCRIPTION_KEPT characters of the description their room; the description is cut to what is left.
+        room = DESCRIPTION_LIMIT - len(note) - DESCRIPTION_KEPT - len("\n\n")
+        if inherited := repo.checkout.redact(_inherited_section(run.inherited, room)):
+            inherited = "\n\n" + inherited
+        text = repo.checkout.redact(note + self._description(repo, run))[:DESCRIPTION_LIMIT - len(inherited)]
+        # A description cut inside a code block (or left open by its writer) would show what follows as code: the
+        # block is closed first, within the room.
+        if _open_fence(text):
+            text = text[:DESCRIPTION_LIMIT - len(inherited) - len(_FENCE_CLOSE)]
+            text += _FENCE_CLOSE if _open_fence(text) else ""
+        body = text + inherited
         try:
             # Ready for review, and with no draft argument: GitLab's open_pr has none.
-            return await repo.vcs.open_pr(title, body, run.branch, base)
+            number, url = await repo.vcs.open_pr(title, body, run.branch, base)
+            return number, url, True
         except FORGE_ERRORS as e:
             # The PR may stand all the same (an answer lost to a timeout, its retry told "already exists"), and
             # the first find_pr_by_branch answers None also when its own request failed.
             if (found := await repo.vcs.find_pr_by_branch(run.branch)) is not None:
-                return found
+                return *found, False
             # Redacted before it is cut, so a token straddling the cut cannot leak in part.
             text = " ".join(repo.checkout.redact(str(e)).split())[:_FORGE_REASON]
             raise Stop(f"pull request not opened: {text}") from None

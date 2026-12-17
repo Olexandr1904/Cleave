@@ -48,7 +48,8 @@ class FakeCheckout:
     `bases` holds each call's (name, base) that takes one. A fetched branch's sha is BASE_SHA; `off_base` is
     base_problem's answer. merge_base answers `merge_bases` by base, else "a" * 40. base_worktree makes a real
     directory under `path`'s parent holding `base_files` (name: text), and with `base_error` set raises it instead;
-    `base_dirs` are the directories it made, each removed when its block ends."""
+    `base_dirs` are the directories it made, each removed when its block ends. sweep_bases records in `sweeps` how
+    many calls came before it (not in `calls`), and raises `sweep_error` when it is set."""
     base_branch = "develop"
 
     def __init__(self, path, slot):
@@ -61,6 +62,7 @@ class FakeCheckout:
         self.sha, self.forge_branches, self.pushed_shas = "b" * 40, set(), []
         self.bases, self.off_base = [], ""
         self.base_files, self.base_error, self.base_dirs, self.merge_bases = {}, None, [], {}
+        self.sweep_error, self.sweeps = None, []
         path.mkdir(parents=True)
 
     async def prepare(self, *, move=True):
@@ -148,6 +150,11 @@ class FakeCheckout:
         finally:
             shutil.rmtree(base)
 
+    async def sweep_bases(self):
+        self.sweeps.append(len(self.calls))
+        if self.sweep_error:
+            raise self.sweep_error
+
     async def push(self, branch, sha, base=""):
         self._git(("push", branch))
         self.bases.append(("push", base))
@@ -169,11 +176,18 @@ class FakeCheckout:
 
 class FakeVcs:
     """The forge: `existing` maps a head branch to its open PR; open_pr records its arguments and opens PR 5.
-    `sources` maps an open PR's number to its head branch."""
+    `sources` maps an open PR's number to its head branch. comment_on_pr (VCSInterface's) records each
+    (number, body) in `comments`, or raises `comment_error`."""
 
     def __init__(self):
         self.prs, self.error, self.keys = [], None, []
         self.existing, self.opened, self.finds, self.sources = {}, [], [], {}
+        self.comments, self.comment_error = [], None
+
+    async def comment_on_pr(self, pr_number, body):
+        if self.comment_error:
+            raise self.comment_error
+        self.comments.append((pr_number, body))
 
     async def open_pr_source_branch(self, number):
         return self.sources.get(number)
@@ -294,11 +308,11 @@ class Rig:
     with Cleave's skill `cleave:fix-this` (the config's skill names stay bare), the repo's environment file is
     `environment` and the runner copies the small plugin at `plugin_source`.
     With `live` the chat has the live messages' layer (`live`) on the rig's database, the host's
-    local time 12:22."""
+    local time 12:22. `base_aware_gates` is the repo's skill_flow key: off, as by default."""
 
     def __init__(self, tmp_path, mode="auto", texts=(), idle_seconds=0.01, gates=None, gate_rounds=2,
                  language_of=None, translator=None, standalone=False, cleave=False, live=False, limit=None,
-                 builds=1, slot_socket=None):
+                 builds=1, slot_socket=None, base_aware_gates=False):
         conn = connect(tmp_path / "reviewer.db")
         self.store, self.switches = SkillStore(conn), Switches(conn)
         self.switches.set("tickets", "running")          # paused on a first boot
@@ -314,7 +328,7 @@ class Rig:
                              bug_skill="fix-this", task_skill="implement-this", notes_dir="ai_instructions/{key}",
                              worktree_dir="worktrees/{key}", required_files=["local.properties"],
                              build_env=["JAVA_HOME"], effort="xhigh", gates=dict(gates or {}),
-                             gate_rounds=gate_rounds))
+                             gate_rounds=gate_rounds, base_aware_gates=base_aware_gates))
         self.cleave = cleave
         if cleave:
             self.environment = tmp_path / "app.environment.md"

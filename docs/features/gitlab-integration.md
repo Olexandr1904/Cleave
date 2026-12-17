@@ -2,7 +2,7 @@
 
 **Status:** Implemented
 **Created:** 2026-04-07
-**Updated:** 2026-05-12
+**Updated:** 2026-12-17
 **Author:** Oleksandr Brazhenko
 
 ## Description
@@ -28,6 +28,13 @@ end-to-end: clone → branch → push → MR → review-comment loop → CI gate
   private `_discussion_cache[pr_number]` map records each note's owning
   `discussion_id` so `reply_to_comment` and `resolve_comment` can post
   to the right thread without changing the `VCSInterface` contract.
+- Top-level comments: `comment_on_pr` (on `VCSInterface`, as on GitHub)
+  posts a note on the MR, outside any discussion
+  (`POST /merge_requests/:iid/notes`), through the same request path as the
+  other writes but sent once (`retry=False`): a note whose answer was lost
+  may stand, and a second POST would post it twice. The skill flow posts
+  the record of the gates that fail on the base too with it on an MR it
+  finds already open.
 - CI gate: `check_pr_status` calls `GET /merge_requests/:iid/pipelines`
   and returns `all_passing = (latest.status == "success")`. Latest is
   selected by pipeline `id` (monotonic per project) rather than

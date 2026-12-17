@@ -164,10 +164,13 @@ def pr_message(run: SkillRun, gates: list[GateResult], *, tracker: list[str] | N
                         else f"{g.name} {'ok' if g.passed else f'exit {g.exit_code}'}" for g in gates)
     gates_line = tr("Gates: {results}", results=results or tr("none configured"))
     for record in run.inherited:
-        shown, more = record["findings"][:FINDINGS_SHOWN], len(record["findings"]) - FINDINGS_SHOWN
+        # A record keeps its first findings only, and how many it has.
+        total = record.get("count", len(record["findings"]))
+        shown = record["findings"][:FINDINGS_SHOWN]
+        more = total - len(shown)
         gates_line += "\n" + "\n".join([
             tr("{gate} fails on the base {sha} too; what the base already has, not this change's ({findings}):",
-               gate=record["gate"], sha=record["base"][:12], findings=count(len(record["findings"]), "finding")),
+               gate=record["gate"], sha=record["base"][:12], findings=count(total, "finding")),
             *shown, *([tr("… and {n} more", n=more)] if more > 0 else [])])
     if tracker:
         first = tr("{header} — PR opened, tracker writes left to you: {url}", header=header(run), url=run.pr_url)

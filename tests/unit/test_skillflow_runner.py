@@ -167,6 +167,21 @@ async def test_restart_interrupts_and_approve_continues_the_same_session(tmp_pat
     assert rig.llm.calls[0]["resume"] is True and rig.llm.calls[0]["session_id"] == "sid-1"
     assert rig.llm.calls[0]["prompt"].startswith(CONTINUE)
 
+async def test_the_start_sweeps_each_checkouts_base_worktrees_and_a_failed_sweep_stops_nothing(tmp_path, caplog):
+    rig = Rig(tmp_path)
+    run = rig.store.in_states(("queued",))[0]
+    run.state, run.session_id, run.phase = "running", "sid-1", "work"; rig.store.save(run, NOW)
+    rig.checkout.sweep_error = OSError("disk gone")
+    with caplog.at_level(logging.WARNING):
+        await rig.runner.start()
+    assert (rig.checkout.sweeps, rig.checkout.calls) == ([0], []) and "base worktrees not swept" in caplog.text
+    assert rig.store.run(run.id).state == "interrupted"
+
+async def test_the_runners_prepare_sweeps_its_checkouts_base_worktrees_first(tmp_path):
+    rig = Rig(tmp_path, texts=["ACME-1 | no app fix | needs user: no"])
+    await rig.go()
+    assert rig.checkout.sweeps == [0] and rig.checkout.calls[0] == "prepare"
+
 async def test_telegram_down_when_a_run_parks(tmp_path):
     rig = Rig(tmp_path, mode="manual", texts=["Plan. Reply ok."])
     rig.notifier.fail = True

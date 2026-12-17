@@ -15,6 +15,9 @@ from orchestrator.reviewer.markdown import fenced, split_lines
 
 KIND_EMOJI = {"red": "🔴", "orange": "🟠", "yellow": "🟡", "question": "❓", "preexisting": "🟣"}
 CONFIRMED = ("red", "orange", "yellow")
+# What a review button posts (one tap, 2026-12-17): the confirmed findings and the questions. A pre-existing issue and
+# a drafted dropped candidate (a question too) are posted by number only.
+POSTED_BY_DEFAULT = (*CONFIRMED, "question")
 # A confirmed finding's severity in findings.json, by its report kind.
 SEVERITY = {"red": "critical", "orange": "major", "yellow": "minor"}
 _MAX_VERDICT = 40  # characters of a findings verdict

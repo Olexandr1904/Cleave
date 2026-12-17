@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 from orchestrator.reviewer.board import FIX_KINDS
 from orchestrator.reviewer.lines import _spaced
-from orchestrator.reviewer.report import CONFIRMED, Report
+from orchestrator.reviewer.report import CONFIRMED, POSTED_BY_DEFAULT, Report
 from orchestrator.tg_i18n import tr
 
 # Matched on the raw text, so the instruction keeps the operator's own wording.
@@ -58,8 +58,10 @@ _PHRASES = {
     "fix": ("fix", "fix findings", "пофикси", "почини", "фикс", "пофікси", "полагодь"),
     "filler": (
         "comments", "comment", "коментарии", "комментарии", "коменты", "комменты", "коментарі",
-        "коменти", "questions", "question", "вопросы", "вопрос", "питання",
+        "коменти",
     ),
+    # A filler too, but beside "all confirmed" with no number it adds the questions, as a review button does.
+    "questions": ("questions", "question", "вопросы", "вопрос", "питання"),
     # The fillers an event-only post takes: "approve comments" is not a bare approve.
     "and": ("and", "и", "і", "й", "та", "also", "+", "&"),
 }
@@ -69,9 +71,9 @@ _TOKENS = {
 _LONGEST = max(len(words) for words in _TOKENS)
 _EVENTS = ("APPROVE", "REQUEST_CHANGES")
 _POST_TOKENS = {
-    "post", "number", "filler", "and", *_EVENTS, "all_confirmed", "no_summary", "anyway",
+    "post", "number", "filler", "questions", "and", *_EVENTS, "all_confirmed", "no_summary", "anyway",
 }
-_REPLIES_TOKENS = {"post", "replies", "number", "filler", "and"}
+_REPLIES_TOKENS = {"post", "replies", "number", "filler", "questions", "and"}
 _ALL_REPLIES_TOKENS = {"post", "replies", "all"}
 _PUSH_POST_TOKENS = {"push", "and", "post", "replies", "all", "anyway"}
 _EVENT_ONLY_TOKENS = {*_EVENTS, "no_summary", "anyway", "and"}
@@ -86,6 +88,7 @@ class ReplyCommand:
     numbers: tuple[int, ...] = ()
     event: str = "COMMENT"
     all_confirmed: bool = False
+    questions: bool = False  # all_confirmed takes the questions too: a review button's post, never a typed one
     no_summary: bool = False
     anyway: bool = False  # a post: whatever GitHub shows; a push: protected files too
     instruction: str = ""
@@ -139,8 +142,9 @@ def parse_reply(text: str) -> ReplyCommand | None:
     flags = {"no_summary": "no_summary" in used, "anyway": "anyway" in used}
     if count["post"] == 1 and used <= _POST_TOKENS:
         all_confirmed = "all_confirmed" in used
+        questions = all_confirmed and "questions" in used and not numbers  # a number names the questions to post
         if numbers or all_confirmed or events:
-            return ReplyCommand("post", numbers, event, all_confirmed=all_confirmed, **flags)
+            return ReplyCommand("post", numbers, event, all_confirmed=all_confirmed, questions=questions, **flags)
         return None
     if events and used <= _EVENT_ONLY_TOKENS:
         return ReplyCommand("post", (), event, **flags)
@@ -155,7 +159,8 @@ def check_command(
     posted: set[int],
     drafted: set[int],
 ) -> ReplyCommand | str:
-    """The command with "all confirmed" expanded into numbers, or why nothing is done. An address message takes a
+    """The command with "all confirmed" expanded into numbers (with `questions`, a review button's, the questions
+    too), or why nothing is done. An address message takes a
     re-check's commands on its replies plan, and push, diff and again; a findings message takes push, diff and again
     only; "fix" works on a review message (the service decides whether it is a fixable self-review)."""
     if cmd.action == "fix":
@@ -191,13 +196,17 @@ def check_command(
         return tr('Name the replies: "post replies 1 3". Nothing was done.')
     items = report.items if report else ()
     dropped = {d.number for d in report.dropped} if report else set()
-    if cmd.all_confirmed:  # the confirmed numbers not posted yet; a named one is checked as named
-        confirmed = [item.number for item in items if item.kind in CONFIRMED]
+    if cmd.all_confirmed:  # the confirmed numbers (and questions) not posted yet; a named one is checked as named
+        kinds = POSTED_BY_DEFAULT if cmd.questions else CONFIRMED
+        confirmed = [item.number for item in items if item.kind in kinds and item.number not in dropped]
         left = tuple(n for n in confirmed if n not in posted)
         if confirmed and not left and not cmd.numbers:
+            if cmd.questions:
+                return tr("Nothing left to post: every confirmed finding and question is already posted at this "
+                          "head. Nothing was done.")
             return tr("Nothing left to post: every confirmed finding is already posted at this head. "
                       "Nothing was done.")
-        cmd = dataclasses.replace(cmd, numbers=cmd.numbers + left, all_confirmed=False)
+        cmd = dataclasses.replace(cmd, numbers=cmd.numbers + left, all_confirmed=False, questions=False)
     known = {item.number for item in items} | dropped
     if recheck:
         known |= {entry["n"] for entry in replies}

@@ -8,7 +8,7 @@ import posixpath
 
 from integrations.base.notifier import Button
 from orchestrator.reviewer.fix import fix_summary
-from orchestrator.reviewer.report import CONFIRMED, KIND_EMOJI, Report, ReportItem, confirmed_findings
+from orchestrator.reviewer.report import CONFIRMED, KIND_EMOJI, POSTED_BY_DEFAULT, Report, ReportItem
 from orchestrator.tg_i18n import N_, count, model_text, tr
 
 _REVIEW_HINT = N_(
@@ -154,25 +154,29 @@ def fix_buttons(kind: str, job_id: str, replies: list[dict], fix: dict, *,
     return buttons
 
 
-# A review message's buttons: each posts every confirmed finding with its event (replies._TAPS), as "post" typed.
+# A review message's buttons: each posts every confirmed finding and question with its event (replies._TAPS).
 _EVENT_BUTTONS = (("COMMENT", N_("Comment"), "rv_comment"), ("APPROVE", N_("Approve"), "rv_approve"),
                   ("REQUEST_CHANGES", N_("Request changes"), "rv_changes"))
 
 
-def review_buttons(job_id: str, suggested: str, *, own_pr: bool = False, confirmed: bool = True) -> list[Button]:
+def review_buttons(job_id: str, suggested: str, *, own_pr: bool = False, postable: bool = True) -> list[Button]:
     """The buttons of a review message (labels in the current Telegram language): one per event, the report's
     `suggested` one first; Comment only on a review of the operator's `own_pr`, where GitHub refuses the others; no
-    Comment without a `confirmed` finding (a Summary alone posts only with an approval or a request for changes)."""
+    Comment without a finding the buttons post (`postable`: a Summary alone posts only with an approval or a request
+    for changes)."""
     events = [e for e in _EVENT_BUTTONS
-              if (not own_pr or e[0] == "COMMENT") and (confirmed or e[0] != "COMMENT")]
+              if (not own_pr or e[0] == "COMMENT") and (postable or e[0] != "COMMENT")]
     events.sort(key=lambda e: e[0] != suggested)  # stable: the rest keep their order
     return [Button(tr(label), f"{tap}:{job_id}") for _, label, tap in events]
 
 
 def run_review_buttons(job_id: str, run_report: dict, own_pr: bool) -> list[Button]:
-    """review_buttons for a review job's run: its report's suggestion and whether it has a confirmed finding."""
+    """review_buttons for a review job's run: its report's suggestion and whether it has a finding the buttons post
+    (a confirmed finding or a question, never a drafted dropped candidate)."""
+    dropped = {d["number"] for d in run_report.get("dropped", ())}
     return review_buttons(job_id, run_report.get("event", ""), own_pr=own_pr,
-                          confirmed=bool(confirmed_findings(run_report)))
+                          postable=any(item["kind"] in POSTED_BY_DEFAULT and item["number"] not in dropped
+                                       for item in run_report.get("items", ())))
 
 
 def address_message(

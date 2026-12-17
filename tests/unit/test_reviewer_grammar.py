@@ -49,6 +49,8 @@ def test_check_command():
     check = lambda cmd, **kw: check_command(cmd, kw.get("kind", "review"), report, [], kw.get("posted", set()),
                                             kw.get("drafted", set()))
     assert check(C("post", (), "APPROVE", all_confirmed=True)) == C("post", (1, 2, 3), "APPROVE")
+    # The buttons' default: every confirmed finding and question (4, 5), not the pre-existing 6 (2026-12-17).
+    assert check(C("post", (), "APPROVE", all_confirmed=True, questions=True)) == C("post", (1, 2, 3, 4, 5), "APPROVE")
     assert check(C("post", (12,))) == "Unknown number: 12. Nothing was done."
     assert check(C("post", (7,))) == '#7 was dropped: reply "draft 7" first. Nothing was done.'
     assert check(C("post", (7,)), drafted={7}) == C("post", (7,))
@@ -91,6 +93,36 @@ def test_all_confirmed_leaves_out_the_posted_ones():
     assert check(C("post", (), "APPROVE", all_confirmed=True), {1, 2, 3}) == nothing_left
     assert check(C("post", (1,), all_confirmed=True), {1}) == "#1 is already posted at this head. Nothing was done."
     assert check(C("post", (1, 4)), {1}) == "#1 is already posted at this head. Nothing was done."
+
+
+def test_the_buttons_post_the_questions_too():
+    """A review button (questions=True) posts every confirmed finding and question not posted yet: one tap, not two
+    (2026-12-17). A pre-existing issue and a drafted dropped candidate are still posted by number only: the draft's
+    answer says "post 7" posts it."""
+    from orchestrator.reviewer.report_edit import apply_draft
+    drafted = apply_draft(REPORT, HEAD, 7, "Null check", "app/src/main/Adapter.kt", 12, "Reachable?", frozenset())
+    report = parse_report(drafted, HEAD, frozenset({7}))  # 1-3 confirmed, 4-5 questions, 6 pre-existing, 7 drafted
+    check = lambda cmd, posted: check_command(cmd, "review", report, [], posted, {7})
+    tap = C("post", (), "APPROVE", all_confirmed=True, questions=True)
+    assert check(tap, set()) == C("post", (1, 2, 3, 4, 5), "APPROVE")
+    assert check(tap, {1, 4}) == C("post", (2, 3, 5), "APPROVE")
+    assert check(tap, {1, 2, 3, 4, 5}) == (
+        "Nothing left to post: every confirmed finding and question is already posted at this head. Nothing was done.")
+    assert check(C("post", (7,), all_confirmed=True, questions=True), {1, 2, 3, 4, 5}) == C("post", (7,))
+
+
+@pytest.mark.parametrize("text, command", [
+    # The dashboard button's own words typed: the questions too, as the button posts them.
+    ("post all confirmed + questions", C("post", (), all_confirmed=True, questions=True)),
+    ("пости всі підтверджені й питання апрув", C("post", (), "APPROVE", all_confirmed=True, questions=True)),
+    ("post all confirmed", C("post", (), all_confirmed=True)),
+    # A number names the questions to post: only those.
+    ("пости все подтвержденные и вопрос 4", C("post", (4,), all_confirmed=True)),
+    ("post 1 2 and questions 4", C("post", (1, 2, 4))),
+])
+def test_all_confirmed_and_questions_typed(text, command):
+    assert parse_reply(text) == command
+
 
 def test_text_on_a_recheck():
     # A re-check message shows each reply's gist only: "text N" sends the drafted reply in full (final review F2).

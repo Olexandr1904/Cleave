@@ -706,7 +706,7 @@ function eventPickHtml(detail) {
   const report = detail.report || {};
   const suggested = report.event ? `<div class="reviews-sub">Suggested: ${esc(report.event)}${
     report.event_reason ? ` · ${esc(report.event_reason)}` : ''}</div>` : '';
-  return `<p>Posts every confirmed finding of the review to GitHub as:</p>
+  return `<p>Posts every confirmed finding and question of the review to GitHub as:</p>
     <fieldset class="review-event-pick">${EVENTS.map(([value, name]) => `<label><input type="radio" name="main-event"
       value="${value}"${value === 'COMMENT' ? ' checked' : ''}> ${name}</label>`).join('')}</fieldset>${suggested}`;
 }

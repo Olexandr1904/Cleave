@@ -8,7 +8,7 @@ from orchestrator.reviewer.lines import (
 from integrations.base.notifier import Button
 from orchestrator.reviewer.messages import (
     address_message, findings_message, fix_buttons, message_parts, recheck_message, review_buttons, review_message,
-    split_message)
+    run_review_buttons, split_message)
 from orchestrator.reviewer.report import parse_report
 from orchestrator.tg_i18n import UKRAINIAN, telegram_language
 from orchestrator.tg_live import Linked
@@ -342,5 +342,19 @@ def test_review_buttons_in_ukrainian():
 def test_review_buttons_without_a_confirmed_finding_leave_out_comment():
     """A comment review needs a finding to post (a Summary alone posts only with an approval or a request for
     changes)."""
-    assert review_buttons("j1", "COMMENT", confirmed=False) == [APPROVE, CHANGES]
-    assert review_buttons("j1", "COMMENT", own_pr=True, confirmed=False) == []
+    assert review_buttons("j1", "COMMENT", postable=False) == [APPROVE, CHANGES]
+    assert review_buttons("j1", "COMMENT", own_pr=True, postable=False) == []
+
+
+def test_run_review_buttons_offer_comment_for_a_question_alone():
+    """Comment posts the questions too (2026-12-17): a report with a question but no confirmed finding keeps it;
+    one with only pre-existing findings or a drafted dropped candidate (a question posted by number only) does
+    not."""
+    def run(*kinds, dropped=()):
+        return {"event": "COMMENT", "items": [{"number": n, "kind": kind, "title": "t", "path": "a.kt", "line": 1,
+                                               "body": "b"} for n, kind in enumerate(kinds, 1)],
+                "dropped": [{"number": n} for n in dropped]}
+    assert run_review_buttons("j1", run("question"), own_pr=False) == [COMMENT, APPROVE, CHANGES]
+    assert run_review_buttons("j1", run("red"), own_pr=False) == [COMMENT, APPROVE, CHANGES]
+    assert run_review_buttons("j1", run("preexisting"), own_pr=False) == [APPROVE, CHANGES]
+    assert run_review_buttons("j1", run("preexisting", "question", dropped=[2]), own_pr=False) == [APPROVE, CHANGES]

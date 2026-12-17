@@ -48,9 +48,11 @@ test('a findings fix has no replies to post', () => {
   assert.deepEqual([...a.fix, ...a.replies].map(b => b.label), ['Push']);
 });
 
-test('a report offers post all confirmed and post checked with the three events', () => {
-  assert.deepEqual(prActions(detail({ report_job: 'r', number_states: { 1: 'open' } })).report.map(b => b.command),
-    [{ action: 'post', all_confirmed: true }, { action: 'post', numbers: 'checked' }]);
+test('a report offers post confirmed + questions and post checked with the three events', () => {
+  const report = prActions(detail({ report_job: 'r', number_states: { 1: 'open' } })).report;
+  assert.deepEqual(report.map(b => b.label), ['Post confirmed + questions', 'Post checked']);
+  assert.deepEqual(report.map(b => b.command),
+    [{ action: 'post', all_confirmed: true, questions: true }, { action: 'post', numbers: 'checked' }]);
   assert.deepEqual(prActions(detail({ report_job: 'r', number_states: { 1: 'posted' } })).report, []);
 });
 
@@ -89,7 +91,7 @@ test('mainCommand: push and reply all beside replies, else push, with the panel 
   assert.deepEqual(mainCommand('replies', detail({ replies_job: 'a', replies: [r(1)] })),
     { jobId: 'a', command: { action: 'post_replies', all_replies: true }, confirm: null, pickEvent: false });
   assert.deepEqual(mainCommand('review', detail({ report_job: 'v' })),
-    { jobId: 'v', command: { action: 'post', all_confirmed: true }, confirm: null, pickEvent: true });
+    { jobId: 'v', command: { action: 'post', all_confirmed: true, questions: true }, confirm: null, pickEvent: true });
 });
 
 test('mainCommand: a refusal when the PR has no job for the move', () => {

@@ -50,15 +50,15 @@ _OFF = N_("Reviewer mode is off on this daemon: nothing was done.")
 _NO_REPLIES = N_("This line takes no replies; nothing was done.")
 _LINE_ONLY = N_('Only "review again" and "skip" work on this line; nothing was done.')
 # A fix message's buttons (messages.fix_buttons) and a review message's (messages.review_buttons), each the command
-# the typed reply gives; rv_pushx asks first.
+# the typed reply gives (a review button's: "post all confirmed and questions" with its event); rv_pushx asks first.
 _TAPS = {
     "rv_push": ReplyCommand("push"),
     "rv_pushpost": ReplyCommand("push_post"),
     "rv_post": ReplyCommand("post_replies", all_replies=True),
     "rv_diff": ReplyCommand("diff"),
-    "rv_comment": ReplyCommand("post", event="COMMENT", all_confirmed=True),
-    "rv_approve": ReplyCommand("post", event="APPROVE", all_confirmed=True),
-    "rv_changes": ReplyCommand("post", event="REQUEST_CHANGES", all_confirmed=True),
+    "rv_comment": ReplyCommand("post", event="COMMENT", all_confirmed=True, questions=True),
+    "rv_approve": ReplyCommand("post", event="APPROVE", all_confirmed=True, questions=True),
+    "rv_changes": ReplyCommand("post", event="REQUEST_CHANGES", all_confirmed=True, questions=True),
 }
 _PUSH_ANYWAY_TAP = "rv_pushx"
 _POSTING = ("post", "post_replies", "push", "push_post")

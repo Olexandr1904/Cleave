@@ -28,8 +28,8 @@ logger = logging.getLogger(__name__)
 _DASHBOARD_CHAT = "dashboard"  # the chat id of the confirmations the dashboard stores
 # A button's command, as ReplyCommand.to_dict() gives it: the fields it may hold, with their types (a field left out
 # takes its default), and the values of action and event.
-_COMMAND_FIELDS = {"action": str, "numbers": list, "event": str, "all_confirmed": bool, "no_summary": bool,
-                   "anyway": bool, "instruction": str, "all_replies": bool}
+_COMMAND_FIELDS = {"action": str, "numbers": list, "event": str, "all_confirmed": bool, "questions": bool,
+                   "no_summary": bool, "anyway": bool, "instruction": str, "all_replies": bool}
 _COMMAND_ACTIONS = ("post", "post_replies", "text", "edit", "draft", "review_again", "skip", "push", "push_post",
                     "diff", "again", "fix")
 _COMMAND_EVENTS = ("COMMENT", "APPROVE", "REQUEST_CHANGES")

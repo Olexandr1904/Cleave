@@ -270,12 +270,13 @@ async def test_grammar_post_runs_at_once(tmp_path):
 @pytest.mark.parametrize("tap, event", [
     ("rv_comment", "COMMENT"), ("rv_approve", "APPROVE"), ("rv_changes", "REQUEST_CHANGES"),
 ])
-async def test_an_event_button_posts_every_confirmed_finding_with_it(tmp_path, tap, event):
+async def test_an_event_button_posts_every_confirmed_finding_and_question_with_it(tmp_path, tap, event):
     rig = Rig(tmp_path)
     await rig.tap(tap, rig.job.id, 100)
     [(kind, scope, job_id, cmd)] = rig.posting.calls
     assert (kind, scope, job_id, cmd.action, cmd.event) == ("post_review", SCOPE, rig.job.id, "post", event)
-    assert cmd.numbers == (1, 2, 3)  # the report's confirmed findings, as the dashboard's Post review… posts them
+    # The report's confirmed findings and questions (one tap, 2026-12-17), as the dashboard's Post review… posts them
+    assert cmd.numbers == (1, 2, 3, 4, 5)
     assert rig.texts()[-1] == "Posted …"
 
 

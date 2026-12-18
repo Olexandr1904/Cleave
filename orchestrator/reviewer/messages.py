@@ -9,7 +9,7 @@ import posixpath
 from integrations.base.notifier import Button
 from orchestrator.reviewer.fix import fix_summary
 from orchestrator.reviewer.forge_words import GITLAB, forge_name, pr_ref
-from orchestrator.reviewer.report import CONFIRMED, KIND_EMOJI, Report, ReportItem, confirmed_findings
+from orchestrator.reviewer.report import CONFIRMED, KIND_EMOJI, POSTED_BY_DEFAULT, Report, ReportItem
 from orchestrator.tg_i18n import N_, count, model_text, tr
 
 _REVIEW_HINT = N_(
@@ -164,23 +164,23 @@ def fix_buttons(kind: str, job_id: str, replies: list[dict], fix: dict, *,
     return buttons
 
 
-# A review message's buttons: each posts every confirmed finding with its event (replies._TAPS), as "post" typed.
+# A review message's buttons: each posts every confirmed finding and question with its event (replies._TAPS).
 _EVENT_BUTTONS = (("COMMENT", N_("Comment"), "rv_comment"), ("APPROVE", N_("Approve"), "rv_approve"),
                   ("REQUEST_CHANGES", N_("Request changes"), "rv_changes"))
 
 
-def review_buttons(job_id: str, suggested: str, *, own_pr: bool = False, confirmed: bool = True,
+def review_buttons(job_id: str, suggested: str, *, own_pr: bool = False, postable: bool = True,
                    forge: str | None = None) -> list[Button]:
     """The buttons of a review message (labels in the current Telegram language): one per event, the report's
     `suggested` one first; Comment only on a review of the operator's `own_pr`, where GitHub refuses the others; no
-    Comment without a `confirmed` finding (a Summary alone posts only with an approval or a request for changes).
-    On GitLab, which has no request-changes review, there is no Request changes button, and a suggested request for
-    changes puts Comment first, without a confirmed finding too (it posts the Summary as a note). `forge` is the
-    current forge (forge_words) unless a caller outside a repo's Telegram block names it."""
+    Comment without a finding the buttons post (`postable`: a Summary alone posts only with an approval or a request
+    for changes). On GitLab, which has no request-changes review, there is no Request changes button, and a
+    suggested request for changes puts Comment first, without a postable finding too (it posts the Summary as a
+    note). `forge` is the current forge (forge_words) unless a caller outside a repo's Telegram block names it."""
     gitlab = (forge or forge_name()) == GITLAB
     stand_in = gitlab and suggested == "REQUEST_CHANGES"  # Comment in place of the request for changes
     events = [e for e in _EVENT_BUTTONS
-              if (not own_pr or e[0] == "COMMENT") and (confirmed or stand_in or e[0] != "COMMENT")
+              if (not own_pr or e[0] == "COMMENT") and (postable or stand_in or e[0] != "COMMENT")
               and not (gitlab and e[0] == "REQUEST_CHANGES")]
     if stand_in:
         suggested = "COMMENT"
@@ -189,9 +189,12 @@ def review_buttons(job_id: str, suggested: str, *, own_pr: bool = False, confirm
 
 
 def run_review_buttons(job_id: str, run_report: dict, own_pr: bool, forge: str | None = None) -> list[Button]:
-    """review_buttons for a review job's run: its report's suggestion and whether it has a confirmed finding."""
+    """review_buttons for a review job's run: its report's suggestion and whether it has a finding the buttons post
+    (a confirmed finding or a question, never a drafted dropped candidate)."""
+    dropped = {d["number"] for d in run_report.get("dropped", ())}
     return review_buttons(job_id, run_report.get("event", ""), own_pr=own_pr,
-                          confirmed=bool(confirmed_findings(run_report)), forge=forge)
+                          postable=any(item["kind"] in POSTED_BY_DEFAULT and item["number"] not in dropped
+                                       for item in run_report.get("items", ())), forge=forge)
 
 
 def address_message(

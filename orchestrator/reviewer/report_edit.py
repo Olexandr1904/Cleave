@@ -49,8 +49,9 @@ _SHOWN = re.compile(r"[^>()\[\]\"'`]*")  # the part of a refused bare URL a prob
 _LINKED = re.compile(r"[A-Za-z0-9._~:/?#=%+@-]*")
 _DOT_SEGMENT = re.compile(r"[/\\]\.{1,2}(?:[/\\?#]|$)")  # walks out of an allowed prefix
 _MENTION = re.compile(r"(?<![A-Za-z0-9])@([A-Za-z0-9][A-Za-z0-9-]{0,38})")  # only ASCII: "é@x" mentions
-# An e-mail address GitHub links: after mailto: or xmpp: (to whitespace or "<", as a bare URL), or bare as
-# user@host.tld. It starts only where a run of address characters starts (linear).
+# An e-mail address GitHub links: after mailto: or xmpp: (to whitespace or "<", as a bare URL; GitHub links the
+# scheme only with an address, so a run without "@" is left to _note_problems to skip), or bare as user@host.tld.
+# It starts only where a run of address characters starts (linear).
 _EMAIL = re.compile(
     r"(?:mailto|xmpp):[^\t-\r <]+"
     r"|(?<![A-Za-z0-9.+_-])[A-Za-z0-9.+_-]+@[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+",
@@ -512,7 +513,8 @@ def _note_problems(line: str, allowed: tuple[str, ...], problems: dict[str, None
                 shown = _SHOWN.match(link)[0]
                 problems[f"links to {(shown if _foreign(shown, allowed) else link)[:80]}"] = None
         for m in _EMAIL.finditer(text):  # never an allowed prefix
-            problems[f"links to {_SHOWN.match(_autolink(m[0]))[0][:80]}"] = None
+            if "@" in m[0]:  # "mailto:/tel:" is text on GitHub
+                problems[f"links to {_SHOWN.match(_autolink(m[0]))[0][:80]}"] = None
     if forge == GITLAB:
         for text in (decoded, line):
             for m in _URL.finditer(text):

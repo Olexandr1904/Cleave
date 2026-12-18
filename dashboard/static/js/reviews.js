@@ -726,7 +726,7 @@ function eventPickHtml(detail, forge) {
   const suggested = report.event ? `<div class="reviews-sub">Suggested: ${esc(suggestedText(report.event, forge))}${
     report.event_reason ? ` · ${esc(report.event_reason)}` : ''}</div>` : '';
   const events = eventsFor(forge);
-  return `<p>Posts every confirmed finding of the review to ${esc(forge)} as:</p>
+  return `<p>Posts every confirmed finding and question of the review to ${esc(forge)} as:</p>
     <fieldset class="review-event-pick">${events.map(([value, name]) => `<label><input type="radio" name="main-event"
       value="${value}"${value === 'COMMENT' ? ' checked' : ''}> ${name}</label>`).join('')}</fieldset>${suggested}`;
 }

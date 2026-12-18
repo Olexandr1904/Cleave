@@ -63,7 +63,7 @@ export function prActions(detail) {
   const states = detail.number_states || {};
   const numbers = detail.report ? detail.report.items.map(item => item.number) : Object.keys(states);
   const report = detail.report_job && numbers.some(n => isOpen(states, n)) ? [
-    { label: 'Post all confirmed', command: { action: 'post', all_confirmed: true } },
+    { label: 'Post confirmed + questions', command: { action: 'post', all_confirmed: true, questions: true } },
     { label: 'Post checked', command: { action: 'post', numbers: 'checked' } },
   ] : [];
   const replyable = new Set([detail.report_job, detail.replies_job, detail.verdicts_job, detail.fix_job]);
@@ -103,5 +103,5 @@ export function mainCommand(kind, detail) {
     return { jobId: detail.replies_job, command: { action: 'post_replies', all_replies: true }, confirm: null, pickEvent: false };
   }
   if (!detail.report_job) return 'No report to post.';
-  return { jobId: detail.report_job, command: { action: 'post', all_confirmed: true }, confirm: null, pickEvent: true };
+  return { jobId: detail.report_job, command: { action: 'post', all_confirmed: true, questions: true }, confirm: null, pickEvent: true };
 }

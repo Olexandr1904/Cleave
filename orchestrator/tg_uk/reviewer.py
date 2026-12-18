@@ -302,6 +302,9 @@ TEXTS: dict[str, str] = {
         'Вкажіть відповіді: "post replies 1 3". Нічого не зроблено.',
     "Nothing left to post: every confirmed finding is already posted at this head. Nothing was done.":
         "Публікувати нічого: усі підтверджені зауваження вже опубліковано на цьому коміті. Нічого не зроблено.",
+    "Nothing left to post: every confirmed finding and question is already posted at this head. Nothing was done.":
+        "Публікувати нічого: усі підтверджені зауваження й питання вже опубліковано на цьому коміті."
+        " Нічого не зроблено.",
     "Unknown number: {numbers}. Nothing was done.": "Невідомий номер: {numbers}. Нічого не зроблено.",
     "Unknown numbers: {numbers}. Nothing was done.": "Невідомі номери: {numbers}. Нічого не зроблено.",
     '#{n} was dropped: reply "draft {n}" first. Nothing was done.':

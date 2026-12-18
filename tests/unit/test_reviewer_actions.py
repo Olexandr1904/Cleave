@@ -325,11 +325,11 @@ async def test_a_review_message_keeps_its_event_buttons_until_a_review_is_posted
         assert notifier.buttons_set[-1] == (CHAT, 100, []), state
 
 
-async def test_a_review_without_a_confirmed_finding_offers_no_comment(tmp_path):
+async def test_a_review_without_a_confirmed_finding_or_question_offers_no_comment(tmp_path):
     rig = Rig(tmp_path)
     notifier = with_notifier(rig)
     run = rig.store.run(rig.job.id)
-    run.report = {**run.report, "items": [i for i in run.report["items"] if i["kind"] in ("question", "preexisting")]}
+    run.report = {**run.report, "items": [i for i in run.report["items"] if i["kind"] == "preexisting"]}
     rig.store.save_run(run)
     await rig.replies.refresh_buttons(rig.job.id)
     assert notifier.buttons_set == [(CHAT, 100, ["Request changes", "Approve"])]

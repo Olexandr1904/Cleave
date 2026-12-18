@@ -527,6 +527,16 @@ def test_a_button_command_runs_and_answers_in_english(dash):
     assert len(d.rig.posting.calls) == 2 and len(d.replies.announced) == 2
 
 
+def test_the_post_button_posts_the_confirmed_findings_and_questions(dash):
+    """Post confirmed + questions / Post review… send questions=True: one press posts both (2026-12-17)."""
+    d = dash
+    r = act(d, d.rig.review.id, command={"action": "post", "all_confirmed": True, "questions": True,
+                                         "event": "APPROVE"})
+    assert r.json()["state"] == "posted"
+    assert d.rig.posting.calls[-1] == ("post_review", SCOPE, d.rig.review.id,
+                                       ReplyCommand("post", (1, 2, 3, 4, 5), "APPROVE"))
+
+
 def test_a_superseded_job_is_refused_and_no_newer_job_runs(dash):                     # Review Focus 2
     d = dash
     d.rig.add_job("review", 300)   # the newer review, done

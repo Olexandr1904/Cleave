@@ -27,6 +27,12 @@ TEXTS: dict[str, str] = {
         "{header} — {outcome} (без змін): публікувати нічого, від вас зараз нічого не потрібно",
     "No worktree at {path}.": "Немає worktree у {path}.",
     "A reply resumes the session with what you add.": "Відповідь продовжить сесію з тим, що ви додасте.",
+    "A reply resumes the session with what you add; Back to Unsorted returns the ticket, Move sends it to another"
+    " repo.":
+        "Відповідь продовжить сесію з тим, що ви додасте; «Назад у Unsorted» повертає тікет, «Перенести» відправляє"
+        " його в інший репозиторій.",
+    "A reply resumes the session with what you add; Back to Unsorted returns the ticket.":
+        "Відповідь продовжить сесію з тим, що ви додасте; «Назад у Unsorted» повертає тікет.",
     "{header} — PR opened, nothing to do now: {url}": "{header} — PR відкрито, від вас зараз нічого не потрібно: {url}",
     "{header} — PR opened, tracker writes left to you: {url}":
         "{header} — PR відкрито, записи в трекер — за вами: {url}",
@@ -123,6 +129,25 @@ TEXTS: dict[str, str] = {
         " кодом, коли воно прийде.",
     "Approved — the session goes on.": "Схвалено — сесія продовжується.",
     "Continuing from the {phase} step.": "Продовжую з кроку {phase}.",
+    "Back to Unsorted": "Назад у Unsorted",
+    "Move": "Перенести",
+    "Move → {repo}": "Перенести → {repo}",
+    "Back in Unsorted.": "Знову в Unsorted.",
+    "Not all of it is done.": "Зроблено не все.",
+    "Moved to {repo}; a new run is queued.": "Перенесено в {repo}; новий запуск у черзі.",
+    "Not moved to {repo}: {reason}. The ticket is back in Unsorted.":
+        "Не перенесено в {repo}: {reason}. Тікет знову в Unsorted.",
+    "Not moved to {repo}: {reason}. Not all of it is done.": "Не перенесено в {repo}: {reason}. Зроблено не все.",
+    "Not moved to {repo}: {reason}.": "Не перенесено в {repo}: {reason}.",
+    "Not done: {problems}.": "Не зроблено: {problems}.",
+    "That repo cannot take this ticket now; nothing was done.": "Цей репозиторій зараз не може взяти цей тікет; нічого не зроблено.",
+    "{repo} cannot take this ticket now; nothing was done.": "{repo} зараз не може взяти цей тікет; нічого не зроблено.",
+    "Pick a repo to move the ticket to; nothing was done.":
+        "Виберіть репозиторій, куди перенести тікет; нічого не зроблено.",
+    "This run pushed {branch}; it cannot go back to Unsorted or move; nothing was done.":
+        "Цей запуск запушив {branch}; його не можна повернути в Unsorted чи перенести; нічого не зроблено.",
+    "This ticket cannot leave {repo} from here; nothing was done.":
+        "Цей тікет не можна забрати з {repo} звідси; нічого не зроблено.",
     "The run is finished ({state}); nothing was done.": "Запуск завершено ({state}); нічого не зроблено.",
     "The run is working ({state}); nothing was done. Reply again when it stops.":
         "Запуск працює ({state}); нічого не зроблено. Відповідайте знову, коли він зупиниться.",

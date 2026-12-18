@@ -7,7 +7,9 @@ the last carries the closing line and the buttons. The closing line offers only 
 run's state, or, where nothing can, says what Cleave does next and which message comes next."""
 from __future__ import annotations
 
+import hashlib
 import re
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -47,8 +49,32 @@ def relay(text: str, key: str) -> str:
     return relayed if len(text) <= RELAY_LIMIT else f"{relayed}\n{tr(_CUT)}"
 
 
-def parked_buttons(run_id: str) -> list[Button]:
-    return [Button(tr("Approve"), f"sk_ok:{run_id}"), Button(tr("Drop"), f"sk_drop:{run_id}")]
+def repo_tag(repo_id: str) -> str:
+    """A Move button's name for its repo: Telegram's 64 bytes of data hold no repo id safely, and an index into the
+    targets would name another repo once the targets change."""
+    return hashlib.sha1(repo_id.encode()).hexdigest()[:8]
+
+
+# Move buttons: two a row (Telegram squeezes a long row's labels unreadably), and the first targets' only.
+MOVES_PER_ROW, MOVES_LIMIT = 2, 6
+
+
+def run_buttons(run: SkillRun, offers: Sequence[str], targets: Sequence[str]) -> list[Button]:
+    """The buttons of the run's message for what it `offers` (SkillActions.offers): Approve and Drop, Back to
+    Unsorted on a row of its own, and a Move a repo of the first MOVES_LIMIT `targets` (named by repo_tag), two a row,
+    on the rows after."""
+    buttons = []
+    if "approve" in offers:
+        buttons.append(Button(tr("Approve"), f"sk_ok:{run.id}"))
+    if "drop" in offers:
+        buttons.append(Button(tr("Drop"), f"sk_drop:{run.id}"))
+    if "unsort" in offers:
+        buttons.append(Button(tr("Back to Unsorted"), f"sk_un:{run.id}", row=1))
+    if "move" in offers:
+        buttons.extend(Button(tr("Move → {repo}", repo=repo), f"sk_mv:{run.id}:{repo_tag(repo)}",
+                              row=2 + n // MOVES_PER_ROW)
+                       for n, repo in enumerate(targets[:MOVES_LIMIT]))
+    return buttons
 
 
 def review_findings(titles: list[str], answers: dict[int, Answer], report: Path) -> str:
@@ -143,13 +169,21 @@ def result_note(run: SkillRun, text: str, notes: Path) -> str:
 
 
 def no_change_message(run: SkillRun, text: str, notes: Path, missing_worktree: Path | None = None,
-                      review: str = "") -> str:
-    """`missing_worktree`: the worktree path Cleave looked in and found nothing at, which is why it saw no change."""
+                      review: str = "", offers: Sequence[str] = ()) -> str:
+    """`missing_worktree`: the worktree path Cleave looked in and found nothing at, which is why it saw no change.
+    `offers`: what the message's buttons offer (run_buttons), which its closing line names."""
     first = tr("{header} — {outcome} (no change): nothing to publish, nothing to do now", header=header(run),
                outcome=run.outcome)
     if missing_worktree is not None:
         first = f"{first}\n{tr('No worktree at {path}.', path=missing_worktree)}"
-    return _relaying(run, first, text, notes, tr("A reply resumes the session with what you add."), review)
+    if "unsort" in offers and "move" in offers:
+        closing = tr("A reply resumes the session with what you add; Back to Unsorted returns the ticket, Move sends"
+                     " it to another repo.")
+    elif "unsort" in offers:
+        closing = tr("A reply resumes the session with what you add; Back to Unsorted returns the ticket.")
+    else:
+        closing = tr("A reply resumes the session with what you add.")
+    return _relaying(run, first, text, notes, closing, review)
 
 
 def pr_message(run: SkillRun, gates: list[GateResult], *, tracker: list[str] | None = None, cut: bool = False,

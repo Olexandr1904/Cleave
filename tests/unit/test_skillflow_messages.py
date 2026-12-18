@@ -1,12 +1,13 @@
 # tests/unit/test_skillflow_messages.py
 from __future__ import annotations
+import hashlib
 from dataclasses import replace
 from pathlib import Path
 import pytest
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.messages import (
     READER_FAILED, READER_NOT_KEPT, READER_UNREADABLE, WROTE_CODE, cleave_stop_message, deferred_line, failed_line, header, interrupted_message,
-    no_change_message, parked_buttons, pr_message, relay, result_note, review_already, review_findings,
+    no_change_message, repo_tag, run_buttons, pr_message, relay, result_note, review_already, review_findings,
     review_held_stop, review_none,
     review_not_made, review_passed, stop_message, waiting_message, worktree_left_line, wrote_code_message,
 )
@@ -16,6 +17,7 @@ from orchestrator.skillflow.status import read_turn_end
 from orchestrator.tg_i18n import fill, marked_texts, telegram_language, tr
 from orchestrator.tg_uk import TEXTS
 
+PARKED = ("approve", "drop")     # what a parked run with no moves offers
 NOW = "2026-11-16T10:00:00+00:00"
 RUN = SkillRun("r1", "acme/app", "ACME-1", "waiting", "", NOW, NOW, skill="fix-this", chat_id="-100",
                outcome="stopped: low-confidence", reason="push rejected: non-fast-forward", phase="push",
@@ -25,7 +27,41 @@ CUT = "… (cut: see the notes directory for the session's files)"
 
 def test_header_and_buttons():
     assert header(RUN) == "ACME-1 · skill run (fix-this)"
-    assert [(b.label, b.action) for b in parked_buttons("r1")] == [("Approve", "sk_ok:r1"), ("Drop", "sk_drop:r1")]
+    assert [(b.label, b.action) for b in run_buttons(RUN, PARKED, [])] == [("Approve", "sk_ok:r1"),
+                                                                          ("Drop", "sk_drop:r1")]
+
+def test_run_buttons_for_stopped_with_targets():
+    run = replace(RUN, state="stopped")
+    buttons = run_buttons(run, ("approve", "text", "drop", "unsort", "move"), ["parent"])
+    assert [b.label for b in buttons] == ["Approve", "Drop", "Back to Unsorted", "Move → parent"]
+    assert [b.action for b in buttons][2:] == ["sk_un:r1", f"sk_mv:r1:{repo_tag('parent')}"]
+
+def test_run_buttons_for_no_change():
+    run = replace(RUN, state="no_change")
+    buttons = run_buttons(run, ("text", "close", "unsort", "move"), ["parent", "web"])
+    assert [(b.label, b.action) for b in buttons] == [("Back to Unsorted", "sk_un:r1"),
+                                                      ("Move → parent", f"sk_mv:r1:{repo_tag('parent')}"),
+                                                      ("Move → web", f"sk_mv:r1:{repo_tag('web')}")]
+
+def test_move_buttons_go_two_a_row_and_six_at_most():
+    """Telegram squeezes a long row unreadably: two Move buttons a row, and the first six targets only."""
+    targets = [f"repo{n}" for n in range(1, 8)]
+    buttons = run_buttons(replace(RUN, state="stopped"), ("unsort", "move"), targets)
+    moves = [b for b in buttons if b.action.startswith("sk_mv:")]
+    assert [b.label for b in moves] == [f"Move → repo{n}" for n in range(1, 7)]
+    assert [b.row for b in moves] == [2, 2, 3, 3, 4, 4]
+    assert buttons[0].row == 1
+
+def test_run_buttons_offer_no_move_without_move():
+    assert [b.label for b in run_buttons(RUN, ("unsort",), ["parent"])] == ["Back to Unsorted"]
+
+def test_a_move_buttons_data_fits_telegrams_64_bytes():
+    run = replace(RUN, id="f" * 32)
+    [button] = run_buttons(run, ("move",), ["a-repo-id-much-longer-than-anything-telegram-could-carry-" * 3])
+    assert len(button.action.encode()) < 64 and button.action.startswith(f"sk_mv:{'f' * 32}:")
+
+def test_repo_tag_is_eight_hex_characters_of_the_repos_sha1():
+    assert repo_tag("parent") == hashlib.sha1(b"parent").hexdigest()[:8] != repo_tag("web")
 
 def test_waiting_message_relays_the_text_unchanged():
     text = waiting_message(RUN, "План такий: …\nДай ок.", NOTES)
@@ -131,6 +167,17 @@ def test_a_no_change_without_a_worktree_says_so():
     assert text.splitlines()[-2] == f"Notes: {NOTES}"
     assert "No worktree" not in no_change_message(run, "t", NOTES)
 
+@pytest.mark.parametrize("offers, closing", [
+    ((), "A reply resumes the session with what you add."),
+    (("text", "close"), "A reply resumes the session with what you add."),
+    (("text", "close", "unsort"), "A reply resumes the session with what you add; Back to Unsorted returns the"
+                                  " ticket."),
+    (("text", "close", "unsort", "move"), "A reply resumes the session with what you add; Back to Unsorted returns"
+                                          " the ticket, Move sends it to another repo."),
+], ids=["no-buttons", "no-moves", "unsort", "unsort-and-move"])
+def test_a_no_change_closing_line_names_its_buttons(offers, closing):
+    assert no_change_message(replace(RUN, outcome="fixed"), "t", NOTES, offers=offers).splitlines()[-1] == closing
+
 @pytest.mark.parametrize("outcome, first", [
     ("_stopped_: low-confidence", "— stopped, waiting for you: low-confidence"),
     ("__stopped__: x", "— stopped, waiting for you: x"),
@@ -233,7 +280,7 @@ def test_cleave_stop_keeps_its_reason(run, catalogue_uk):
 
 def test_buttons_are_translated(catalogue_uk):
     with telegram_language("uk"):
-        assert [b.label for b in parked_buttons("r1")] != ["Approve", "Drop"]
+        assert [b.label for b in run_buttons(RUN, PARKED, [])] != ["Approve", "Drop"]
 
 
 # --- a standalone run: made with no staged side, so no comparison message comes ---

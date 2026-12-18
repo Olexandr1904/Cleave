@@ -67,7 +67,7 @@ reviewer:
   quiet_minutes: 30
   max_files_auto: 40
   readiness:
-    kind: command                                   # later: rule
+    kind: command                                   # GitHub's only kind (a GitLab repo's: gitlab, below)
     # The board shows the PRs this lists: those that involve you, or every open PR when the tool takes "--all".
     status_command: ["python3", "tools/threads/threads.py", "--repo", "{repo}", "status"]
     threads_command: ["python3", "tools/threads/threads.py", "--repo", "{repo}", "threads", "{pr}"]
@@ -98,6 +98,25 @@ reviewer:
     replies_command: ["python3", "tools/threads/threads.py", "--repo", "{repo}", "post", "{pr}", "--plan", "{plan}"]
     dry_run_flag: "--dry-run"
     confirm_flag: "--yes"
+
+# The same section for a GitLab repo (vcs.provider: gitlab). Readiness and posting are built in (kind: gitlab, the
+# default there), so no status/threads/poster commands; the process documents may sit beside this YAML: the two
+# templates beside this file meet Cleave's process contract and point the model at the repo's own review rules.
+# reviewer:
+#   enabled: true
+#   base_branch: develop
+#   readiness:
+#     kind: gitlab
+#   poster:
+#     kind: gitlab
+#   process:
+#     doc_file: example-repo.review.md             # beside this YAML; or `doc:` for one on base_branch (not both)
+#     run_dir: ".cleave-review/PR_{pr}"
+#     replies_plan: ".cleave-review/PR_{pr}/replies_{head9}.json"
+#     worktree_dir: "../review-wt/PR_{pr}"
+#     prepare_steps: []
+#     address_doc_file: example-repo.address.md     # or `address_doc:`; at most one; neither = no address jobs
+#     address_protected: [".gitlab-ci.yml", ".gitlab/**"]   # the GitLab default
 
 # The skill flow, which works a ticket in one `claude` session running a skill, Cleave's own or the repo's
 # (docs/skill-flow.md). A repo with this section is served, GitHub or GitLab (an https URL; see the doc's GitLab

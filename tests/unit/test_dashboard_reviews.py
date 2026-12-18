@@ -37,7 +37,7 @@ STAMP = "2026-11-12T10:00:00+00:00"
 PR_KEYS = {
     "number", "title", "url", "ticket_key", "roles", "my_turns", "other_turns",
     "draft", "changed_files", "head", "job", "last_change", "skipped", "large", "review", "can_fix", "fix",
-    "can_fix_findings", "rerequest", "no_checks",
+    "can_fix_findings", "rerequest", "no_checks", "avatars",
 }
 QUEUED_INFO = {"retry_at": "", "started_at": "", "reason": "", "message_sent": False, "findings": None}
 # A PR's newest review as the service gives it (ReviewerService._review_info), passed through.
@@ -86,10 +86,11 @@ class FakeService:
         self.findings_fixable = {2}
         self.move_error = None
         self.move_answer = None  # pr_move's (state, text), else done
+        self.forge = "GitHub"
 
     def overview(self):
         return [{
-            "scope": "acme/app", "project_id": "acme", "me": "octo", "status": "ok", "reason": "",
+            "scope": "acme/app", "project_id": "acme", "forge": self.forge, "me": "octo", "status": "ok", "reason": "",
             "last_poll_at": STAMP, "next_poll_at": "2026-11-12T10:05:00+00:00",
             "rows": self.rows, "jobs": {1: _job(1)}, "job_info": {1: QUEUED_INFO},
             "skipped": set(), "large": {3}, "reviews": {1: REVIEW_INFO}, "fixable": {2}, "fixes": {2: FIX_INFO},
@@ -339,7 +340,7 @@ def test_skipped_follows_the_current_head(store, tmp_path):
     conn = connect(tmp_path / "rv" / "reviewer.db")
     rv = ReviewerStore(conn)
     ctx = RepoContext("acme", "app", ReviewerConfig(enabled=True, base_branch="develop"),
-                      None, None, None)
+                      None, None, SimpleNamespace(name="GitHub"))
     service = ReviewerService([ctx], rv, Switches(conn), lambda key: False, None)
     review = [{"action": "review", "threads": []}]
     rv.replace_board("acme/app", {1: _row(1, my_turns=review), 2: _row(2, my_turns=review)})
@@ -358,8 +359,8 @@ def test_board_jobs_carry_their_run_and_large_prs_are_flagged(store, tmp_path):
     conn = connect(tmp_path / "rv" / "reviewer.db")
     rv = ReviewerStore(conn)
     cfg = ReviewerConfig(enabled=True, base_branch="develop", max_files_auto=10)
-    service = ReviewerService([RepoContext("acme", "app", cfg, None, None, None)], rv, Switches(conn),
-                              lambda key: False, None)
+    service = ReviewerService([RepoContext("acme", "app", cfg, None, None, SimpleNamespace(name="GitHub"))], rv,
+                              Switches(conn), lambda key: False, None)
     review = [{"action": "review", "threads": []}]
     large = dataclasses.replace(_row(3, my_turns=review), changed_files=10)
     rv.replace_board("acme/app", {1: _row(1, my_turns=review), 2: _row(2, my_turns=review), 3: large})
@@ -769,6 +770,19 @@ def test_rows_say_when_re_run_ci_applies(store):
     c = TestClient(create_app(EventBus(), store, reviewer=FakeService(rows)))
     [repo] = c.get("/api/reviews").json()["repos"]
     assert [(p["number"], p["no_checks"]) for p in repo["my_turn"]] == [(5, False), (4, True)]
+
+
+def test_api_reviews_forge_and_avatars(store):
+    avatars = {"dev": "https://gitlab.example.com/uploads/-/system/user/avatar/7/a.png"}
+    rows = [dataclasses.replace(_row(4, my_turns=[{"action": "review", "threads": []}]), avatars=avatars), _row(5)]
+    github = TestClient(create_app(EventBus(), store, reviewer=FakeService(rows)))
+    [repo] = github.get("/api/reviews").json()["repos"]
+    assert (repo["forge"], repo["pr_sign"]) == ("GitHub", "#")
+    assert [(p["number"], p["avatars"]) for p in repo["my_turn"] + repo["waiting"]] == [(4, avatars), (5, {})]
+    svc = FakeService(rows)
+    svc.forge = "GitLab"
+    [repo] = TestClient(create_app(EventBus(), store, reviewer=svc)).get("/api/reviews").json()["repos"]
+    assert (repo["forge"], repo["pr_sign"]) == ("GitLab", "!")
 
 
 def test_pr_move_route(moves):

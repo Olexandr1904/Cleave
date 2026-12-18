@@ -17,6 +17,7 @@ from starlette.routing import Route
 
 from dashboard.web_guard import foreign_origin
 from orchestrator.reviewer.forge_github import ForgeError
+from orchestrator.reviewer.forge_words import pr_sign
 from orchestrator.reviewer.grammar import ReplyCommand, describe, parse_reply
 from orchestrator.reviewer.models import BoardRow, Job
 from orchestrator.reviewer.service import _where, utcnow
@@ -59,7 +60,8 @@ def _pr(row: BoardRow, repo: dict) -> dict:
         "can_fix": row.number in repo["fixable"],  # Fix now applies
         "can_fix_findings": row.number in repo["findings_fixable"],  # Fix findings… applies
         "fix": repo["fixes"].get(row.number),  # the newest fix job of either kind, whatever job is newer
-        "no_checks": row.no_checks,  # my merge, blocked while no check ran on the head: Re-run CI applies
+        "no_checks": row.no_checks,  # Re-run CI applies (BoardRow.no_checks)
+        "avatars": row.avatars,  # login -> picture, where the forge gave one (GitLab)
     }
 
 
@@ -86,7 +88,8 @@ def _repo(repo: dict, projects: dict) -> dict:
         group = my_turn if row.my_turns else waiting
         group.append(_pr(row, repo))
     return {
-        "scope": repo["scope"], "status": repo["status"], "reason": repo["reason"],
+        "scope": repo["scope"], "forge": repo["forge"], "pr_sign": pr_sign(repo["forge"]),
+        "status": repo["status"], "reason": repo["reason"],
         "last_poll_at": repo["last_poll_at"], "next_poll_at": repo["next_poll_at"],
         "me": repo["me"], "jira_url": _jira_url(projects, repo["project_id"]),
         "my_turn": my_turn, "waiting": waiting,

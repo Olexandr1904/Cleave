@@ -12,12 +12,12 @@ import { showConfirmDialog } from './actions.js';
 import { clearSwitchPanel, renderSwitchPanel } from './switches.js';
 import { inNode } from './tree.js';
 import { reviewsOf } from './tree-view.js';
-import { EVENTS, mainCommand, prActions, resolveCommand } from './review-actions.js';
+import { eventsFor, mainCommand, offeredEvent, prActions, resolveCommand, suggestedText } from './review-actions.js';
 import { esc, fmtIso, timeAgo } from './helpers.js';
 import {
   COLUMNS, againConfirm, avatarsHtml, boardColumns, boardTiles, buttonsHtml, candidatesHtml, cardHtml, cardTitle,
   columnOf, findingsScale, jobLineHtml, mainButtonHtml, mergeHtml, moveText, notInvolved, panelParts,
-  pickedReviewers, resultLineHtml, ticketLinkHtml, verdictsHtml,
+  pickedReviewers, postLinkHtml, resultLineHtml, searchPlaceholder, ticketLinkHtml, verdictsHtml,
 } from './reviews-board.js';
 
 // The board's names for the report's finding kinds (orchestrator/reviewer/service.py's _FINDING_KINDS).
@@ -31,11 +31,12 @@ const FINDING_GROUPS = [
   ['Confirmed', ['red', 'orange', 'yellow']], ['Questions', ['question']], ['Pre-existing', ['preexisting']],
 ];
 const EVENT_CLASS = { REQUEST_CHANGES: 'event-changes', APPROVE: 'event-approve' };
-// A finding's or a reply's state (service.py's detail): its badge shows the word, its tooltip what it means.
+// A finding's or a reply's state (service.py's detail): its badge shows the word, its tooltip what it means on the
+// repo's forge.
 const NUMBER_STATE = {
-  posted: 'Landed on GitHub', ticked: 'Named in a post that did not land: see Posts', open: 'Not posted',
+  posted: forge => `Landed on ${forge}`, ticked: () => 'Named in a post that did not land: see Posts',
+  open: () => 'Not posted',
 };
-const GITHUB = 'https://github.com/';  // a post's link gets an href only to GitHub
 const TILES = [
   ['needYou', 'Need you'], ['critical', 'Critical in your PRs'], ['waiting', 'Waiting on others'],
   ['longest', 'Longest wait'],
@@ -79,7 +80,7 @@ let listLoads = 0;      // a newer load makes an older one's answer stale
 let panelLoads = 0;
 let statusTimer = null;
 let ticked = { finding: new Set(), reply: new Set() };  // the open PR's ticked rows, by number
-let postEvent = 'COMMENT';  // the review event a post carries
+let postEvent = 'COMMENT';  // the review event a post carries (panelEvent: Comment where the forge has no such one)
 let cmdText = '';           // the command field's text, kept across the panel's redraws
 const results = new Map();  // by rowKey: {key, state, text, card}, what the last push, post, command or move on that
                             // PR did, shown in its panel; a main button's (card) on its card too
@@ -89,6 +90,17 @@ let panelDetail = null;     // the open panel's detail, for the click that resol
 
 const rowKey = (scope, number) => `${scope}#${number}`;
 const openKey = () => (openPr ? rowKey(openPr.scope, openPr.number) : null);
+
+// A repo's forge and the sign before a PR's number there (/api/reviews' forge and pr_sign); GitHub's for a repo the
+// last answer does not hold.
+function forgeOf(scope) {
+  const repo = repos.find(r => r.scope === scope);
+  return { forge: repo?.forge || 'GitHub', sign: repo?.pr_sign || '#' };
+}
+const prRef = (scope, number) => `${forgeOf(scope).sign}${number}`;
+// The event a post from the open panel carries: the one picked, unless the panel's forge offers none such (a request
+// for changes picked on a GitHub PR, then a GitLab one opened).
+const panelEvent = () => offeredEvent(postEvent, forgeOf(openPr.scope).forge);
 
 // What a card and its panel show while the PR's action waits for its answer.
 const workingResult = key => ({ key, state: 'running', text: 'Working…', card: true });
@@ -116,8 +128,8 @@ function localTime(iso) {
 
 const prsOf = repo => [...repo.my_turn, ...repo.waiting];
 
-function matches(pr, query) {
-  return `#${pr.number} ${pr.title} ${pr.ticket_key}`.toLowerCase().includes(query);
+function matches(pr, query, sign) {
+  return `${sign}${pr.number} ${pr.title} ${pr.ticket_key}`.toLowerCase().includes(query);
 }
 
 function stateDot(state, label) {
@@ -160,13 +172,13 @@ function boardHtml(shown, query, now) {
   const repoOf = new Map();
   for (const repo of shown) for (const pr of prsOf(repo)) repoOf.set(pr, repo);
   const all = [...repoOf.keys()];
-  const cols = boardColumns(query ? all.filter(pr => matches(pr, query)) : all);
+  const cols = boardColumns(query ? all.filter(pr => matches(pr, query, repoOf.get(pr).pr_sign)) : all);
   const scale = findingsScale(all);
   const card = pr => {
     const repo = repoOf.get(pr);
     return cardHtml(repo.scope, pr, {
       me: repo.me, jiraUrl: repo.jira_url, repoLabel: repos.length > 1 ? repo.scope.split('/').pop() : '', scale, now,
-      result: shownResult(rowKey(repo.scope, pr.number)),
+      result: shownResult(rowKey(repo.scope, pr.number)), forge: repo.forge, prSign: repo.pr_sign,
     });
   };
   return `<div class="reviews-board">${COLUMNS.map(c => `<section class="reviews-col is-${c.key}" aria-label="${c.title}">
@@ -202,8 +214,12 @@ function paintList(view) {
   view.querySelector('.reviews-top').hidden = !shown.length;
   redraw(view.querySelector('.reviews-status-lines'), shown.map(statusLineHtml).join(''));
   const now = Date.now();
-  view.querySelector('.reviews-tiles').innerHTML = shown.length ? tilesHtml(boardTiles(shown.flatMap(prsOf), now)) : '';
-  const query = view.querySelector('.reviews-search').value.trim().toLowerCase();
+  const signs = new Map(shown.flatMap(repo => prsOf(repo).map(pr => [pr, repo.pr_sign])));
+  view.querySelector('.reviews-tiles').innerHTML = shown.length
+    ? tilesHtml(boardTiles(shown.flatMap(prsOf), now, pr => signs.get(pr))) : '';
+  const search = view.querySelector('.reviews-search');
+  search.placeholder = searchPlaceholder(shown.map(repo => repo.pr_sign));
+  const query = search.value.trim().toLowerCase();
   redraw(view.querySelector('.reviews-list'), shown.length
     ? boardHtml(shown, query, now)
     : `<div class="state-msg">${esc(empty)}</div>`);
@@ -225,23 +241,25 @@ function panelHeadHtml(target, pr) {
   const back = '<button class="reviews-btn ghost" data-review-close data-fk="close">← Back</button>';
   if (!pr) {
     return `<div class="review-panel-head"><div class="review-panel-row">${back}
-      <span class="reviews-sub" id="review-panel-title">${esc(target.scope)} #${esc(target.number)} · not on the board</span>
+      <span class="reviews-sub" id="review-panel-title">${esc(target.scope)} ${esc(prRef(target.scope, target.number))} · not on the board</span>
     </div></div>`;
   }
   // The card's language: the moves in words and the job line, never a turn code or a green "Report ready".
   const repo = repos.find(r => r.scope === target.scope);
   const move = moveText(pr, columnOf(pr), repo?.me);
+  const { forge } = forgeOf(target.scope);
+  const ref = prRef(target.scope, pr.number);
   const flags = [notInvolved(pr) && 'not involved', pr.large && 'large', pr.draft && 'draft']
     .filter(Boolean).map(flag => `<span class="reviews-flag">${flag}</span>`).join('');
   return `<div class="review-panel-head">
     <div class="review-panel-row">${back}
       <a class="reviews-num" href="${esc(pr.url)}" target="_blank" rel="noopener"
-        data-fk="num:panel:${esc(rowKey(target.scope, pr.number))}" aria-label="Open #${esc(pr.number)} on GitHub">#${esc(pr.number)}</a>
+        data-fk="num:panel:${esc(rowKey(target.scope, pr.number))}" aria-label="Open ${esc(ref)} on ${esc(forge)}">${esc(ref)}</a>
       ${ticketLinkHtml(pr.ticket_key, repo?.jira_url, 'panel', rowKey(target.scope, pr.number))}
       <span class="reviews-sub">${esc(pr.changed_files)} files</span>${flags}
     </div>
     <h3 class="review-panel-title" id="review-panel-title">${esc(cardTitle(pr.title, pr.ticket_key))}</h3>
-    <div class="review-panel-row">${avatarsHtml(move.logins, pr.url)}<span class="review-panel-move">${esc(move.text)}</span>
+    <div class="review-panel-row">${avatarsHtml(move.logins, pr.url, pr.avatars)}<span class="review-panel-move">${esc(move.text)}</span>
       ${jobLineHtml(pr, Date.now())}<span class="review-spacer"></span>
       <div class="reviews-actions">${mainButtonHtml(target.scope, pr, columnOf(pr), 'panel')}${
         buttonsHtml(target.scope, pr, 'panel')}</div></div>
@@ -267,10 +285,11 @@ function itemBody(body) {
   return lines.join('\n').trim();
 }
 
-// posted / ticked / open as a word, never by its color alone; a number with no state is open.
+// posted / ticked / open as a word, never by its color alone; a number with no state is open. Drawn in the open panel.
 function numberBadge(states, n) {
   const state = states && Object.hasOwn(NUMBER_STATE, states[n]) ? states[n] : 'open';
-  return `<span class="review-badge is-${state}" title="${NUMBER_STATE[state]}"><span class="reviews-sr">Post state: </span>${
+  const title = NUMBER_STATE[state](forgeOf(openPr.scope).forge);
+  return `<span class="review-badge is-${state}" title="${esc(title)}"><span class="reviews-sr">Post state: </span>${
     state}</span>`;
 }
 
@@ -290,10 +309,13 @@ function actionBarHtml(group, buttons) {
     data-pr-btn="${group}:${i}" data-fk="pr:${group}:${i}"${lockAttr()}>${esc(b.label)}</button>`).join('')}</div>`;
 }
 
+// The open panel's "Post as" pick: the events its forge offers (no request for changes on GitLab).
 function eventHtml() {
-  return `<fieldset class="review-event-pick"><legend class="reviews-sub">Post as</legend>${EVENTS.map(([value, name]) =>
+  const checked = panelEvent();
+  return `<fieldset class="review-event-pick"><legend class="reviews-sub">Post as</legend>${
+    eventsFor(forgeOf(openPr.scope).forge).map(([value, name]) =>
     `<label><input type="radio" name="review-event" value="${value}" data-fk="event:${value}"${
-      value === postEvent ? ' checked' : ''}${lockAttr()}> ${name}</label>`).join('')}</fieldset>`;
+      value === checked ? ' checked' : ''}${lockAttr()}> ${name}</label>`).join('')}</fieldset>`;
 }
 
 // What the last action on the open PR did (resultLineHtml), or that it still runs.
@@ -409,18 +431,9 @@ function fixHtml(detail) {
     <thead><tr><th>File</th><th>Added</th><th>Deleted</th></tr></thead><tbody>${rows}</tbody></table></div>${patch}`);
 }
 
-// A link the post stored: an href only to GitHub, anything else as text; named by its anchor
-// (pullrequestreview-…, discussion_r…).
-function postLinkHtml(post, url, i) {
-  const text = String(url);
-  if (!text.startsWith(GITHUB)) return `<code class="review-url">${esc(text)}</code>`;
-  const name = text.split('#')[1] || text.split('/').filter(Boolean).pop();
-  return `<a class="reviews-num" href="${esc(text)}" target="_blank" rel="noopener noreferrer"
-    data-fk="post:${esc(post.id)}:${i}" aria-label="Open ${esc(name)} on GitHub">${esc(name)} ↗</a>`;
-}
-
-// One post: its state, then kind · event · numbers · comments · head · time, its links and its error.
-function postHtml(post) {
+// One post: its state, then kind · event · numbers · comments · head · time, its links (postLinkHtml: to the forge
+// of the PR at `prUrl` only) and its error.
+function postHtml(post, prUrl, forge) {
   const n = post.numbers.length;
   // fmtIso escapes a stamp it cannot parse.
   const meta = [
@@ -430,7 +443,7 @@ function postHtml(post) {
     `at <code>${esc(post.head)}</code>`,
     `<time datetime="${esc(post.created_at)}" title="${fmtIso(post.created_at)}">${esc(timeAgo(post.created_at))}</time>`,
   ].filter(Boolean).join(' · ');
-  const links = post.urls.map((url, i) => postLinkHtml(post, url, i)).join('');
+  const links = post.urls.map((url, i) => postLinkHtml(post, url, i, prUrl, forge)).join('');
   return `<li class="review-post">
     <div class="review-post-line">${stateDot(post.state, post.state)}<span class="reviews-sub">${meta}</span></div>
     ${links ? `<div class="review-post-links">${links}</div>` : ''}
@@ -438,13 +451,14 @@ function postHtml(post) {
   </li>`;
 }
 
-// What Cleave posted, from Telegram or here, newest first.
-function postsHtml(posts) {
+// What Cleave posted, from Telegram or here, newest first; links to the forge of the PR at `prUrl`.
+function postsHtml(posts, prUrl, forge) {
   if (!posts.length) {
     return section('Posts', null,
       '<div class="reviews-empty">Nothing posted yet. Post here or by replying to the review in Telegram.</div>');
   }
-  return section('Posts', posts.length, `<ul class="review-posts">${posts.map(postHtml).join('')}</ul>`);
+  return section('Posts', posts.length,
+    `<ul class="review-posts">${posts.map(post => postHtml(post, prUrl, forge)).join('')}</ul>`);
 }
 
 // Why a PR has no report yet, from its newest job.
@@ -508,7 +522,10 @@ function panelBodyHtml(pr, detail) {
     `Raw report · job ${esc(detail.report_job)}`, `<pre class="report-content">${esc(detail.report_text)}</pre>`,
     'review-raw'));
   panelDetail = detail;
-  return resultHtml(openPr) + commandHtml(detail) + main + postsHtml(detail.posts) + jobsHtml(detail.jobs) + raw;
+  // The PR's URL from the board, else from its stored row: a post links to that PR's forge only.
+  const prUrl = (pr || detail.row || {}).url || '';
+  return resultHtml(openPr) + commandHtml(detail) + main + postsHtml(detail.posts, prUrl, forgeOf(openPr.scope).forge)
+    + jobsHtml(detail.jobs) + raw;
 }
 
 // A side panel beside the list; a modal dialog where it covers the screen.
@@ -520,7 +537,7 @@ function setPanelRole(panel, target) {
     panel.removeAttribute('aria-label');
   } else {
     panel.setAttribute('role', 'complementary');
-    panel.setAttribute('aria-label', `Pull request #${target.number}`);
+    panel.setAttribute('aria-label', `Pull request ${prRef(target.scope, target.number)}`);
     panel.removeAttribute('aria-modal');
     panel.removeAttribute('aria-labelledby');
   }
@@ -604,15 +621,16 @@ async function runAction(view, btn, inPanel) {
   const skip = reviewAction === 'skip';
   const name = btn.textContent.trim().replace(/…$/, '');
   const pr = findPr({ scope, number: Number(number) });
+  const ref = prRef(scope, number);
   btn.disabled = true;
   btn.textContent = skip ? 'Skipping…' : 'Queuing…';
   let text, failed = false;
   try {
     const answer = await CALLS[reviewAction](scope, Number(number));
-    text = skip ? `Skipped this head of #${number}${pr ? ` (${pr.head})` : ''}`
-      : `Queued ${queuedWhat(reviewAction)} of #${number} at ${answer.job.head}`;
+    text = skip ? `Skipped this head of ${ref}${pr ? ` (${pr.head})` : ''}`
+      : `Queued ${queuedWhat(reviewAction)} of ${ref} at ${answer.job.head}`;
   } catch (err) {
-    text = `${name} of #${number} failed: ${err.message}`;
+    text = `${name} of ${ref} failed: ${err.message}`;
     failed = true;
   }
   if (!view.isConnected) return;  // the operator left the Reviews view meanwhile: nothing to show it in
@@ -640,14 +658,14 @@ function askConfirmation(answer, target) {
   const repo = repos.length > 1 ? `${target.scope.split('/').pop()} ` : '';
   return new Promise((resolve, reject) => {
     const send = yes => reviewConfirm(answer.confirmation, yes).then(resolve, reject);
-    showConfirmDialog(`Confirm on ${repo}#${target.number}`, esc(answer.question), 'Yes', () => send(true),
-      () => send(false));
+    showConfirmDialog(`Confirm on ${repo}${prRef(target.scope, target.number)}`, esc(answer.question), 'Yes',
+      () => send(true), () => send(false));
     [...document.querySelectorAll('.dialog-overlay')].pop()?.querySelector('#dlg-cancel')?.focus();
   });
 }
 
-// One push, post or typed command on a job of `target`. It can push to GitHub or post a public review, so that PR's main
-// button and panel wait for the answer, its card saying so; every other PR's act meanwhile. Then the board reloads.
+// One push, post or typed command on a job of `target`. It can push to the forge or post a public review, so that PR's
+// main button and panel wait for the answer, its card saying so; every other PR's act meanwhile. Then the board reloads.
 // `card`: a main button's, whose result its card shows.
 async function runCommand(view, target, jobId, body, card = false) {
   const key = rowKey(target.scope, target.number);
@@ -700,29 +718,33 @@ async function runPanelCommand(view, jobId, body) {
   if (openPr) await runCommand(view, openPr, jobId, body);
 }
 
-// The question before Post review…: the event the post carries (Comment checked, as in the panel) and the report's
+// The question before Post review… on `forge`: the event the post carries, of those the forge offers (Comment
+// checked, as in the panel; also for a suggested request for changes on GitLab, as Telegram does), and the report's
 // suggestion.
-function eventPickHtml(detail) {
+function eventPickHtml(detail, forge) {
   const report = detail.report || {};
-  const suggested = report.event ? `<div class="reviews-sub">Suggested: ${esc(report.event)}${
+  const suggested = report.event ? `<div class="reviews-sub">Suggested: ${esc(suggestedText(report.event, forge))}${
     report.event_reason ? ` · ${esc(report.event_reason)}` : ''}</div>` : '';
-  return `<p>Posts every confirmed finding of the review to GitHub as:</p>
-    <fieldset class="review-event-pick">${EVENTS.map(([value, name]) => `<label><input type="radio" name="main-event"
+  const events = eventsFor(forge);
+  return `<p>Posts every confirmed finding of the review to ${esc(forge)} as:</p>
+    <fieldset class="review-event-pick">${events.map(([value, name]) => `<label><input type="radio" name="main-event"
       value="${value}"${value === 'COMMENT' ? ' checked' : ''}> ${name}</label>`).join('')}</fieldset>${suggested}`;
 }
 
-// The main buttons of a GitHub move (reviews-board.js turnMove), which go to /api/reviews/pr-move.
-const GITHUB_MOVES = ['rerequest', 'request', 'ready', 'merge', 'rerun'];
+// The main buttons of a move on the forge (reviews-board.js turnMove), which go to /api/reviews/pr-move.
+const FORGE_MOVES = ['rerequest', 'request', 'ready', 'merge', 'rerun'];
 
 // A press on a PR whose push, post or move waits for its answer: its card already says it works; the status line
 // says this press did nothing, never dropped in silence.
 function busy(target) {
   const view = document.querySelector(OWN_VIEW);
-  if (view) showStatus(view, `#${target.number} is still working: wait for its answer, then try again.`, true);
+  if (view) {
+    showStatus(view, `${prRef(target.scope, target.number)} is still working: wait for its answer, then try again.`, true);
+  }
 }
 
-// One GitHub move on `target`: that PR's main button and panel wait for the answer, which its card shows; then the board
-// reloads (the server polls the repo soon after a move, so the card's line follows within a minute).
+// One move on the forge on `target`: that PR's main button and panel wait for the answer, which its card shows; then the
+// board reloads (the server polls the repo soon after a move, so the card's line follows within a minute).
 async function runMove(view, target, body) {
   const key = rowKey(target.scope, target.number);
   if (!start(view, target)) return;
@@ -736,7 +758,7 @@ async function runMove(view, target, body) {
   await finish(key, shown);
 }
 
-// A GitHub move's button: Re-request, Ready for review and Re-run CI run at once; Request review… and Merge… ask
+// A forge move's button: Re-request, Ready for review and Re-run CI run at once; Request review… and Merge… ask
 // first, in a dialog whose data (who to ask, the merge methods) is read at the click. The PR, its reviewers and its
 // head are taken at the click: a refresh while the dialog is open changes nothing that is sent.
 async function onPrMove(view, btn) {
@@ -744,6 +766,7 @@ async function onPrMove(view, btn) {
   const key = rowKey(target.scope, target.number);
   const kind = btn.dataset.mainMove;
   const pr = findPr(target);
+  const { forge, sign } = forgeOf(target.scope);
   if (kind === 'rerequest') {
     runMove(view, target, { move: 'request_review', reviewers: (pr && pr.rerequest) || [] });
     return;
@@ -767,7 +790,7 @@ async function onPrMove(view, btn) {
   }
   if (!view.isConnected) return;
   if (data && kind === 'merge' && !data.methods.length) {
-    results.set(key, { key, state: 'refused', text: 'GitHub allows no merge method in this repo.', card: true });
+    results.set(key, { key, state: 'refused', text: `${forge} allows no merge method in this repo.`, card: true });
     data = null;
   }
   if (!data) {
@@ -776,7 +799,8 @@ async function onPrMove(view, btn) {
   }
   btn.disabled = running.has(key);
   let dialog;
-  const bodyHtml = kind === 'request' ? candidatesHtml(data.candidates) : mergeHtml(target.number, data);
+  const bodyHtml = kind === 'request' ? candidatesHtml(data.candidates, forge)
+    : mergeHtml(target.number, data, forge, sign);
   showConfirmDialog(label, bodyHtml, label, () => {
     if (kind === 'request') {
       const checked = [...dialog.querySelectorAll('input[name="reviewer"]:checked')].map(input => input.value);
@@ -790,14 +814,14 @@ async function onPrMove(view, btn) {
   dialog.querySelector('#dlg-cancel')?.focus();  // Enter on the button behind it would open a second one
 }
 
-// A card's or the panel header's main button: a GitHub move (onPrMove), or Cleave's: the PR's detail, read at the
+// A card's or the panel header's main button: a move on the forge (onPrMove), or Cleave's: the PR's detail, read at the
 // click, gives its command (mainCommand). A push of protected files and a post of the review ask first.
 async function onMainButton(view, btn) {
   if (running.has(rowKey(btn.dataset.scope, Number(btn.dataset.number)))) {
     busy({ scope: btn.dataset.scope, number: Number(btn.dataset.number) });
     return;
   }
-  if (GITHUB_MOVES.includes(btn.dataset.mainMove)) {
+  if (FORGE_MOVES.includes(btn.dataset.mainMove)) {
     onPrMove(view, btn);
     return;
   }
@@ -825,7 +849,8 @@ async function onMainButton(view, btn) {
     return;
   }
   let dialog;
-  showConfirmDialog(label, main.pickEvent ? eventPickHtml(detail) : esc(main.confirm), label, () => {
+  const question = main.pickEvent ? eventPickHtml(detail, forgeOf(target.scope).forge) : esc(main.confirm);
+  showConfirmDialog(label, question, label, () => {
     const picked = dialog.querySelector('input[name="main-event"]:checked');
     return send(main.pickEvent ? { ...main.command, event: picked ? picked.value : 'COMMENT' } : main.command);
   });
@@ -841,7 +866,7 @@ function onPanelButton(view, btn) {
   const jobId = panelDetail[group === 'report' ? 'report_job' : group === 'replies' ? 'replies_job' : 'fix_job'];
   const send = () => {
     const command = resolveCommand(button.command, {
-      numbers: [...ticked[group === 'report' ? 'finding' : 'reply']], event: postEvent,
+      numbers: [...ticked[group === 'report' ? 'finding' : 'reply']], event: panelEvent(),
     });
     if (!command) {
       results.set(openKey(), { key: openKey(), state: 'refused', text: 'Tick at least one row first.' });
@@ -894,7 +919,7 @@ function onClick(view, e) {
     const pr = findPr({ scope: action.dataset.scope, number: Number(action.dataset.number) });
     // It replaces a report or a fix of the same commit, or starts a Claude fix: ask first.
     if ((kind.endsWith('-again') || kind === 'fix-findings') && pr) {
-      const ask = againConfirm(pr, kind);
+      const ask = againConfirm(pr, kind, forgeOf(action.dataset.scope).sign);
       showConfirmDialog(ask.title, ask.bodyHtml, ask.label, () => runAction(view, action, inPanel));
       // The dialog takes the focus: Enter on the button behind it would open a second one.
       document.querySelector('.dialog-overlay #dlg-cancel')?.focus();
@@ -974,7 +999,7 @@ function mount(content) {
   view.addEventListener('change', onChange);
   view.addEventListener('submit', e => onSubmit(view, e));
   view.addEventListener('input', e => { if (e.target.name === 'text') cmdText = e.target.value; });
-  // An avatar's GitHub picture that does not load leaves its initials (an error does not bubble: capture it).
+  // An avatar's picture that does not load leaves its initials (an error does not bubble: capture it).
   view.addEventListener('error', e => {
     if (e.target instanceof HTMLImageElement && e.target.closest('.reviews-avatar')) e.target.remove();
   }, true);

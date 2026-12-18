@@ -125,7 +125,8 @@ export function findingsScale(prs) {
   return Math.max(1, ...prs.map(shownReview).filter(Boolean).map(r => counted(r.findings)));
 }
 
-export function boardTiles(prs, now) {
+// `signOf(pr)`: the sign before its number on its repo's forge (/api/reviews' pr_sign): '#' on GitHub, '!' on GitLab.
+export function boardTiles(prs, now, signOf = () => '#') {
   const cols = boardColumns(prs);
   // Need you: the PRs where the move is mine. A PR I am not on sits in To review, but nothing on it waits for me.
   const need = Object.fromEntries(['review', 'fix', 'merge'].map(k => [k, cols[k].filter(needsYou).length]));
@@ -134,10 +135,11 @@ export function boardTiles(prs, now) {
     .filter(([k]) => need[k]).map(([k, w]) => `${need[k]} ${w}`).join(' · ');
 
   const selfReviews = prs.filter(pr => isMine(pr) && shownReview(pr) && pr.review.head === pr.head);
-  const critical = selfReviews.map(pr => [pr.number, pr.review.findings.critical]).filter(([, c]) => c > 0)
+  const critical = selfReviews.map(pr => [pr, pr.review.findings.critical]).filter(([, c]) => c > 0)
     .sort((a, b) => b[1] - a[1]);
   const total = critical.reduce((n, [, c]) => n + c, 0);
-  const listed = critical.slice(0, 2).map(([n, c]) => `${c} in #${n}`).join(' · ') + (critical.length > 2 ? ' · …' : '');
+  const listed = critical.slice(0, 2).map(([pr, c]) => `${c} in ${signOf(pr)}${pr.number}`).join(' · ')
+    + (critical.length > 2 ? ' · …' : '');
   const critSub = !selfReviews.length ? 'no self-reviews' : critical.length ? `self-reviews: ${listed}` : 'none in self-reviews';
 
   const waiting = cols.others;
@@ -150,7 +152,8 @@ export function boardTiles(prs, now) {
   const oldest = waiting[0];  // boardColumns sorts the longest unchanged first
   const longest = oldest
     ? { value: shortAge(oldest.last_change, now).text,
-      sub: [`#${oldest.number}`, ...oldest.other_turns.slice(0, 1).map(t => actionWords(t.action))].join(' · ') }
+      sub: [`${signOf(oldest)}${oldest.number}`, ...oldest.other_turns.slice(0, 1).map(t => actionWords(t.action))]
+        .join(' · ') }
     : { value: '—', sub: '' };
   return {
     needYou: { value: mineCount, sub: needSub, alert: false },
@@ -187,6 +190,12 @@ export function cleaveMove(pr, column) {
   return null;
 }
 
+// The turn of mine Re-run CI answers while the row's no_checks holds, '' otherwise: on GitLab my fix checks (the head
+// pipeline failed or none ran; the server sets no_checks only beside that turn), on GitHub my merge, which GitHub
+// blocks while no check ran on the head.
+const rerunTurn = pr => (!pr.no_checks ? '' : pr.my_turns.includes('fix_checks') ? 'fix_checks' : 'merge');
+const RERUN_WORDS = { merge: 'merge: no checks ran, re-run CI', fix_checks: 'fix checks: re-run CI' };
+
 // What the card's bottom line says and whose avatars it shows.
 export function moveText(pr, column, me) {
   if (column === 'others' || notInvolved(pr)) {  // a PR I am not on: whose move it really is
@@ -196,8 +205,8 @@ export function moveText(pr, column, me) {
     return { logins, text: logins.map(login => `${login}: ${of(login).join(', ')}`).join('; ') };
   }
   const move = cleaveMove(pr, column);
-  // A merge GitHub blocks while no check ran on the head: Re-run CI is the move (turnMove).
-  const words = action => (action === 'merge' && pr.no_checks ? 'merge: no checks ran, re-run CI' : actionWords(action));
+  // The turn Re-run CI answers says so: Re-run CI is the move (turnMove).
+  const words = action => (action === rerunTurn(pr) ? RERUN_WORDS[action] : actionWords(action));
   const text = move ? move.text : [...new Set(pr.my_turns.map(words))].join(', ');
   return { logins: me ? [me] : [], text };
 }
@@ -208,14 +217,47 @@ function hue(login) {
   return h;
 }
 
-// At most two avatars, then +N. On GitHub a picture covers the initials; reviews.js removes one that fails.
-export function avatarsHtml(logins, prUrl) {
-  const github = String(prUrl ?? '').startsWith('https://github.com/');
-  const shown = logins.slice(0, 2).map(login => `<span class="reviews-avatar" title="${esc(login)}"
-    style="--av-hue:${hue(login)}">${esc(login.slice(0, 2).toUpperCase())}${github
-    ? `<img src="https://github.com/${esc(encodeURIComponent(login))}.png?size=40" alt="" loading="lazy">` : ''}</span>`);
+// A login's picture: the https:// one its forge gave (the PR's `avatars`), else on a GitHub PR its GitHub picture; ''
+// for none.
+function avatarUrl(login, prUrl, avatars) {
+  const given = avatars && Object.hasOwn(avatars, login) ? String(avatars[login]) : '';
+  if (given.startsWith('https://')) return given;
+  return String(prUrl ?? '').startsWith('https://github.com/')
+    ? `https://github.com/${encodeURIComponent(login)}.png?size=40` : '';
+}
+
+// At most two avatars, then +N. A picture (avatarUrl) covers the initials; reviews.js removes one that fails.
+export function avatarsHtml(logins, prUrl, avatars = {}) {
+  const shown = logins.slice(0, 2).map(login => {
+    const src = avatarUrl(login, prUrl, avatars);
+    return `<span class="reviews-avatar" title="${esc(login)}"
+    style="--av-hue:${hue(login)}">${esc(login.slice(0, 2).toUpperCase())}${src
+    ? `<img src="${esc(src)}" alt="" loading="lazy">` : ''}</span>`;
+  });
   const more = logins.length > 2 ? `<span class="reviews-avatar-more">+${logins.length - 2}</span>` : '';
   return `<span class="reviews-avatars">${shown.join('')}${more}</span>`;
+}
+
+const hostOf = url => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return '';
+  }
+};
+
+// A link a post stored: an href only to the PR's forge (an https:// URL on the host of the PR's URL; github.com for a
+// GitHub PR the board no longer shows), anything else as text; named by its anchor (pullrequestreview-…,
+// discussion_r…, note_…).
+export function postLinkHtml(post, url, i, prUrl, forge = 'GitHub') {
+  const text = String(url);
+  const host = hostOf(prUrl) || (forge === 'GitHub' ? 'github.com' : '');
+  if (!host || !text.startsWith('https://') || hostOf(text) !== host) {
+    return `<code class="review-url">${esc(text)}</code>`;
+  }
+  const name = text.split('#')[1] || text.split('/').filter(Boolean).pop();
+  return `<a class="reviews-num" href="${esc(text)}" target="_blank" rel="noopener noreferrer"
+    data-fk="post:${esc(post.id)}:${i}" aria-label="Open ${esc(name)} on ${esc(forge)}">${esc(name)} ↗</a>`;
 }
 
 // `id` names the PR in the focus key: the two PRs of a skill-flow comparison share a ticket.
@@ -309,10 +351,10 @@ const MAIN_LABEL = {
 const FIX_TURNS = ['answer_threads', 'resolve_threads', 'address_review'];
 
 // The move my turn names when Cleave's own (cleaveMove) names none: Review now or Fix now (the card's own buttons,
-// which buttonsHtml marks main), or a move on GitHub: re-request the reviewers who asked for changes, request a
-// review, mark the draft ready, merge (Re-run CI instead while GitHub blocks it and no check ran on the head: the
-// row's no_checks). The first of my turns that has one; null for none (a re-check, whose job runs on its own; resolve
-// conflicts; fix checks).
+// which buttonsHtml marks main), or a move on the forge: re-request the reviewers who asked for changes, request a
+// review, mark the draft ready, merge, Re-run CI on the turn it answers (rerunTurn: instead of the merge on GitHub,
+// for fix checks on GitLab). The first of my turns that has one; null for none (a re-check, whose job runs on its own;
+// resolve conflicts; fix checks without no_checks).
 export function turnMove(pr, column) {
   if (notInvolved(pr) || cleaveMove(pr, column)) return null;
   for (const action of pr.my_turns) {
@@ -323,7 +365,8 @@ export function turnMove(pr, column) {
       return logins.length ? { kind: 'rerequest', logins } : { kind: 'request' };
     }
     if (action === 'finish_draft') return { kind: 'ready' };
-    if (action === 'merge') return { kind: pr.no_checks ? 'rerun' : 'merge' };
+    if (action === rerunTurn(pr)) return { kind: 'rerun' };
+    if (action === 'merge') return { kind: 'merge' };
   }
   return null;
 }
@@ -337,7 +380,7 @@ function pushLabel(fix) {
 }
 
 // The main button of a card ('card') or of the panel header ('panel'): the move its line names, Cleave's own
-// (cleaveMove: none while a post of its fix is under way, buttonsHtml shows Posting) or one on GitHub (turnMove).
+// (cleaveMove: none while a post of its fix is under way, buttonsHtml shows Posting) or one on the forge (turnMove).
 // reviews.js sends it. Review now and Fix now have none here: the card's own button is the main one.
 export function mainButtonHtml(scope, pr, column, where) {
   const own = cleaveMove(pr, column);
@@ -350,34 +393,49 @@ export function mainButtonHtml(scope, pr, column, where) {
     esc(pr.number)}" data-fk="${where}:main:${esc(`${scope}#${pr.number}`)}">${esc(label)}</button>`;
 }
 
-// The Request review… dialog's body: who GitHub suggests and who reviewed the author's recent PRs, as checkboxes
-// (none ticked), and a field for other logins.
-export function candidatesHtml(candidates) {
+// The Request review… dialog's body on `forge`: who the forge suggests and who reviewed the author's recent PRs, as
+// checkboxes (none ticked), and a field for other logins. On GitLab, how a reviewer is asked again (forge_gitlab.py
+// request_reviewers).
+export function candidatesHtml(candidates, forge = 'GitHub') {
   const rows = candidates.map(c => `<label><input type="checkbox" name="reviewer" value="${esc(c.login)}"> ${
     esc(c.login)} <span class="reviews-sub">${esc(c.reason)}</span></label>`).join('');
-  return `<p>${candidates.length ? 'Asks the ticked people to review it on GitHub.'
-    : 'GitHub suggests nobody: type the logins to ask.'}</p>
+  const again = forge === 'GitLab'
+    ? '<p>One who is a reviewer already is removed and added back on GitLab, which asks them again.</p>' : '';
+  return `<p>${candidates.length ? `Asks the ticked people to review it on ${esc(forge)}.`
+    : `${esc(forge)} suggests nobody: type the logins to ask.`}</p>${again}
     <fieldset class="review-event-pick">${rows}</fieldset>
     <label class="review-other">Others: <input class="reviews-search" type="text" name="reviewer-other"
       placeholder="logins, comma-separated" autocomplete="off"></label>`;
 }
 
 // The logins a Request review… dialog picked: the ticked ones, then the typed ones (split on commas and spaces, a
-// leading @ dropped), each once whatever its case (GitHub logins ignore case). The server checks each is a login.
+// leading @ dropped), each once whatever its case (logins ignore case). The server checks each is a login.
 export function pickedReviewers(checked, other) {
   const typed = String(other ?? '').split(/[\s,]+/).map(login => login.replace(/^@/, '')).filter(Boolean);
   const seen = new Set();
   return [...checked, ...typed].filter(login => !seen.has(login.toLowerCase()) && seen.add(login.toLowerCase()));
 }
 
-const MERGE_NAMES = { merge: 'Create a merge commit', squash: 'Squash and merge', rebase: 'Rebase and merge' };
+// Each forge's names of its merge methods: a GitLab merge follows the project's own method (a merge commit, or a
+// fast-forward), so it is named Merge.
+const MERGE_NAMES = {
+  GitHub: { merge: 'Create a merge commit', squash: 'Squash and merge', rebase: 'Rebase and merge' },
+  GitLab: { merge: 'Merge', squash: 'Squash and merge' },
+};
 
-// The Merge… dialog's body: the methods the repo allows, its default checked.
-export function mergeHtml(number, options) {
+// The Merge… dialog's body on `forge`, the PR written with `sign`: the methods the repo allows, its default checked.
+export function mergeHtml(number, options, forge = 'GitHub', sign = '#') {
+  const names = MERGE_NAMES[forge] || MERGE_NAMES.GitHub;
   const radios = options.methods.map(m => `<label><input type="radio" name="merge-method" value="${esc(m)}"${
-    m === options.default ? ' checked' : ''}> ${esc(MERGE_NAMES[m] || m)}</label>`).join('');
-  return `<p>Merges #${esc(number)} on GitHub at the head the board shows. A merge cannot be undone.</p>
+    m === options.default ? ' checked' : ''}> ${esc(names[m] || m)}</label>`).join('');
+  return `<p>Merges ${esc(sign)}${esc(number)} on ${esc(forge)} at the head the board shows. A merge cannot be undone.</p>
     <fieldset class="review-event-pick">${radios}</fieldset>`;
+}
+
+// The search field's placeholder for the shown repos' PR signs: the sign they share, else a word for a number.
+export function searchPlaceholder(signs) {
+  const shared = [...new Set(signs)];
+  return `Search ${shared.length > 1 ? 'number' : shared[0] || '#'}, title, ticket`;
 }
 
 // What the last command on a PR did, coloured by its state (a word as well: the state is the first thing it says).
@@ -386,7 +444,7 @@ export function resultLineHtml(result) {
     <span>${esc(result.text)}</span></div>`;
 }
 
-// The buttons of a card ('card') or of the panel header ('panel'). Nothing here opens GitHub: #number does.
+// The buttons of a card ('card') or of the panel header ('panel'). Nothing here opens the forge: the PR's number does.
 export function buttonsHtml(scope, pr, where) {
   const key = `${scope}#${pr.number}`;
   const target = `data-scope="${esc(scope)}" data-number="${esc(pr.number)}"`;
@@ -446,8 +504,9 @@ function andList(parts) {
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts.join('');
 }
 
-// The confirmation before a run that replaces a report or a fix of the same commit, and before Fix findings….
-export function againConfirm(pr, action) {
+// The confirmation before a run that replaces a report or a fix of the same commit, and before Fix findings…; `sign`
+// before the PR's number, as its repo's forge writes it.
+export function againConfirm(pr, action, sign = '#') {
   if (action === 'fix-findings' || action === 'fix-findings-again') {
     const r = pr.review || {};
     const f = r.findings || {};
@@ -465,7 +524,7 @@ export function againConfirm(pr, action) {
   if (action === 'fix-again') {
     const fix = pr.fix || {};
     const what = fmtWhen(fix.started_at) ? `The fix from ${fmtWhen(fix.started_at)}` : 'The current fix';
-    return { title: `Run the fix of #${pr.number} again?`, label: 'Run again',
+    return { title: `Run the fix of ${sign}${pr.number} again?`, label: 'Run again',
       bodyHtml: esc(fix.pushed
         ? `${what} was pushed; a new run replaces its drafted replies, so post them first (here or in Telegram) if you want them.`
         : `${what} is replaced; push it first (here or in Telegram) if you want it.`) };
@@ -480,7 +539,8 @@ export function againConfirm(pr, action) {
   const body = parts.length ? `The last one ${andList(parts)}. The new report replaces it.`
     : 'The new report replaces the current one.';
   return {
-    title: self ? `Run a self-review of #${pr.number} again at the same commit?` : `Review #${pr.number} again at the same commit?`,
+    title: self ? `Run a self-review of ${sign}${pr.number} again at the same commit?`
+      : `Review ${sign}${pr.number} again at the same commit?`,
     bodyHtml: esc(body), label: self ? 'Run self-review' : 'Review again',
   };
 }
@@ -492,11 +552,13 @@ function cardResult(result) {
 }
 
 // One card. `view`: {me, jiraUrl, repoLabel (the repo's name with several repos, else ''), scale, now, result (the
-// last command's {key, state, text, card}: a main button's (card) shows on its PR's card)}.
+// last command's {key, state, text, card}: a main button's (card) shows on its PR's card), forge and prSign (the
+// repo's, /api/reviews' forge and pr_sign; GitHub's when left out)}.
 export function cardHtml(scope, pr, view) {
   const key = `${scope}#${pr.number}`;
   const column = columnOf(pr);
   const move = moveText(pr, column, view.me);
+  const ref = `${view.prSign || '#'}${pr.number}`;
   const age = shortAge(pr.last_change, view.now);
   const flags = [pr.large && 'large', pr.draft && 'draft'].filter(Boolean)
     .map(flag => `<span class="reviews-flag">${flag}</span>`).join('');
@@ -510,11 +572,11 @@ export function cardHtml(scope, pr, view) {
       data-scope="${esc(scope)}" data-number="${esc(pr.number)}">
     <div class="reviews-card-head">${tag}
       <a class="reviews-num" href="${esc(pr.url)}" target="_blank" rel="noopener" data-fk="num:row:${esc(key)}"
-        aria-label="Open #${esc(pr.number)} on GitHub">#${esc(pr.number)}</a>${ticketLinkHtml(pr.ticket_key, view.jiraUrl, 'row', key)}${flags}${
+        aria-label="Open ${esc(ref)} on ${esc(view.forge || 'GitHub')}">${esc(ref)}</a>${ticketLinkHtml(pr.ticket_key, view.jiraUrl, 'row', key)}${flags}${
       view.repoLabel ? `<span class="reviews-repo-label">${esc(view.repoLabel)}</span>` : ''}</div>
     <div class="reviews-card-title" title="${esc(pr.title)}">${esc(title)}</div>
     ${findingsHtml(pr, view.scale)}${jobLineHtml(pr, view.now)}
-    <div class="reviews-card-foot">${avatarsHtml(move.logins, pr.url)}<span class="reviews-move">${esc(move.text)}</span>
+    <div class="reviews-card-foot">${avatarsHtml(move.logins, pr.url, pr.avatars)}<span class="reviews-move">${esc(move.text)}</span>
       <span class="reviews-age${age.old ? ' is-old' : ''}">${esc(age.text)}</span></div>
     ${result}${buttons ? `<div class="reviews-actions">${buttons}</div>` : ''}
   </article>`;

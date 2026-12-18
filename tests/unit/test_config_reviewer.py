@@ -70,6 +70,8 @@ from pathlib import Path
 import yaml
 from config.config_loader import _parse_reviewer_section
 from config.schemas import ReviewerGlobalConfig, VCSConfig
+from orchestrator.reviewer.prepare import section_text
+from orchestrator.reviewer.report import parse_address_plan, parse_findings_verdicts, parse_report
 
 FULL = """
 reviewer:
@@ -130,8 +132,8 @@ def test_reviewer_unknown_field_raises_even_when_disabled():
     with pytest.raises(ConfigError, match="reviewer"):
         _parse_reviewer_section({"reviewer": {"enabled": False, "quiet_minuts": 5}}, _vcs(), "r.yaml")
 
-def test_reviewer_on_gitlab_repo_raises():
-    with pytest.raises(ConfigError, match="GitHub"):
+def test_reviewer_command_kind_on_gitlab_repo_raises():
+    with pytest.raises(ConfigError, match="not available on GitLab"):
         _parse_reviewer_section(_section(FULL), _vcs("gitlab"), "r.yaml")
 
 def test_reviewer_rule_kind_raises():
@@ -139,7 +141,7 @@ def test_reviewer_rule_kind_raises():
         _parse_reviewer_section(_with(("readiness.kind", "rule")), _vcs(), "r.yaml")
 
 def test_reviewer_missing_doc_raises():
-    with pytest.raises(ConfigError, match="reviewer.process.doc"):
+    with pytest.raises(ConfigError, match="reviewer.process needs exactly one of doc and doc_file"):
         _parse_reviewer_section(_with(("process.doc", "")), _vcs(), "r.yaml")
 
 def test_reviewer_doc_outside_repo_raises():
@@ -665,3 +667,173 @@ def test_sharded_min_files_must_be_a_count(value):
     with pytest.raises(ConfigError) as e:
         _parse_reviewer_section(_with(("process.sharded_min_files", value)), _vcs(), "r.yaml")
     assert e.value.field == "reviewer.process.sharded_min_files"
+
+
+# --- GitLab reviewer: built-in kinds and the process document as a file beside the YAML ---
+
+GITLAB = """
+reviewer:
+  enabled: true
+  process:
+    doc_file: example-repo.review.md
+    run_dir: ".cleave-review/PR_{pr}"
+    replies_plan: ".cleave-review/PR_{pr}/replies_{head9}.json"
+    worktree_dir: "../review-wt/PR_{pr}"
+"""
+
+def _gitlab(tmp_path, text=GITLAB, docs=("example-repo.review.md",)):
+    for name in docs:
+        (tmp_path / name).write_text("# process\n")
+    return _section(text), str(tmp_path / "example-repo.yaml")
+
+def test_gitlab_reviewer_loads(tmp_path):
+    data, path = _gitlab(tmp_path)
+    r = _parse_reviewer_section(data, _vcs("gitlab"), path)
+    assert (r.readiness.kind, r.poster.kind) == ("gitlab", "gitlab")
+    assert Path(r.process.doc_path).is_absolute() and Path(r.process.doc_path).is_file()
+    assert r.process.doc_path == str(tmp_path / "example-repo.review.md")
+    assert r.process.address_doc_path == ""
+    assert r.process.address_protected == [".gitlab-ci.yml", ".gitlab/**"]
+
+def test_gitlab_refuses_command_kind(tmp_path):
+    data, path = _gitlab(tmp_path)
+    data["reviewer"]["readiness"] = {"kind": "command"}
+    with pytest.raises(ConfigError, match="reviewer.readiness.kind 'command' is not available on GitLab"):
+        _parse_reviewer_section(data, _vcs("gitlab"), path)
+
+def test_github_refuses_gitlab_kind():
+    data = _with(("poster.kind", "gitlab"))
+    with pytest.raises(ConfigError, match="reviewer.poster.kind 'gitlab' is not available on GitHub"):
+        _parse_reviewer_section(data, _vcs(), "r.yaml")
+
+def test_github_defaults_stay(tmp_path):
+    r = _parse_reviewer_section(_section(FULL), _vcs(), "r.yaml")
+    assert r.process.address_protected == [".github/**"] and r.process.doc_path == ""
+
+def test_github_kind_omitted_is_command():
+    data = _section(FULL)
+    del data["reviewer"]["readiness"]["kind"], data["reviewer"]["poster"]["kind"]
+    r = _parse_reviewer_section(data, _vcs(), "r.yaml")
+    assert (r.readiness.kind, r.poster.kind) == ("command", "command")
+
+def test_address_protected_given_is_kept(tmp_path):
+    data, path = _gitlab(tmp_path)
+    data["reviewer"]["process"]["address_protected"] = ["ci/**"]
+    assert _parse_reviewer_section(data, _vcs("gitlab"), path).process.address_protected == ["ci/**"]
+
+def test_doc_and_doc_file_both_refused(tmp_path):
+    data, path = _gitlab(tmp_path)
+    data["reviewer"]["process"]["doc"] = "docs/review.md"
+    with pytest.raises(ConfigError, match="reviewer.process needs exactly one of doc and doc_file"):
+        _parse_reviewer_section(data, _vcs("gitlab"), path)
+
+def test_neither_doc_refused(tmp_path):
+    data, path = _gitlab(tmp_path)
+    del data["reviewer"]["process"]["doc_file"]
+    with pytest.raises(ConfigError, match="reviewer.process needs exactly one of doc and doc_file"):
+        _parse_reviewer_section(data, _vcs("gitlab"), path)
+
+def test_doc_file_missing_refused(tmp_path):
+    data, path = _gitlab(tmp_path, docs=())
+    with pytest.raises(ConfigError, match="reviewer.process.doc_file names no file"):
+        _parse_reviewer_section(data, _vcs("gitlab"), path)
+
+@pytest.mark.parametrize("value", ["../x.md", "/etc/x.md"])
+def test_doc_file_dotdot_refused(tmp_path, value):
+    data, path = _gitlab(tmp_path)
+    data["reviewer"]["process"]["doc_file"] = value
+    with pytest.raises(ConfigError, match="reviewer.process.doc_file must be a path beside"):
+        _parse_reviewer_section(data, _vcs("gitlab"), path)
+
+def test_address_doc_and_file_both_refused(tmp_path):
+    data, path = _gitlab(tmp_path, docs=("example-repo.review.md", "a.md"))
+    data["reviewer"]["process"].update(address_doc="docs/a.md", address_doc_file="a.md")
+    with pytest.raises(ConfigError, match="at most one of address_doc and address_doc_file"):
+        _parse_reviewer_section(data, _vcs("gitlab"), path)
+
+def test_address_doc_file_loads_and_missing_refused(tmp_path):
+    data, path = _gitlab(tmp_path, docs=("example-repo.review.md", "a.md"))
+    data["reviewer"]["process"]["address_doc_file"] = "a.md"
+    r = _parse_reviewer_section(data, _vcs("gitlab"), path)
+    assert r.process.address_doc_path == str(tmp_path / "a.md")
+    data["reviewer"]["process"]["address_doc_file"] = "nope.md"
+    with pytest.raises(ConfigError, match="reviewer.process.address_doc_file names no file"):
+        _parse_reviewer_section(data, _vcs("gitlab"), path)
+
+def test_github_doc_file_loads(tmp_path):
+    data = _section(FULL)
+    del data["reviewer"]["process"]["doc"]
+    data["reviewer"]["process"]["doc_file"] = "review.md"
+    (tmp_path / "review.md").write_text("# process\n")
+    r = _parse_reviewer_section(data, _vcs(), str(tmp_path / "r.yaml"))
+    assert r.process.doc_path == str(tmp_path / "review.md")
+
+def test_gitlab_run_dir_still_required(tmp_path):
+    data, path = _gitlab(tmp_path)
+    del data["reviewer"]["process"]["run_dir"]
+    with pytest.raises(ConfigError, match="reviewer.process.run_dir is required"):
+        _parse_reviewer_section(data, _vcs("gitlab"), path)
+
+def test_unknown_provider_refused():
+    with pytest.raises(ConfigError, match="GitHub and GitLab"):
+        _parse_reviewer_section(_section(FULL), _vcs("bitbucket"), "r.yaml")
+
+def test_example_gitlab_repo_loads(tmp_path):
+    """The example repo YAML's commented GitLab reviewer block, uncommented into a GitLab repo, loads with the real
+    loader beside copies of the two template documents the example ships; the review document has the sections
+    Prepare and a re-check read."""
+    example = Path("config-live.example/projects/example-project/repos")
+    lines = (example / "example-repo.yaml").read_text().splitlines()
+    start = lines.index("# reviewer:")
+    end = next(i for i in range(start, len(lines)) if not lines[i].startswith("#"))
+    (tmp_path / "global.yaml").write_text("os: mac\n")
+    repos = tmp_path / "projects" / "p1" / "repos"
+    repos.mkdir(parents=True)
+    (repos.parent / "project.yaml").write_text("project:\n  id: p1\n")
+    (repos / "example-repo.yaml").write_text(
+        "repo:\n  id: example-repo\nvcs:\n  provider: gitlab\n  gitlab:\n    url: https://gitlab.example.com\n"
+        "    project_id: team/example-repo\n" + "".join(f"{line[2:]}\n" for line in lines[start:end]))
+    for name in ("example-repo.review.md", "example-repo.address.md"):
+        (repos / name).write_text((example / name).read_text(encoding="utf-8"), encoding="utf-8")
+    _, projects = load_config(str(tmp_path))
+    r = projects["p1"].repos["example-repo"].reviewer
+    assert r.enabled and (r.readiness.kind, r.poster.kind) == ("gitlab", "gitlab")
+    assert r.process.doc_path == str(repos / "example-repo.review.md")
+    assert r.process.address_doc_path == str(repos / "example-repo.address.md")
+    review = Path(r.process.doc_path).read_text(encoding="utf-8")
+    assert section_text(review, r.process.prepare_section) and section_text(review, r.process.recheck_section)
+
+def _fenced_examples(text, language):
+    """The bodies of the ```<language> blocks of a document, in order."""
+    blocks, current = [], None
+    for line in text.split("\n"):
+        if current is None and line == f"```{language}":
+            current = []
+        elif current is not None and line == "```":
+            blocks.append("\n".join(current))
+            current = None
+        elif current is not None:
+            current.append(line)
+    return blocks
+
+def test_example_templates_meet_the_report_contract():
+    """The templates' examples are what Cleave's parsers read: the review document's example report (its head
+    placeholder filled) parses with every kind, note and dropped line it shows, and the address document's replies
+    plan and verdicts parse."""
+    example = Path("config-live.example/projects/example-project/repos")
+    review = (example / "example-repo.review.md").read_text(encoding="utf-8")
+    address = (example / "example-repo.address.md").read_text(encoding="utf-8")
+    [report_text] = _fenced_examples(review, "markdown")
+    head = "26c4929c5d0e8f1a2b3c4d5e6f708192a3b4c5d6"
+    assert "`<HEAD, all 40 characters>`" in report_text
+    report = parse_report(report_text.replace("`<HEAD, all 40 characters>`", f"`{head}`"), head)
+    assert (report.event, report.candidates_total, report.head_sha) == ("COMMENT", 9, head)
+    assert [(i.number, i.kind, i.line, i.note) for i in report.items] == [
+        (1, "red", 88, ""), (2, "orange", 41, "moves to 43"), (3, "yellow", 17, ""), (4, "question", 60, ""),
+        (5, "question", 212, "outside the diff"), (6, "preexisting", 300, "outside the diff")]
+    assert [d.number for d in report.dropped] == [7, 8, 9]
+    assert report.summary.startswith("Process:") and report.looks_good
+    plan_text, verdicts_text = _fenced_examples(address, "json")
+    assert [(e["n"], e.get("fixed", False)) for e in parse_address_plan(plan_text)] == [(1, True), (2, False)]
+    assert parse_findings_verdicts(verdicts_text, {3}) == [
+        {"n": 3, "verdict": "FIXED", "why": "<one English sentence>"}]

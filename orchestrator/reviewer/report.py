@@ -156,6 +156,13 @@ def parse_report(text: str, head_sha: str, drafted: frozenset[int] = frozenset()
     )
 
 
+def posted_text(item: ReportItem) -> str:
+    """The item's own text as a poster posts it: every line that starts (after its indent) with `**File:**` or
+    `**Ticket:**` left out (spec: a Ticket line is never posted)."""
+    return "\n".join(line for line in item.body.split("\n")
+                     if not line.lstrip().startswith(("**File:**", "**Ticket:**"))).strip()
+
+
 def parse_replies_plan(text: str) -> list[dict]:
     try:
         plan = json.loads(text)

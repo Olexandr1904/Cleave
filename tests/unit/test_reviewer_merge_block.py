@@ -4,7 +4,8 @@ import dataclasses
 
 import pytest
 
-from orchestrator.reviewer.merge_block import GENERIC, no_checks, refusal_text, rerun_message
+from orchestrator.reviewer.forge_words import forge_texts
+from orchestrator.reviewer.merge_block import GENERIC, no_checks, pipeline_to_rerun, refusal_text, rerun_message
 from orchestrator.reviewer.models import Check, MergeState
 
 A = "a" * 40
@@ -53,7 +54,7 @@ def test_the_no_checks_text_names_re_run_ci_only_where_the_card_offers_it():
 
 
 def test_refusal_text_without_a_state_is_the_generic_text():
-    assert refusal_text(None, 7) == GENERIC == (
+    assert refusal_text(None, 7) == GENERIC.format(forge="GitHub") == (
         "GitHub refused the merge (GitHub 405): checks, reviews or conflicts block it.")
 
 
@@ -88,3 +89,54 @@ def test_no_checks(changes, expected):
 def test_rerun_message():
     assert rerun_message("ABC-12", A) == "ABC-12: re-run CI (no checks ran on aaaaaaaaa)"
     assert rerun_message("", A) == "Re-run CI (no checks ran on aaaaaaaaa)"
+
+
+# GitLab: the MR's detailed_merge_status (detail) says what blocks it when the other fields do not.
+@pytest.mark.parametrize("changes, text", [
+    ({"detail": "discussions_not_resolved"}, "GitLab refused the merge: !7 has unresolved threads."),
+    ({"detail": "blocked_status"}, "GitLab refused the merge: !7 depends on a PR that is not merged yet."),
+    ({"detail": "not_approved", "review": "REVIEW_REQUIRED"},
+     "GitLab refused the merge: !7 needs an approving review."),
+    ({"detail": "ci_must_pass", "checks": None},
+     "GitLab refused the merge: no pipeline ran on aaaaaaaaa, and develop needs one to pass: Re-run CI on its card "
+     "starts one."),
+    ({"detail": "ci_must_pass", "checks": (Check("test", "failed", "failed"),)},
+     "GitLab refused the merge: checks failed on aaaaaaaaa: test (failed)."),
+    ({"detail": "ci_still_running", "checks": (Check("test", "pending", "running"),)},
+     "GitLab refused the merge: checks still run on aaaaaaaaa: test (running). Merge once they pass."),
+    ({"detail": "jira_association_missing"},
+     "GitLab refused the merge: a rule of develop blocks it, though no check on aaaaaaaaa runs or failed: see !7 "
+     "on GitLab."),
+    # No pipeline on the head while GitLab does not wait for one: the text blames no pipeline, offers no Re-run CI.
+    ({"detail": "checking", "status": "UNKNOWN", "checks": None},
+     "GitLab refused the merge: GitLab is still working out whether !7 can merge: try again in a minute."),
+    ({"detail": "jira_association_missing", "checks": None},
+     "GitLab refused the merge: a rule of develop blocks it, though no check on aaaaaaaaa runs or failed: see !7 "
+     "on GitLab."),
+])
+def test_gitlab_refusal_text_says_what_blocks_the_merge(changes, text):
+    with forge_texts("GitLab"):
+        assert refusal_text(state(**changes), 7) == text
+
+
+def test_the_gitlab_no_pipeline_text_names_re_run_ci_only_where_the_card_offers_it():
+    with forge_texts("GitLab"):
+        assert refusal_text(state(checks=None, detail="ci_must_pass"), 7, rerun=False) == (
+            "GitLab refused the merge: no pipeline ran on aaaaaaaaa, and develop needs one to pass: start one on "
+            "GitLab.")
+
+
+@pytest.mark.parametrize("changes, expected", [
+    ({"checks": (Check("test", "failed", "failed"), Check("lint", "passed", "success"))}, True),
+    ({"checks": (Check("test", "failed", "canceled"), Check("deploy", "pending", "manual"))}, True),
+    ({"checks": None, "detail": "ci_must_pass"}, True),  # no pipeline on the head, and GitLab waits for one
+    ({"checks": (), "detail": "ci_must_pass"}, True),  # a pipeline with no job: it failed to start
+    ({"checks": None}, False),  # GitLab waits for no pipeline: nothing to start
+    ({"checks": None, "detail": "checking"}, False),
+    ({}, False),  # it passed
+    ({"checks": (Check("test", "pending", "running"),)}, False),
+    ({"checks": None, "detail": "ci_must_pass", "head_sha": "b" * 40}, False),  # another head than the board's
+    ({"checks": None, "detail": "ci_must_pass", "cross_repo": True}, False),  # a fork's MR
+])
+def test_pipeline_to_rerun(changes, expected):
+    assert pipeline_to_rerun(state(**changes), A) is expected

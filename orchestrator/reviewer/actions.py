@@ -13,8 +13,9 @@ from pathlib import Path
 
 from orchestrator.reviewer.board import FIX_KINDS
 from orchestrator.reviewer.fix import PATCH_NAME
+from orchestrator.reviewer.forge_words import GITHUB, GITLAB, forge_name, forge_texts, pr_ref
 from orchestrator.reviewer.grammar import ReplyCommand, check_command, describe
-from orchestrator.reviewer.lines import github_note, not_understood_line, outdated_line
+from orchestrator.reviewer.lines import forge_note, not_understood_line, outdated_line
 from orchestrator.reviewer.messages import MESSAGE_LIMIT, split_message
 from orchestrator.reviewer.models import POSTABLE_STATES, Job, JobRun
 from orchestrator.reviewer.posting import Posting, PostOutcome
@@ -35,6 +36,7 @@ _MAY_HAVE_LANDED = ("posted", "partial", "unverified")  # the outcomes after whi
 _GONE = N_("This repo is no longer reviewed; nothing was done.")
 _NO_LOGIN = N_("claude is not logged in on the host: nothing was started.")
 _NO_LOGIN_PARSER = N_("claude is not logged in on the host: only exact replies work now; nothing was done.")
+# Its Ukrainian names the forge this English leaves out: tr() gets forge=.
 _FORGE_FAILING = N_("The forge token is failing (see the dashboard): nothing posted.")
 _HANDLED = N_("Already handled.")
 _CANCELLED = N_("Cancelled: nothing was done.")
@@ -96,13 +98,15 @@ class ReviewerActions:
         failing. Reviews paused blocks none of it."""
         if job.scope not in self._contexts:
             return tr(_GONE)
+        if cmd.action == "post" and cmd.event == "REQUEST_CHANGES" and self._contexts[job.scope].forge.name == GITLAB:
+            return tr('GitLab has no request-changes review: reply "post …" to comment.')
         checked = self._check(job, cmd)
         if isinstance(checked, str):
             return checked
         if checked.action in ("again", "fix", "edit", "draft") and self._credential_failing("claude_login"):
             return tr(_NO_LOGIN)
         if checked.action in _POSTS and self._credential_failing(f"forge:{job.scope}"):
-            return tr(_FORGE_FAILING)
+            return tr(_FORGE_FAILING, forge=forge_name())
         return checked
 
     def progress_line(self, job: Job, cmd: ReplyCommand) -> str:
@@ -154,7 +158,13 @@ class ReviewerActions:
                   told: Callable[[Told], Awaitable[None]] | None = None) -> ActionResult:
         """Run a command `check` passed. Each text goes to `say` as soon as it exists (a push's outcome before the post
         that follows it) and into the result's texts. With `told`, it goes to `told` instead of
-        `say`, as a Told that says what it is."""
+        `say`, as a Told that says what it is. The texts name the job's repo's forge, whichever channel asks."""
+        ctx = self._contexts.get(job.scope)
+        with forge_texts(ctx.forge.name if ctx is not None else GITHUB):
+            return await self._run(job, cmd, say, told)
+
+    async def _run(self, job: Job, cmd: ReplyCommand, say: Callable[[str], Awaitable[None]] | None,
+                   told: Callable[[Told], Awaitable[None]] | None) -> ActionResult:
         texts: list[str] = []
 
         async def tell(item: Told) -> None:
@@ -208,7 +218,7 @@ class ReviewerActions:
             texts = {entry["n"]: _reply_text(entry) for entry in run.replies}
         else:
             texts = {item.number: item_text(item) for item in _report(run).items}
-        return [texts[n] + github_note() for n in cmd.numbers]
+        return [texts[n] + forge_note() for n in cmd.numbers]
 
     async def _post(self, ctx: RepoContext, job: Job, cmd: ReplyCommand,
                     tell: Callable[[Told], Awaitable[None]]) -> str:
@@ -261,7 +271,9 @@ class ReviewerActions:
         run = self._store.run(job.id)
         report = _report(run)
         posted = self._store.posted_numbers(job, report)
-        return check_command(cmd, job.kind, report, run.replies, posted, set(run.drafted))
+        ctx = self._contexts.get(job.scope)
+        return check_command(cmd, job.kind, report, run.replies, posted, set(run.drafted),
+                             forge=ctx.forge.name if ctx is not None else GITHUB)
 
     def _pr_action(self, action: str, scope: str, number: int) -> tuple[str, str]:
         return self._review_again(scope, number) if action == "review_again" else self._skip(scope, number)
@@ -270,10 +282,10 @@ class ReviewerActions:
         try:
             job = self._service.review_now(scope, number)
         except ValueError:
-            return "refused", tr("A review of #{number} at this head is already queued.", number=number)
+            return "refused", tr("A review of {ref} at this head is already queued.", ref=pr_ref(number))
         except LookupError:
-            return "refused", tr("#{number} is not on the board any more; nothing was done.", number=number)
-        return "queued", tr("Queued a review of #{number} at {head}.", number=number, head=job.head_sha[:9])
+            return "refused", tr("{ref} is not on the board any more; nothing was done.", ref=pr_ref(number))
+        return "queued", tr("Queued a review of {ref} at {head}.", ref=pr_ref(number), head=job.head_sha[:9])
 
     def _address_again(self, job: Job, instruction: str) -> tuple[str, str]:
         try:
@@ -281,9 +293,9 @@ class ReviewerActions:
         except ValueError as e:
             return "refused", _fix_refused(job.number, str(e))
         except LookupError:
-            return "refused", tr("#{number} has no threads waiting on you any more; nothing was done.",
-                                 number=job.number)
-        return "queued", tr("Queued a new run on #{number} at {head}.", number=job.number, head=new.head_sha[:9])
+            return "refused", tr("{ref} has no threads waiting on you any more; nothing was done.",
+                                 ref=pr_ref(job.number))
+        return "queued", tr("Queued a new run on {ref} at {head}.", ref=pr_ref(job.number), head=new.head_sha[:9])
 
     def _fix_findings(self, job: Job, *, review_id: str | None = None,
                       instruction: str | None = None) -> tuple[str, str]:
@@ -294,17 +306,17 @@ class ReviewerActions:
         except ValueError as e:
             return "refused", _fix_refused(job.number, str(e))
         except LookupError:
-            return "refused", tr("#{number} is not on the board any more; nothing was done.", number=job.number)
-        return "queued", tr('Fixing the findings of #{number} at {head}: the result comes here; nothing is pushed until'
-                            ' you reply "push".', number=job.number, head=new.head_sha[:9])
+            return "refused", tr("{ref} is not on the board any more; nothing was done.", ref=pr_ref(job.number))
+        return "queued", tr('Fixing the findings of {ref} at {head}: the result comes here; nothing is pushed until'
+                            ' you reply "push".', ref=pr_ref(job.number), head=new.head_sha[:9])
 
     def _skip(self, scope: str, number: int) -> tuple[str, str]:
         try:
             self._service.skip(scope, number)
         except LookupError:
-            return "refused", tr("#{number} is not on the board any more; nothing was done.", number=number)
+            return "refused", tr("{ref} is not on the board any more; nothing was done.", ref=pr_ref(number))
         head = self._store.board(scope)[number].head_sha  # the head skip() read: nothing ran in between
-        return "queued", tr("Skipped #{number} at {head}: no automatic review of this head.", number=number,
+        return "queued", tr("Skipped {ref} at {head}: no automatic review of this head.", ref=pr_ref(number),
                             head=head[:9])
 
 
@@ -312,14 +324,14 @@ def _fix_refused(number: int, error: str) -> str:
     """Why a fix of either kind was not queued, from the service's ValueError text (ReviewerService._pending_fix,
     fix_findings): a "not fixable: <why>" reason is an N_() literal, translated here."""
     if error == "a post is under way":
-        return tr("A push or a post of a fix of #{number} is under way; try again when it ends. Nothing was done.",
-                  number=number)
+        return tr("A push or a post of a fix of {ref} is under way; try again when it ends. Nothing was done.",
+                  ref=pr_ref(number))
     if error == "not the newest self-review":
-        return tr("This is not the newest self-review of #{number} at its head. Nothing was done.", number=number)
+        return tr("This is not the newest self-review of {ref} at its head. Nothing was done.", ref=pr_ref(number))
     if error.startswith("not fixable: "):
         why = error.removeprefix("not fixable: ")
-        return tr("Cannot fix the findings of #{number}: {why}. Nothing was done.", number=number, why=tr(why))
-    return tr("A run on #{number} is already queued.", number=number)
+        return tr("Cannot fix the findings of {ref}: {why}. Nothing was done.", ref=pr_ref(number), why=tr(why))
+    return tr("A run on {ref} is already queued.", ref=pr_ref(number))
 
 
 def _reply_text(entry: dict) -> str:

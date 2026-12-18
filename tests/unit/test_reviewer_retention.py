@@ -37,6 +37,7 @@ class Clone(ReviewClone):
 
 class Forge:
     """Each PR as GitHub has it (`prs[n]`, or the exception reading it raises); records the numbers read."""
+    name = "GitHub"
     def __init__(self, prs):
         self.prs, self.reads = prs, []
     async def pr_full(self, number):

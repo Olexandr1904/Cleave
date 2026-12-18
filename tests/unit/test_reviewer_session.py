@@ -7,6 +7,7 @@ import pytest
 from config.schemas import ReviewerJobConfig
 from integrations.llm.claude_code_adapter import QuotaExhaustedError
 from integrations.llm.llm_interface import LLMResponse
+from orchestrator.reviewer.forge_words import forge_texts
 from orchestrator.reviewer.prepare import JobPaths
 from orchestrator.reviewer.session import (
     HEAVY_MAX_TURNS, SESSION_TOOLS, SessionOutcome, _writable_dirs, address_prompt, allowed_tools, findings_prompt,
@@ -503,6 +504,28 @@ def test_findings_prompt(paths):
     assert TOKEN not in p and "://" not in p
 
 
+def test_findings_prompt_names_the_repos_forge(paths):
+    with forge_texts("GitLab"):
+        p = findings_prompt("docs/threads.md", 1712, paths, "octo", "")
+    assert "Its comments are not GitLab threads: they are the findings of a review of this PR" in p
+
+
+def prompts(paths):
+    return [review_prompt(DOC, "Prepare", 1712, paths), recheck_prompt(DOC, "Re-check", 1712, paths, HEAD, "octo"),
+            address_prompt("docs/threads.md", 1712, paths, "octo", ""),
+            findings_prompt("docs/threads.md", 1712, paths, "octo", "")]
+
+
+def test_prompts_write_the_pr_as_its_forge_does(paths):
+    """On GitLab "#1712" is issue 1712: a prompt names the MR as "!1712", as the texts it writes must."""
+    with forge_texts("GitLab"):
+        gitlab = prompts(paths)
+    for github, prompt in zip(prompts(paths), gitlab):
+        assert "for PR #1712" in github and "!1712" not in github
+        assert "for PR !1712" in prompt and "#1712" not in prompt
+        assert prompt == github.replace("PR #1712", "PR !1712").replace("GitHub", "GitLab")
+
+
 # --- git.cleave_attribution ---
 
 from orchestrator.reviewer.session import ATTRIBUTION_OFF
@@ -524,3 +547,12 @@ async def test_run_session_writes_the_attribution_off(clone, paths):
     )
     settings = json.loads((paths.job_dir / "session" / "settings.json").read_text())
     assert settings == settings_json([], clone, paths, "address", cleave_attribution=False)
+
+def test_session_prompt_names_doc_copy(paths):
+    copy = f"{paths.run_dir}/process_doc.md"
+    for prompt in (review_prompt(copy, "Prepare", 1712, paths, doc_copy=True),
+                   address_prompt(copy, 7, paths, "octo", "", doc_copy=True),
+                   findings_prompt(copy, 7, paths, "octo", "", doc_copy=True)):
+        assert copy in prompt and "process_doc.md" in prompt
+        assert "the repo's base branch" not in prompt
+    assert "the repo's base branch" in review_prompt(DOC, "Prepare", 1712, paths)

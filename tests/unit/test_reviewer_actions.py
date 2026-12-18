@@ -6,6 +6,7 @@ import pytest
 from datetime import timedelta
 
 from orchestrator.reviewer.actions import CONFIRM_TTL, ReviewerActions
+from orchestrator.reviewer.forge_words import forge_texts
 from orchestrator.reviewer.grammar import ReplyCommand
 from orchestrator.reviewer.lines import not_understood_line
 from orchestrator.reviewer.models import Post
@@ -13,6 +14,7 @@ from orchestrator.reviewer.posting import PostOutcome
 from orchestrator.reviewer.replies import ReviewerReplies
 from orchestrator.reviewer.report import parse_report
 from orchestrator.reviewer.report_edit import item_text
+from orchestrator.tg_i18n import telegram_language
 from tests.unit.test_reviewer_replies import (
     CHAT, EVERY_BUT_3, NEW_HEAD, SCOPE, T1, FakePosting, Rig, address_rig, confirmations, echo_id, findings_rig,
     protect,
@@ -49,6 +51,24 @@ async def test_run_says_each_text_in_order_and_returns_them(tmp_path):
     assert rig.chat.sent == []   # the layer sends nothing itself
 
 
+async def test_run_names_the_jobs_forge_without_a_telegram_block(tmp_path):
+    """The dashboard runs a command outside any Telegram block: the texts still name the job's repo's forge."""
+    rig = Rig(tmp_path)
+    rig.ctx.forge.name = "GitLab"
+    result = await actions_of(rig).run(rig.job, ReplyCommand("review_again"))
+    assert result.texts == ["Queued a review of !1712 at 8f01a2b3c."]
+
+
+async def test_gitlab_request_changes_reply_refused(tmp_path):
+    rig = Rig(tmp_path)
+    cmd = ReplyCommand("post", numbers=(1,), event="REQUEST_CHANGES")
+    assert actions_of(rig).check(rig.job, cmd) == cmd   # GitHub: unchanged
+    rig.ctx.forge.name = "GitLab"
+    assert actions_of(rig).check(rig.job, cmd) == 'GitLab has no request-changes review: reply "post …" to comment.'
+    approve = ReplyCommand("post", numbers=(1,), event="APPROVE")
+    assert actions_of(rig).check(rig.job, approve) == approve
+
+
 async def test_a_refusal_is_a_string_from_check(tmp_path):
     rig = Rig(tmp_path)
     supersede(rig, rig.job)
@@ -64,6 +84,19 @@ async def test_check_refuses_what_a_failing_credential_stops(tmp_path):
     assert actions.check(rig.job, ReplyCommand("draft", (7,))) == (
         "claude is not logged in on the host: nothing was started.")
     assert actions.check(rig.job, ReplyCommand("text", (2,))) == ReplyCommand("text", (2,))
+
+
+async def test_the_failing_forge_token_in_ukrainian_names_the_forge(tmp_path):
+    """The English says "the forge token"; the Ukrainian names the forge the block sets."""
+    rig = Rig(tmp_path, failing={f"forge:{SCOPE}"})
+    with telegram_language("uk"):
+        assert actions_of(rig).check(rig.job, ReplyCommand("post", (1,))) == (
+            "Токен GitHub не працює (див. дашборд): нічого не опубліковано.")
+        with forge_texts("GitLab"):
+            assert actions_of(rig).check(rig.job, ReplyCommand("post", (1,))) == (
+                "Токен GitLab не працює (див. дашборд): нічого не опубліковано.")
+    with forge_texts("GitLab"):
+        assert actions_of(rig).check(rig.job, ReplyCommand("post", (1,))) == FORGE_FAILING
 
 
 async def test_check_refuses_a_job_of_a_repo_no_longer_reviewed(tmp_path):

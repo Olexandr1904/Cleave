@@ -8,6 +8,7 @@ import posixpath
 
 from integrations.base.notifier import Button
 from orchestrator.reviewer.fix import fix_summary
+from orchestrator.reviewer.forge_words import GITLAB, forge_name, pr_ref
 from orchestrator.reviewer.report import CONFIRMED, KIND_EMOJI, Report, ReportItem, confirmed_findings
 from orchestrator.tg_i18n import N_, count, model_text, tr
 
@@ -21,6 +22,14 @@ _FIXABLE_REVIEW_HINT = N_(
 # Characters of any one text from the report, the replies plan, tg_lines or the PR that a line prints:
 # a hostile report could otherwise turn one line into many Telegram parts.
 _MAX_TEXT = 200
+
+
+def _suggested_event(event: str) -> str:
+    """The report's event as the review message names it: GitLab has no request-changes review, so a suggested
+    REQUEST_CHANGES says it is posted as comments."""
+    if event == "REQUEST_CHANGES" and forge_name() == GITLAB:
+        return tr("request changes (GitLab: posted as comments)")
+    return event
 
 
 def review_message(
@@ -52,10 +61,11 @@ def review_message(
         preexisting=kinds.count("preexisting"), dropped=len(report.dropped),
     )
     lines = [
-        tr('[{scope}] Review of PR #{number} "{title}"{ticket}', scope=scope, number=number, title=_cut(title),
+        tr('[{scope}] Review of PR {ref} "{title}"{ticket}', scope=scope, ref=pr_ref(number), title=_cut(title),
            ticket=ticket),
         counts,
-        tr("Suggested: {event} — {reason}", event=report.event, reason=model_text(_cut(report.event_reason))),
+        tr("Suggested: {event} — {reason}", event=_suggested_event(report.event),
+           reason=model_text(_cut(report.event_reason))),
     ]
     if posted_at_head or summary_posted:
         comments = count(posted_at_head, "comment")
@@ -85,7 +95,7 @@ def recheck_message(
     tg_lines: dict[int, str],
 ) -> str:
     lines = [
-        tr('[{scope}] Re-check of PR #{number} "{title}"', scope=scope, number=number, title=_cut(title)),
+        tr('[{scope}] Re-check of PR {ref} "{title}"', scope=scope, ref=pr_ref(number), title=_cut(title)),
         tr("head {head} · {replies}", head=head_sha[:9],
            replies=count(len(replies), "drafted reply", "drafted replies")),
         "",
@@ -159,20 +169,29 @@ _EVENT_BUTTONS = (("COMMENT", N_("Comment"), "rv_comment"), ("APPROVE", N_("Appr
                   ("REQUEST_CHANGES", N_("Request changes"), "rv_changes"))
 
 
-def review_buttons(job_id: str, suggested: str, *, own_pr: bool = False, confirmed: bool = True) -> list[Button]:
+def review_buttons(job_id: str, suggested: str, *, own_pr: bool = False, confirmed: bool = True,
+                   forge: str | None = None) -> list[Button]:
     """The buttons of a review message (labels in the current Telegram language): one per event, the report's
     `suggested` one first; Comment only on a review of the operator's `own_pr`, where GitHub refuses the others; no
-    Comment without a `confirmed` finding (a Summary alone posts only with an approval or a request for changes)."""
+    Comment without a `confirmed` finding (a Summary alone posts only with an approval or a request for changes).
+    On GitLab, which has no request-changes review, there is no Request changes button, and a suggested request for
+    changes puts Comment first, without a confirmed finding too (it posts the Summary as a note). `forge` is the
+    current forge (forge_words) unless a caller outside a repo's Telegram block names it."""
+    gitlab = (forge or forge_name()) == GITLAB
+    stand_in = gitlab and suggested == "REQUEST_CHANGES"  # Comment in place of the request for changes
     events = [e for e in _EVENT_BUTTONS
-              if (not own_pr or e[0] == "COMMENT") and (confirmed or e[0] != "COMMENT")]
+              if (not own_pr or e[0] == "COMMENT") and (confirmed or stand_in or e[0] != "COMMENT")
+              and not (gitlab and e[0] == "REQUEST_CHANGES")]
+    if stand_in:
+        suggested = "COMMENT"
     events.sort(key=lambda e: e[0] != suggested)  # stable: the rest keep their order
     return [Button(tr(label), f"{tap}:{job_id}") for _, label, tap in events]
 
 
-def run_review_buttons(job_id: str, run_report: dict, own_pr: bool) -> list[Button]:
+def run_review_buttons(job_id: str, run_report: dict, own_pr: bool, forge: str | None = None) -> list[Button]:
     """review_buttons for a review job's run: its report's suggestion and whether it has a confirmed finding."""
     return review_buttons(job_id, run_report.get("event", ""), own_pr=own_pr,
-                          confirmed=bool(confirmed_findings(run_report)))
+                          confirmed=bool(confirmed_findings(run_report)), forge=forge)
 
 
 def address_message(
@@ -187,7 +206,7 @@ def address_message(
 ) -> str:
     change = _change(fix)
     lines = [
-        tr('[{scope}] Threads on your PR #{number} "{title}"', scope=scope, number=number, title=_cut(title)),
+        tr('[{scope}] Threads on your PR {ref} "{title}"', scope=scope, ref=pr_ref(number), title=_cut(title)),
         tr("head {head} · {replies} · {change}", head=head_sha[:9],
            replies=count(len(replies), "drafted reply", "drafted replies"), change=change),
         *_protected_line(fix),
@@ -219,7 +238,7 @@ def findings_message(
 ) -> str:
     """A findings job's message: a line per finding of the self-review, under its number there, with its verdict."""
     lines = [
-        tr('[{scope}] Self-review findings on your PR #{number} "{title}"', scope=scope, number=number,
+        tr('[{scope}] Self-review findings on your PR {ref} "{title}"', scope=scope, ref=pr_ref(number),
            title=_cut(title)),
         tr("head {head} · {findings} · {change}", head=head_sha[:9], findings=count(len(verdicts), "finding"),
            change=_change(fix)),

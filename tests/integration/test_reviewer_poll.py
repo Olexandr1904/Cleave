@@ -22,6 +22,7 @@ def git(*args, cwd=None):
     return out.stdout.strip()
 
 class FakeForge:
+    name = "GitHub"
     async def open_prs(self): return {1: "t"}
     async def details(self, n, u):
         return PRDetails(1, "Fix 1 ACME-1", "u1", "octo-author", "open", "a" * 40, False, (),

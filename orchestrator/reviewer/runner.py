@@ -16,10 +16,12 @@ from typing import Any
 
 from config.schemas import ReviewerJobConfig
 from integrations.base.notifier import Button
+from orchestrator.reviewer.anchors import ANCHORS_PREPARED
 from orchestrator.reviewer.board import ADDRESS_ACTIONS, FIX_KINDS, TICKET_KEY
 from orchestrator.reviewer.chat import ReviewerChat
 from orchestrator.reviewer.clone import ReviewClone, git_file_changed, guarded_git_files
 from orchestrator.reviewer.fix import PATCH_NAME, FixError, capture_fix, require_clean
+from orchestrator.reviewer.forge_words import GITHUB, forge_texts, pr_ref, reviewer_texts
 from orchestrator.reviewer.jobs import REVIEW_NOW_SUFFIX
 from orchestrator.reviewer.lines import (
     drift_line,
@@ -39,7 +41,9 @@ from orchestrator.reviewer.messages import (
     short_message,
 )
 from orchestrator.reviewer.models import POSTABLE_STATES, BoardRow, Job, JobRun
-from orchestrator.reviewer.prepare import JobPaths, Prepared, PrepareError, job_paths, prepare
+from orchestrator.reviewer.prepare import (
+    ADDRESS_DOC_COPY, PROCESS_DOC_COPY, JobPaths, Prepared, PrepareError, job_paths, prepare,
+)
 from orchestrator.reviewer.report import (
     Report,
     ReportError,
@@ -81,7 +85,7 @@ _VERDICTS = "verdicts.json"  # a findings job's output, in its run directory and
 _PREPARED_THREADS = "threads.prepared.json"  # Prepare's threads.json in the job copy (see _run)
 # Names in job_dir that are Cleave's, never copied from run_dir; matched after NFC and casefold, as a
 # case-insensitive filesystem (the host's APFS) would match them. "posting" holds Cleave's posting files.
-_RESERVED = ("session", _PLAN_COPY, "posting", _PREPARED_THREADS, PATCH_NAME)
+_RESERVED = ("session", _PLAN_COPY, "posting", _PREPARED_THREADS, PATCH_NAME, ANCHORS_PREPARED)
 # The wait before the next delivery attempt, by the failed attempts so far; the fifth failure ends them.
 _RESEND_WAITS = (timedelta(0), timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=15),
                  timedelta(minutes=60))
@@ -157,7 +161,7 @@ def _archive(run_dir: Path, job_dir: Path) -> list[str]:
     """Copy every regular file under run_dir into job_dir, keeping the layout, and return the names it kept
     out. The session wrote run_dir: a symlink there is neither copied nor followed, and the names the job copy
     keeps for Cleave's own files (the session directory, the replies plan, the posting files, Prepare's
-    threads) are not taken from it."""
+    threads and anchor map) are not taken from it."""
     if run_dir.resolve() != run_dir:  # job_paths resolved it: a symlink appeared at it or on the way
         raise _ArchiveRefused("run directory is a symlink")
     kept_out: list[str] = []
@@ -432,9 +436,9 @@ class JobRunner:
     async def run_job(self, job: Job) -> None:
         """Prepare, run the session, keep its output, settle the state and send the message. The job never
         stays running: anything unexpected fails it (cancellation aside: recover() fails it then). Its lines and
-        message are in its repo's project's Telegram language."""
+        message are in its repo's project's Telegram language and name its repo's forge."""
         ctx = self._contexts[job.scope]
-        with telegram_language(self._language_of(ctx.project_id)):
+        with reviewer_texts(self._language_of(ctx.project_id), ctx.forge.name):
             try:
                 await self._run(ctx, job)
             except PrepareError as e:
@@ -480,7 +484,7 @@ class JobRunner:
                     if state != "done":
                         self._change(job, state, reason)
                         continue
-                with telegram_language(self._language(job.scope)):
+                with reviewer_texts(*self._texts(job.scope)):
                     delivered = await self._deliver(job, run)
                 if not delivered:
                     return
@@ -605,20 +609,26 @@ class JobRunner:
         (capture_fix), only once these files are found as they were, with hooks and fsmonitor off and no host
         config."""
         process = ctx.cfg.process
+        # A document file is named by its copy in the run directory: the session reads nothing outside it.
+        doc = f"{paths.run_dir}/{PROCESS_DOC_COPY}" if process.doc_path else process.doc
+        address_doc = f"{paths.run_dir}/{ADDRESS_DOC_COPY}" if process.address_doc_path else process.address_doc
         if job.kind == "review":
             large = bool(process.sharded_section) and changed_files >= process.sharded_min_files
-            prompt = review_prompt(process.doc, process.prepare_section, job.number, paths,
-                                   sharded_section=process.sharded_section if large else "")
+            prompt = review_prompt(doc, process.prepare_section, job.number, paths,
+                                   sharded_section=process.sharded_section if large else "",
+                                   doc_copy=bool(process.doc_path))
         else:
             me = self._store.repo_state(ctx.scope).me
             if job.kind == "address":
-                prompt = address_prompt(process.address_doc, job.number, paths, me,
-                                        run.request.get("instruction", ""))
+                prompt = address_prompt(address_doc, job.number, paths, me,
+                                        run.request.get("instruction", ""),
+                                        doc_copy=bool(process.address_doc_path))
             elif job.kind == "findings":
-                prompt = findings_prompt(process.address_doc, job.number, paths, me,
-                                         run.request.get("instruction", ""))
+                prompt = findings_prompt(address_doc, job.number, paths, me,
+                                         run.request.get("instruction", ""),
+                                         doc_copy=bool(process.address_doc_path))
             else:
-                prompt = recheck_prompt(process.doc, process.recheck_section, job.number, paths, job.head_sha, me)
+                prompt = recheck_prompt(doc, process.recheck_section, job.number, paths, job.head_sha, me)
         saved = guarded_git_files(clone.path)
         if job.kind in FIX_KINDS:
             pointer = paths.worktree / ".git"
@@ -689,7 +699,7 @@ class JobRunner:
             run.title, run.url, run.ticket_key, run.files = pr.title, pr.url, key, pr.changed_files
         # A self-review: its message offers "fix" (when its report has a confirmed finding).
         run.findings_fixable = (review and row is not None and "author" in row.roles
-                                and bool(ctx.cfg.process.address_doc))
+                                and ctx.cfg.process.has_address_doc)
         run.own_pr = review and row is not None and "author" in row.roles
         # Saved with the run: the message's parts come from it alone, the same on every attempt.
         run.posted_at_head, run.summary_posted = self._store.posted_count(job.scope, job.number, job.head_sha)
@@ -765,10 +775,13 @@ class JobRunner:
         await self._chat.card(job, run.message_ids, parts, buttons, short_message(whole, run.url))
         return True
 
-    def _language(self, scope: str) -> str:
-        """The Telegram language of the repo's project; the global one for a repo no longer reviewed."""
+    def _texts(self, scope: str) -> tuple[str, str]:
+        """The Telegram language of the repo's project and the repo's forge; the global language and GitHub for a
+        repo no longer reviewed."""
         ctx = self._contexts.get(scope)
-        return self._language_of(ctx.project_id if ctx is not None else "")
+        if ctx is None:
+            return self._language_of(""), GITHUB
+        return self._language_of(ctx.project_id), ctx.forge.name
 
     def _attempt_failed(self, run: JobRun) -> None:
         run.send_attempts += 1
@@ -783,7 +796,8 @@ class JobRunner:
 
     async def _send_drift(self, ctx: RepoContext) -> None:
         process = ctx.cfg.process
-        await self._send(drift_line(ctx.scope, process.doc, process.prepare_section), scope=ctx.scope)
+        doc = process.doc or Path(process.doc_path).name
+        await self._send(drift_line(ctx.scope, doc, process.prepare_section), scope=ctx.scope)
 
     async def _send(self, text: str, job_id: str = "", scope: str = "",
                     buttons: list[Button] | None = None) -> int | None:
@@ -804,8 +818,10 @@ class JobRunner:
             self._store.save_run(run)
         if self._event_bus is not None:
             ctx = self._contexts.get(job.scope)
+            with forge_texts(ctx.forge.name if ctx is not None else GITHUB):  # not always within the job's block
+                ref = pr_ref(job.number)
             self._event_bus.emit(
-                "reviewer_job", f"{job.scope} #{job.number}: {job.kind} job {state}",
+                "reviewer_job", f"{job.scope} {ref}: {job.kind} job {state}",
                 project_id=ctx.project_id if ctx else None,
                 data={"scope": job.scope, "number": job.number, "kind": job.kind, "state": state},
             )

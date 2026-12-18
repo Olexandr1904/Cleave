@@ -244,6 +244,26 @@ def test_prompts_text():
     )
 
 
+async def test_a_gitlab_repos_edit_line_writes_its_mr_with_a_bang(tmp_path):
+    rig = Rig(tmp_path, content="Use exponential backoff.")
+    rig.small = SmallJobRunner(rig.store, rig.chat, rig.llm, SmallRunnerConfig(rig.jobs_dir, [rig.secret], JOBS),
+                               now=lambda: T0, environ=ENVIRON, forge_of={SCOPE: "GitLab"}.get)
+    await rig.run()
+    assert rig.chat.sent[-1][0].startswith("[acme/app] !1712: new text (nothing posted)")
+
+
+async def test_a_gitlab_repos_edit_events_write_its_mr_with_a_bang(tmp_path):
+    rig = Rig(tmp_path, content="Use exponential backoff.")
+    rig.small = SmallJobRunner(rig.store, rig.chat, rig.llm, SmallRunnerConfig(rig.jobs_dir, [rig.secret], JOBS),
+                               event_bus=rig, now=lambda: T0, environ=ENVIRON, forge_of={SCOPE: "GitLab"}.get)
+    await rig.run()
+    cut = rig.small.queue(rig.review, "draft", 7)
+    rig.store.set_job_state(cut.id, "running", "", T0.isoformat())
+    rig.small.recover()   # outside any job's block
+    assert [message for _, message, _, _ in rig.events] == [
+        "acme/app !1712: edit job running", "acme/app !1712: edit job done", "acme/app !1712: draft job failed"]
+
+
 def test_lines_text():
     assert edited_line(SCOPE, 1712, 2, "#2 · x.kt:4\n**T**\n\nNew.") == (
         "[acme/app] #1712: new text (nothing posted)\n\n#2 · x.kt:4\n**T**\n\nNew."

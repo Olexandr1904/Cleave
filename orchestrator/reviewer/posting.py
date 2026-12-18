@@ -30,9 +30,10 @@ from uuid import uuid4
 from config.schemas import POSTER_PLACEHOLDERS, REPLIES_PLACEHOLDERS
 from orchestrator.reviewer.board import FIX_KINDS
 from orchestrator.reviewer.clone import CloneError
-from orchestrator.reviewer.commands import CommandResult, placeholder_values, stderr_tail
+from orchestrator.reviewer.commands import placeholder_values
 from orchestrator.reviewer.fix import PATCH_NAME
-from orchestrator.reviewer.forge_github import ForgeError
+from orchestrator.reviewer.forge import ForgeError, ReviewCheck, same_login
+from orchestrator.reviewer.forge_words import GITHUB, GITLAB, forge_name, pr_ref
 from orchestrator.reviewer.grammar import ReplyCommand, check_command, retry_text
 from orchestrator.reviewer.lines import (
     address_body_problem_line,
@@ -42,11 +43,12 @@ from orchestrator.reviewer.lines import (
     approve_unknown_line,
     approved_line,
     body_problem_line,
-    github_unreadable_line,
+    forge_unreadable_line,
     head_moved_line,
     internal_error_line,
     left_out_line,
     not_posted_line,
+    not_posted_refused_line,
     not_pushed_line,
     not_shown_line,
     nothing_left_line,
@@ -65,17 +67,11 @@ from orchestrator.reviewer.lines import (
     summary_landed_line,
     unverified_line,
 )
-from orchestrator.reviewer.models import POSTABLE_STATES, ForgeReview, Job, Post, PRFull
-from orchestrator.reviewer.poster_output import (
-    PosterOutputError,
-    ReviewDryRun,
-    parse_replies_results,
-    parse_replies_steps,
-    parse_review_confirm,
-    parse_review_dry_run,
-)
+from orchestrator.reviewer.models import POSTABLE_STATES, DryRunPlan, ForgeReview, Job, Post, PRFull
+from orchestrator.reviewer.poster import PosterRun
+from orchestrator.reviewer.poster_output import ReviewDryRun
 from orchestrator.reviewer.readiness import ReadinessError, parse_threads_snapshot
-from orchestrator.reviewer.report import Report, ReportError, ReportItem, parse_report
+from orchestrator.reviewer.report import Report, ReportError, ReportItem, parse_report, posted_text
 from orchestrator.reviewer.report_edit import (
     body_problems,
     drop_summary,
@@ -90,7 +86,6 @@ from orchestrator.tg_live import Linked
 
 logger = logging.getLogger(__name__)
 
-EVENT_STATE = {"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}
 _MAX_PATH = 200  # characters of a payload comment's path shown in a reply
 _FINDINGS = "### Findings without a diff anchor"  # where a payload body's Summary ends and its findings start
 # The texts below and the reasons marked N_ are kept in English (a Post's error) and translated where Telegram gets
@@ -101,7 +96,7 @@ _NO_SNAPSHOT = N_("Prepare's threads snapshot is not in this job's copy: nothing
 _PLAN_KEYS = ("n", "thread_id", "comment_id", "review_id", "body", "resolve")  # what the written plan keeps
 _RESULT_STEP = {"replied": "reply", "commented": "comment", "resolved": "resolve"}  # a confirm result's step
 _STEP_ORDER = ("reply", "resolve", "comment")
-_RESOLVED = N_(" · resolved (reply not seen on GitHub: resolved threads are not listed)")
+_RESOLVED = N_(" · resolved (reply not seen on {forge}: resolved threads are not listed)")
 _PLAIN_BRANCH = re.compile(r"[A-Za-z0-9._/-]+")  # the branch names Cleave pushes to (and never one starting "-")
 _T = TypeVar("_T")
 
@@ -111,20 +106,6 @@ class PostOutcome:
     state: str  # posted, partial, refused, failed, unverified, nothing
     text: str
     brief: Linked | None = None  # a clean post's few words with links; None when the text says more
-
-
-@dataclass(frozen=True)
-class DryRunPlan:
-    """What the confirm run will land, from a dry run that matched the command."""
-    reviews: int
-    comments: int
-    first_body: str
-    summary: bool
-    inline: tuple[int, ...]  # the moved ones included
-    moved: tuple[int, ...]
-    in_body: tuple[int, ...]
-    skipped: tuple[int, ...]
-    batches: tuple[tuple[int, ...], ...]  # the numbers in each payload; the body items in the first
 
 
 # An approve without a body: one review, no comments, an empty body.
@@ -140,7 +121,8 @@ class _DryRunFailed(_Refused):
 
 
 def check_dry_run(dry: ReviewDryRun, report: Report, numbers: tuple[int, ...], event: str, head: str,
-                  allowed: tuple[str, ...], *, no_summary: bool = False) -> DryRunPlan | str:
+                  allowed: tuple[str, ...], *, no_summary: bool = False, forge: str = GITHUB,
+                  pr_url: str = "") -> DryRunPlan | str:
     """The plan of what the confirm run lands, or why the dry run does not post exactly what was named.
 
     A comment is item n's when its path is the item's, its body starts with `**<title>**` and holds the item's
@@ -148,7 +130,8 @@ def check_dry_run(dry: ReviewDryRun, report: Report, numbers: tuple[int, ...], e
     heading, then the findings: a named number that is not inline is in the review body when `**<title>**` and its
     text are in the findings, else the ledger skips it. An unnamed item's `**<title>**` may be in neither part,
     but in the Summary as the report's own Summary has it; with `no_summary` there is no Summary at all. The
-    dry run's Summary line is not trusted: a payload body holds the report's Summary exactly when it says yes."""
+    dry run's Summary line is not trusted: a payload body holds the report's Summary exactly when it says yes.
+    Every text passes the body check on `forge`, for the PR at `pr_url`."""
     named = sorted(numbers)
     listed = sorted(item.number for item in dry.items)
     if listed != named:
@@ -206,9 +189,9 @@ def check_dry_run(dry: ReviewDryRun, report: Report, numbers: tuple[int, ...], e
                 return f"the comment on {_place(comment)} holds #{n}, which you did not name"
     for payload, body in zip(dry.payloads, bodies):
         for comment in payload["comments"]:
-            if problems := body_problems(comment["body"], allowed):
+            if problems := body_problems(comment["body"], allowed, forge=forge, pr_url=pr_url):
                 return f"the comment on {_place(comment)} {problems[0]}"
-        if problems := body_problems(body, allowed):
+        if problems := body_problems(body, allowed, forge=forge, pr_url=pr_url):
             return f"the review body {problems[0]}"
     if summary_words := _words(report.summary):
         carried = any(summary_words in _words(body) for body in bodies)
@@ -228,6 +211,7 @@ def check_dry_run(dry: ReviewDryRun, report: Report, numbers: tuple[int, ...], e
         in_body=tuple(in_body),
         skipped=tuple(skipped),
         batches=tuple(tuple(sorted(batch)) for batch in batches),
+        payloads=dry.payloads,
     )
 
 
@@ -271,7 +255,7 @@ def _not_postable(entry: dict, threads: list[dict], bodies: list[dict], me: str)
 
 
 def _check_steps(steps: list[dict], entries: list[dict], threads: dict, allowed: tuple[str, ...],
-                 pr_url: str) -> dict[int, list[str]] | str:
+                 pr_url: str, forge: str) -> dict[int, list[str]] | str:
     """The steps the confirm run takes, by entry number, or why the dry run does not post exactly the named
     entries: a thread entry gets a reply (and a resolve when its `resolve` is true), a review entry a comment, and
     a named entry with no step is already posted. A resolve alone passes here: whether its reply is in the thread
@@ -292,7 +276,7 @@ def _check_steps(steps: list[dict], entries: list[dict], threads: dict, allowed:
                 return f"{what} carries a text"
         elif _words(body) != _words(_shown_text(step["step"], entry, threads, pr_url)):
             return f"{what} is not its planned text"
-        if problems := body_problems(body, allowed):
+        if problems := body_problems(body, allowed, forge=forge, pr_url=pr_url):
             return f"{what} {problems[0]}"
     return {n: [kind for kind in _STEP_ORDER if kind in kinds] for n, kinds in planned.items()}
 
@@ -370,7 +354,7 @@ class Posting:
         run = self._store.run(job.id)
         report = Report.from_dict(run.report)
         posted = self._store.posted_numbers(job, report)
-        checked = check_command(cmd, job.kind, report, run.replies, posted, set(run.drafted))
+        checked = check_command(cmd, job.kind, report, run.replies, posted, set(run.drafted), forge=ctx.forge.name)
         if isinstance(checked, str):
             raise _Refused(checked)
         cmd = checked
@@ -384,7 +368,8 @@ class Posting:
         # 4. The named items' text.
         items = {item.number: item for item in report.items}
         for n in cmd.numbers:
-            if problems := body_problems(f"**{items[n].title}**\n{items[n].body}", ctx.allowed_links):
+            if problems := body_problems(f"**{items[n].title}**\n{items[n].body}", ctx.allowed_links,
+                                         forge=ctx.forge.name, pr_url=ctx.forge.pr_url(number)):
                 raise _Refused(body_problem_line(n, problems[0]))
         # 5. The job copy ticked on exactly the named numbers.
         if cmd.event == "APPROVE" and not cmd.numbers and cmd.no_summary:
@@ -416,6 +401,10 @@ class Posting:
                 raise _Refused(not_posted_line(number, str(e))) from None
             plan = await self._dry_run(ctx, values, number, report, cmd, head)
             if plan.reviews == 0:
+                # Off GitHub the approval follows the last note: with every note in, an APPROVE still has it to send
+                # (step 3 found none at the head).
+                if cmd.event == "APPROVE" and ctx.forge.name != GITHUB:
+                    return await self._approve(ctx, job, me, cmd)
                 return PostOutcome("nothing", _nothing_left(number, head, cmd))
             pr = await self._pr_at_head(ctx, number, head)
             before_reviews = await self._read(number, ctx.forge.reviews(number))
@@ -426,63 +415,69 @@ class Posting:
             self._refuse_changed(job, base.read_bytes().decode("utf-8"), items, cmd.numbers)
             post = self._start(job, cmd, "review")
             result = await ctx.poster.review(ctx.clone.path, values, confirm=True)
-            try:
-                batches: list[tuple[int, int, str]] | None = parse_review_confirm(result.stdout)
-                unknown = ""
-            except PosterOutputError as e:  # what the tool reports is not known: GitHub alone says what landed
-                batches, unknown = None, str(e)
+            # What the tool reports may be unknown (`unknown`): GitHub alone says what landed.
+            batches: list[tuple[int, int, str]] | None = result.parsed
+            unknown = result.unknown
         # 9. The post-condition, on GitHub only, whatever the tool printed and however its run ended.
         try:
-            new, why = await self._verify(ctx, number, me, before, plan, cmd.event, head)
+            check = await self._verify(ctx, number, me, before, plan, cmd.event, head)
         except ForgeError as e:
             self._end(post, "unverified", error=str(e))
             return PostOutcome("unverified", unverified_line(number, str(e), pr.url))
         # 10. GitHub is the truth, whatever the tool's exit or output.
+        why = check.why
         if why is None:
             landed = sorted(plan.inline + plan.in_body)
-            urls = [r.url for r in new]
+            urls = [url for _, url in check.landed]
             stamp = self._end(post, "posted", landed=_landed(items, plan, landed), summary_posted=plan.summary,
-                              comments=plan.comments, review_ids=[r.id for r in new], urls=urls)
+                              comments=plan.comments, review_ids=list(check.ids), urls=urls)
             self._mark_posted(post, stamp)
             text = posted_line(number, head, cmd.event, urls, plan.inline, plan.moved, plan.in_body, plan.skipped)
-            held = _held_anyway(result, unknown)
+            held = _held_anyway(result)
             says_more = held or plan.moved or plan.in_body or plan.skipped or len(urls) > 1
             brief = None if says_more else review_posted_brief(cmd.event, urls[0] if urls else "")
             return PostOutcome("posted", text + held, brief)
         failed = result.timed_out or result.returncode != 0
         if failed:
-            why = f"{why}; {_tool_failure(result)}"
+            why = f"{why}; {result.failure}"
         if unknown and not result.timed_out:  # a run cut short leaves no output to understand
             why = f"{why}; {_not_understood(unknown)}"
-        # A batch landed only when GitHub shows it: a new review by me at the head in the planned state, the
-        # batches in the order the tool posts them. The tool's own lines alone never count.
-        state = EVENT_STATE[cmd.event]
-        shown = [r for r in new if r.commit_id == head and r.state == state][:plan.reviews]
-        if not shown:
-            if new or batches or unknown or result.timed_out or not failed:
+        # A batch landed only when GitHub shows it (check.landed, the forge's to say). The tool's own lines alone
+        # never count.
+        if not check.landed:
+            if check.new or batches or unknown or result.timed_out or not failed:
                 # It may have landed: GitHub shows something else new, or the tool reports it posted (or cannot
                 # say, or says what Cleave does not understand). Never "Not posted"; no review id is recorded, so
                 # the next post needs "anyway".
                 self._end(post, "unverified", error=why)
                 return PostOutcome("unverified", not_shown_line(number, why, pr.url))
             self._end(post, "failed", error=why)
+            # GitLab refused the run's first note for what it is: the rest can still go, past it (as below).
+            if refused := [n for n in result.refused if n in plan.inline]:
+                approve_left = cmd.event == "APPROVE" and ctx.forge.name != GITHUB and not check.approved
+                retry = _retry(cmd, sorted(set(plan.inline + plan.in_body)), refused,
+                               cmd.no_summary or plan.summary, approve_left)
+                return PostOutcome("failed", not_posted_refused_line(number, why, refused, retry))
             return PostOutcome("failed", not_posted_line(number, why))
-        landed_batches = [(i, r.url) for i, r in enumerate(shown, 1)]
+        landed_batches = list(check.landed)
         landed = sorted({n for i, _ in landed_batches for n in plan.batches[i - 1]})
         missing = sorted(set(plan.inline + plan.in_body) - set(landed))
         # The tool reports them, GitHub does not show them.
-        unconfirmed = [i for i, _, _ in batches or () if i > len(shown)]
+        unconfirmed = [i for i, _, _ in batches or () if i > len(landed_batches)]
         stamp = self._end(post, "partial", landed=_landed(items, plan, landed), summary_posted=plan.summary,
-                          comments=sum(n in plan.inline for n in landed), review_ids=[r.id for r in shown],
-                          urls=[r.url for r in shown], error=why)
+                          comments=sum(n in plan.inline for n in landed), review_ids=list(check.ids),
+                          urls=[url for _, url in landed_batches], error=why)
         self._mark_posted(post, stamp)
-        # The rest as the command was, its flags kept; without "approve": batch 1 approved, and a second approve is
-        # refused; with "no summary" when batch 1 carried the Summary: it landed.
-        event = "COMMENT" if cmd.event == "APPROVE" else cmd.event
-        no_summary = cmd.no_summary or plan.summary
-        retry = retry_text(missing, event, no_summary=no_summary, anyway=cmd.anyway) if missing else ""
+        # The rest as the command was, its flags kept; without "approve" on GitHub: batch 1 approved, and a second
+        # approve is refused. Off GitHub the approval follows the last note: "approve" stays until the forge shows
+        # it, alone ("approve no summary") once every note landed. With "no summary" when batch 1 carried the
+        # Summary: it landed.
+        approve_left = cmd.event == "APPROVE" and ctx.forge.name != GITHUB and not check.approved
+        # A note the forge refused for what it is would be refused again: the retry leaves it out, and says so.
+        refused = [n for n in missing if n in result.refused]
+        retry = _retry(cmd, missing, refused, cmd.no_summary or plan.summary, approve_left)
         return PostOutcome("partial", partial_line(number, head, landed_batches, plan.reviews, landed, missing, why,
-                                                   retry, unconfirmed))
+                                                   retry, unconfirmed, refused))
 
     async def _approve(self, ctx: RepoContext, job: Job, me: str, cmd: ReplyCommand) -> PostOutcome:
         """An APPROVE without a body: one POST through the forge reader, never retried, then the post-condition."""
@@ -498,21 +493,22 @@ class Posting:
             await ctx.forge.approve(number, head)
         except ForgeError as e:
             if not e.unavailable:
-                self._end(post, "failed", error=f"GitHub said {e}")
-                return PostOutcome("failed", not_posted_line(number, f"GitHub said {e}"))
+                self._end(post, "failed", error=f"{forge_name()} said {e}")
+                return PostOutcome("failed", not_posted_line(number, f"{forge_name()} said {e}"))
             unknown = e
         try:
-            new, why = await self._verify(ctx, number, me, before, _APPROVE_PLAN, "APPROVE", head)
+            check = await self._verify(ctx, number, me, before, _APPROVE_PLAN, "APPROVE", head)
         except ForgeError as e:
             self._end(post, "unverified", error=str(e))
             return PostOutcome("unverified", unverified_line(number, str(e), pr.url))
+        why = check.why
         if why is None:
-            stamp = self._end(post, "posted", review_ids=[new[0].id], urls=[new[0].url])
+            url = check.landed[0][1]
+            stamp = self._end(post, "posted", review_ids=[check.ids[0]], urls=[url])
             self._mark_posted(post, stamp)
-            return PostOutcome("posted", approved_line(number, head, new[0].url),
-                               review_posted_brief("APPROVE", new[0].url))
-        if unknown is not None and not new:
-            why = f"GitHub said {unknown}, and shows no new review"
+            return PostOutcome("posted", approved_line(number, head, url), review_posted_brief("APPROVE", url))
+        if unknown is not None and not check.new:
+            why = f"{forge_name()} said {unknown}, and shows no new review"
             self._end(post, "failed", error=why)
             return PostOutcome("failed", not_posted_line(number, why))
         # GitHub accepted the approve, or shows something else new: it may have landed, so never "Not posted". No
@@ -524,12 +520,12 @@ class Posting:
                        cmd: ReplyCommand, head: str) -> DryRunPlan:
         result = await ctx.poster.review(ctx.clone.path, values, confirm=False)
         if result.timed_out or result.returncode != 0:
-            raise _Refused(not_posted_line(number, f"the dry run failed: {_dry_run_failure(result)}"))
-        try:
-            dry = parse_review_dry_run(result.stdout)
-        except PosterOutputError as e:
-            raise _Refused(not_posted_line(number, f"the dry run's output was not understood: {e}")) from None
-        plan = check_dry_run(dry, report, cmd.numbers, cmd.event, head, ctx.allowed_links, no_summary=cmd.no_summary)
+            raise _Refused(not_posted_line(number, f"the dry run failed: {result.dry_failure}"))
+        if result.unknown:
+            raise _Refused(not_posted_line(number, f"the dry run's output was not understood: {result.unknown}"))
+        dry = result.parsed
+        plan = check_dry_run(dry, report, cmd.numbers, cmd.event, head, ctx.allowed_links, no_summary=cmd.no_summary,
+                             forge=ctx.forge.name, pr_url=ctx.forge.pr_url(number))
         if isinstance(plan, str):
             raise _Refused(not_posted_line(number, plan))
         # Never twice: the tool's ledger is not the Summary's only guard. An event-only post has nothing else to
@@ -539,40 +535,17 @@ class Posting:
         return plan
 
     async def _verify(self, ctx: RepoContext, number: int, me: str, before: set[int], plan: DryRunPlan,
-                      event: str, head: str) -> tuple[list[ForgeReview], str | None]:
-        """The operator's reviews GitHub lists that were not there before the confirm run, oldest first, and what
-        differs from the plan (None: the post-condition holds); read up to verify_reads times, verify_wait apart.
-        A ForgeError is raised."""
+                      event: str, head: str) -> ReviewCheck:
+        """What the forge shows of the post (its check_review, `before` the review ids listed before the confirm
+        run), read up to verify_reads times, verify_wait apart, until the post-condition holds. A ForgeError is
+        raised."""
         for read in range(self._verify_reads):
             if read:
                 await self._sleep(self._verify_wait)
-            new = sorted((r for r in await ctx.forge.reviews(number) if _same_login(r.login, me)
-                          and r.id not in before), key=lambda r: r.id)
-            why = await self._differs(ctx, number, new, plan, event, head)
-            if why is None:
+            check = await ctx.forge.check_review(number, me, before, plan, event, head)
+            if check.why is None:
                 break
-        return new, why
-
-    async def _differs(self, ctx: RepoContext, number: int, new: list[ForgeReview], plan: DryRunPlan, event: str,
-                       head: str) -> str | None:
-        if not new:
-            return "GitHub shows no new review"
-        if len(new) != plan.reviews:
-            return f"GitHub shows {len(new)} new review(s), not {plan.reviews}"
-        state = EVENT_STATE[event]
-        for r in new:
-            if r.state != state:
-                return f"a new review is {r.state[:60]}, not {state}"
-            if r.commit_id != head:
-                return f"a new review is for commit {r.commit_id[:9]}"
-        comments = 0
-        for r in new:  # read only once the rest holds
-            comments += len(await ctx.forge.review_comments(number, r.id))
-        if comments != plan.comments:
-            return f"GitHub shows {comments} comment(s), not {plan.comments}"
-        if _body(new[0].body) != _body(plan.first_body):
-            return "the first new review's body is not the planned one"
-        return None
+        return check
 
     async def post_replies(self, ctx: RepoContext, job: Job, cmd: ReplyCommand) -> PostOutcome:
         """A re-check's drafted replies, under the same lock and rules as post_review: never raises but a
@@ -632,7 +605,8 @@ class Posting:
                        for e in entries]
             fix_shas = {e["n"]: head for e in entries if e.get("fixed") is True}
         for entry in entries:
-            if problems := body_problems(entry["body"], ctx.allowed_links):
+            if problems := body_problems(entry["body"], ctx.allowed_links, forge=ctx.forge.name,
+                                         pr_url=ctx.forge.pr_url(number)):
                 line = address_body_problem_line if address else recheck_body_problem_line
                 raise _Refused(line(entry["n"], problems[0]))
         # 4. A plan of exactly the named entries.
@@ -682,13 +656,9 @@ class Posting:
             self._current(job.id)
             post = self._start(job, dataclasses.replace(cmd, event=""), "replies")
             result = await ctx.poster.replies(ctx.clone.path, values, confirm=True)
-            try:
-                results: list[dict] | None = parse_replies_results(result.stdout)
-                unknown = ""
-            except PosterOutputError as e:  # what the tool reports is not known: GitHub alone says what landed
-                results, unknown = None, str(e)
+            results: list[dict] | None = result.parsed  # None: not known, GitHub alone says what landed
             outcome = await self._replies_verified(ctx, job, post, pr, me, cmd.numbers, entries, planned, before,
-                                                   left_out, results, result, unknown)
+                                                   left_out, results, result)
             return dataclasses.replace(outcome, text=outcome.text + note,
                                        brief=None if note else outcome.brief)
 
@@ -697,13 +667,11 @@ class Posting:
         result = await ctx.poster.replies(ctx.clone.path, values, confirm=False)
         if result.timed_out or result.returncode != 0:
             refusal = _Refused if result.timed_out else _DryRunFailed
-            raise refusal(not_posted_line(number, f"the dry run failed: {_dry_run_failure(result)}"))
-        try:
-            steps = parse_replies_steps(result.stdout)
-        except PosterOutputError as e:
-            raise _Refused(not_posted_line(number, f"the dry run's output was not understood: {e}")) from None
-        planned = _check_steps(steps, entries, prepared, ctx.allowed_links,
-                               f"https://github.com/{ctx.readiness.repo}/pull/{number}")
+            raise refusal(not_posted_line(number, f"the dry run failed: {result.dry_failure}"))
+        if result.unknown:
+            raise _Refused(not_posted_line(number, f"the dry run's output was not understood: {result.unknown}"))
+        steps = result.parsed
+        planned = _check_steps(steps, entries, prepared, ctx.allowed_links, ctx.forge.pr_url(number), ctx.forge.name)
         if isinstance(planned, str):
             raise _Refused(not_posted_line(number, planned))
         return planned, steps
@@ -724,8 +692,9 @@ class Posting:
         nothing is posted."""
         try:
             before = await ctx.readiness.threads(ctx.clone.path, number)
-        except ReadinessError as e:
-            raise _Refused(github_unreadable_line(number, f"the threads command failed: {e}")) from None
+        except (ReadinessError, ForgeError) as e:  # GitLab's readiness reads the forge itself
+            what = "reading the discussions failed" if forge_name() == GITLAB else "the threads command failed"
+            raise _Refused(forge_unreadable_line(number, f"{what}: {e}")) from None
         if (other := _other_pr(before, number, head)) is not None:
             if _same_id(before.get("number"), number) and isinstance(before.get("head_sha"), str):
                 raise _Refused(head_moved_line(head, before["head_sha"]))
@@ -735,7 +704,7 @@ class Posting:
     async def _replies_verified(self, ctx: RepoContext, job: Job, post: Post, pr: PRFull, me: str,
                                 numbers: tuple[int, ...], entries: list[dict], planned: dict[int, list[str]],
                                 before: dict, left_out: dict[int, str], results: list[dict] | None,
-                                result: CommandResult, unknown: str) -> PostOutcome:
+                                result: PosterRun) -> PostOutcome:
         """The post-condition, on the threads command, read up to verify_reads times, verify_wait apart: each reply
         (its text, by me) new in its thread, each resolved thread gone, each review-body answer `answered`. A
         resolved thread is not listed, so its reply is the tool's report. Every step GitHub shows is recorded as
@@ -743,7 +712,7 @@ class Posting:
         GitHub does not show, an entry left out that GitHub does not show posted, or a report of the tool's that is
         not known (`results` None: its output, `unknown`, was not understood, or the run timed out) leaves it
         unverified."""
-        number = job.number
+        number, unknown = job.number, result.unknown
         by_n = {entry["n"]: entry for entry in entries}
         steps = [(n, kind) for n in sorted(planned) for kind in planned[n]]
         known = results is not None
@@ -758,7 +727,7 @@ class Posting:
                 await self._sleep(self._verify_wait)
             try:
                 snapshot = await ctx.readiness.threads(ctx.clone.path, number)
-            except ReadinessError as e:
+            except (ReadinessError, ForgeError) as e:
                 failure = str(e)
                 break
             if (other := _other_pr(snapshot, number, job.head_sha)) is not None:
@@ -784,7 +753,7 @@ class Posting:
             self._mark_posted(post, stamp)
             text = replies_posted_line(number, [_landed_text(n, by_n[n], planned[n], links) if n in planned
                                                 else tr("{n}: already posted", n=n) for n in numbers])
-            held = _held_anyway(result, unknown)
+            held = _held_anyway(result)
             # A number posted before this post: the brief would say it was posted now.
             earlier = any(n not in planned for n in numbers)
             brief = None if held or earlier else replies_posted_brief(links, numbers)
@@ -795,7 +764,7 @@ class Posting:
         problems += [*left_out.values(), *([failure] if failure else [])]
         why = "; ".join(problems)
         if result.timed_out or result.returncode != 0:
-            why += f"; {_tool_failure(result)}"
+            why += f"; {result.failure}"
         if unknown and not result.timed_out:  # a run cut short leaves no output to understand
             why += f"; {_not_understood(unknown)}"
         uncertain = bool(failure or unexpected or left_out or result.timed_out or not known
@@ -865,7 +834,8 @@ class Posting:
             raise _Refused(tr("Cleave does not push to the branch {branch}. Nothing was done.",
                               branch=branch[:_MAX_PATH]))
         what = "address review comments" if job.kind == "address" else "self-review findings"
-        message = f"fix({run.ticket_key}): {what} on #{number}" if run.ticket_key else f"fix: {what} on #{number}"
+        ref = pr_ref(number)
+        message = f"fix({run.ticket_key}): {what} on {ref}" if run.ticket_key else f"fix: {what} on {ref}"
         # 3-4 in one lease of the review clone: the post recorded as under way, then the commit and its push.
         async with AsyncExitStack() as lease:
             try:
@@ -889,13 +859,13 @@ class Posting:
         # leaves the address jobs of a PR with a Post `posting` alone, so none sees the new head with the job left
         # behind.
         if not await self._head_is(ctx, number, sha):
-            self._end(post, "unverified", sha=sha, error=f"GitHub does not show {sha[:9]} as the head")
+            self._end(post, "unverified", sha=sha, error=f"{forge_name()} does not show {sha[:9]} as the head")
             return PostOutcome("unverified", tr(
-                "The push to #{number} ran, but GitHub does not show {sha} as the head. Check the PR's commits before "
-                "pushing again: {url}", number=number, sha=sha[:9], url=pr.url))
+                "The push to {ref} ran, but {forge} does not show {sha} as the head. Check the PR's commits before "
+                "pushing again: {url}", ref=ref, forge=forge_name(), sha=sha[:9], url=pr.url))
         stamp = self._stamp()
         self._store.rehead_job(job.id, sha, f"{sha}:{job.key.partition(':')[2]}", stamp)
-        url = f"https://github.com/{ctx.readiness.repo}/commit/{sha}"
+        url = ctx.forge.commit_url(sha)
         self._end(post, "posted", sha=sha, urls=[url])
         # A findings job has no replies: no "post replies" hint follows its push.
         posted = self._store.posted_replies(job)
@@ -931,7 +901,7 @@ class Posting:
         try:
             return await read
         except ForgeError as e:
-            raise _Refused(github_unreadable_line(number, str(e))) from None
+            raise _Refused(forge_unreadable_line(number, str(e))) from None
 
     def _current(self, job_id: str) -> Job:
         """The job as the store has it now; posting needs it done or posted (not superseded, not stale)."""
@@ -974,18 +944,19 @@ class Posting:
             return
         head = job.head_sha
         posts = [p for p in self._store.posts(job.scope, job.number) if p.head_sha == head and p.event == "APPROVE"]
-        if any(_same_login(r.login, me) and r.state == "APPROVED" and r.commit_id == head for r in reviews) or any(
+        if any(same_login(r.login, me) and r.state == "APPROVED" and r.commit_id == head for r in reviews) or any(
                 p.kind == "approve" and p.state == "posted" for p in posts):
             raise _Refused(already_approved_line(job.number, head))
         if not cmd.anyway and any(p.state in ("unverified", "interrupted") for p in posts):
             raise _Refused(approve_unknown_line(job.number, head))
 
     def _reviewed_since(self, job: Job, me: str, started_at: str, reviews: list[ForgeReview]) -> ForgeReview | None:
-        """A review the operator submitted after the run started that is not one of Cleave's posts."""
+        """A review the operator submitted after the run started that is not one of Cleave's posts. One without a
+        time (GitLab's approvals: GitLab says not when) is never after it."""
         started = _time(started_at)
         cleave = self._store.cleave_review_ids(job.scope, job.number)
-        return next((r for r in reviews if _same_login(r.login, me) and r.state != "PENDING"
-                     and r.id not in cleave and _time(r.submitted_at) > started), None)
+        return next((r for r in reviews if same_login(r.login, me) and r.state != "PENDING"
+                     and r.id not in cleave and r.submitted_at and _time(r.submitted_at) > started), None)
 
     def _start(self, job: Job, cmd: ReplyCommand, kind: str) -> Post:
         stamp = self._stamp()
@@ -1151,7 +1122,8 @@ def _not_postable_now(entry: dict, kinds: list[str], before: dict, prepared: dic
         thread = _find(_listed(before, "threads"), entry["thread_id"])
         if thread is not None and _my_reply_in(thread, entry, me, _comment_ids(prepared, entry["thread_id"])):
             if "resolve" in _wanted_steps(entry):
-                return f"#{n}: your reply is in thread {thread_id}; resolve it on GitHub yourself. Nothing was done."
+                return (f"#{n}: your reply is in thread {thread_id}; resolve it on {forge_name()} yourself. "
+                        "Nothing was done.")
             return f"#{n}: your reply is in thread {thread_id} already. Nothing was done."
         if kinds == ["resolve"]:  # a resolve without its reply
             return not_posted_line(number, f"the dry run plans resolve for #{n}")
@@ -1178,7 +1150,8 @@ def _landed_text(n: int, entry: dict, kinds: list[str], links: dict[int, str]) -
         return tr("{n}: answered {url}", n=n, url=links[n])
     if "reply" not in kinds:
         return tr("{n}: resolved", n=n)
-    return tr("{n}: replied {url}", n=n, url=links[n]) + (tr(_RESOLVED) if "resolve" in kinds else "")
+    resolved = tr(_RESOLVED, forge=forge_name()) if "resolve" in kinds else ""
+    return tr("{n}: replied {url}", n=n, url=links[n]) + resolved
 
 
 def _by_hand_text(entry: dict, missing: list[str], known: bool) -> str:
@@ -1186,13 +1159,16 @@ def _by_hand_text(entry: dict, missing: list[str], known: bool) -> str:
     the tool's report was read. A Telegram line."""
     thread_id = _shown(entry["thread_id"])
     if missing == ["resolve"]:
-        return tr("#{n}: your reply is in thread {thread}; resolve it on GitHub yourself.", n=entry["n"],
-                  thread=thread_id)
+        return tr("#{n}: your reply is in thread {thread}; resolve it on {forge} yourself.", n=entry["n"],
+                  thread=thread_id, forge=forge_name())
+    if known and forge_name() == GITLAB:  # Cleave's own poster, not a tool
+        return tr("#{n}: thread {thread} was resolved, but Cleave posted no reply in it; reply on {forge} yourself"
+                  " if it is missing.", n=entry["n"], thread=thread_id, forge=forge_name())
     if known:
-        return tr("#{n}: thread {thread} was resolved, but the tool reports no reply in it; reply on GitHub yourself"
-                  " if it is missing.", n=entry["n"], thread=thread_id)
-    return tr("#{n}: thread {thread} was resolved, but the reply in it is not seen; reply on GitHub yourself if it"
-              " is missing.", n=entry["n"], thread=thread_id)
+        return tr("#{n}: thread {thread} was resolved, but the tool reports no reply in it; reply on {forge} yourself"
+                  " if it is missing.", n=entry["n"], thread=thread_id, forge=forge_name())
+    return tr("#{n}: thread {thread} was resolved, but the reply in it is not seen; reply on {forge} yourself if it"
+              " is missing.", n=entry["n"], thread=thread_id, forge=forge_name())
 
 
 def _unseen_text(entry: dict, kind: str, after: dict, known: bool) -> str:
@@ -1204,7 +1180,8 @@ def _unseen_text(entry: dict, kind: str, after: dict, known: bool) -> str:
     if _find(_listed(after, "threads"), entry["thread_id"]) is not None:
         return f"no new reply of yours in thread {thread_id}"
     if "resolve" in _wanted_steps(entry):
-        unseen = "the tool reports no reply" if known else "the reply is not seen"
+        reported = "Cleave posted no reply" if forge_name() == GITLAB else "the tool reports no reply"
+        unseen = reported if known else "the reply is not seen"
         return f"{unseen} (a resolved thread's replies are not listed)"
     return f"thread {thread_id} is not listed any more"
 
@@ -1231,7 +1208,7 @@ def _first_comment_id(thread: dict) -> object:
 
 
 def _is_me(login: object, me: str) -> bool:
-    return isinstance(login, str) and _same_login(login, me)
+    return isinstance(login, str) and same_login(login, me)
 
 
 def _shown(value: object) -> str:
@@ -1245,10 +1222,8 @@ def _body_parts(body: str) -> tuple[str, str]:
 
 
 def _item_words(item: ReportItem) -> str:
-    """The item's own text as the posting tool posts it, as `_words`: every line that starts (after its indent)
-    with `**File:**` or `**Ticket:**` left out (spec: a Ticket line is never posted)."""
-    return _words("\n".join(line for line in item.body.split("\n")
-                            if not line.lstrip().startswith(("**File:**", "**Ticket:**"))))
+    """The item's own text as the posting tool posts it (report.posted_text), as `_words`."""
+    return _words(posted_text(item))
 
 
 def _words(text: str) -> str:
@@ -1263,32 +1238,36 @@ def _place(comment: dict) -> str:
     return f"{comment['path'][:_MAX_PATH]}:{comment['line']}"
 
 
-def _tool_failure(result: CommandResult) -> str:
-    if result.timed_out:
-        return "the tool timed out"
-    tail = stderr_tail(result.stderr)
-    return f"the tool exited {result.returncode}" + (f": {tail}" if tail else "")
-
-
-def _dry_run_failure(result: CommandResult) -> str:
-    if result.timed_out:
-        return f"timed out after {int(result.timeout)} s"
-    return stderr_tail(result.stderr) or f"exit {result.returncode}"
-
-
 def _not_understood(unknown: str) -> str:
     return f"the tool's output was not understood ({unknown})"
 
 
-def _held_anyway(result: CommandResult, unknown: str) -> str:
-    """The lines a post GitHub shows in full adds about a confirm run that did not end well."""
+def _held_anyway(result: PosterRun) -> str:
+    """The lines a post GitHub shows in full adds about a confirm run that did not end well. GitLab's poster is no
+    command: its line says where it stopped."""
     text = ""
-    if result.returncode != 0:
-        text += "\n" + tr("The tool exited {code}, but GitHub shows everything posted.", code=result.returncode)
-    if unknown and not result.timed_out:
-        text += "\n" + tr("The tool's output was not understood ({unknown}), but GitHub shows everything posted.",
-                          unknown=unknown)
+    if result.returncode != 0 and forge_name() == GITLAB:
+        text += "\n" + tr("Cleave stopped on: {why}, but {forge} shows everything posted.",
+                          why=detail(result.failure), forge=forge_name())
+    elif result.returncode != 0:
+        text += "\n" + tr("The tool exited {code}, but {forge} shows everything posted.", code=result.returncode,
+                          forge=forge_name())
+    if result.unknown and not result.timed_out:
+        text += "\n" + tr("The tool's output was not understood ({unknown}), but {forge} shows everything posted.",
+                          unknown=result.unknown, forge=forge_name())
     return text
+
+
+def _retry(cmd: ReplyCommand, missing: list[int], refused: list[int], no_summary: bool, approve_left: bool) -> str:
+    """The reply that posts the numbers of `missing` but `refused` (notes the forge refused for what it is), the
+    command's flags kept, "" when none is left: "approve" only while `approve_left`, alone ("approve no summary")
+    once no number is left."""
+    event = "COMMENT" if cmd.event == "APPROVE" and not approve_left else cmd.event
+    if rest := [n for n in missing if n not in refused]:
+        return retry_text(rest, event, no_summary=no_summary, anyway=cmd.anyway)
+    if approve_left:
+        return retry_text((), "APPROVE", no_summary=True, anyway=cmd.anyway)
+    return ""
 
 
 def _nothing_left(number: int, head: str, cmd: ReplyCommand) -> str:
@@ -1300,13 +1279,5 @@ def _nothing_left(number: int, head: str, cmd: ReplyCommand) -> str:
     return text
 
 
-def _same_login(login: str, me: str) -> bool:
-    return login.lower() == me.lower()  # GitHub logins are case-insensitive
-
-
 def _time(stamp: str) -> datetime:
     return datetime.fromisoformat(stamp.replace("Z", "+00:00"))  # GitHub's Z form; 3.10 reads no Z
-
-
-def _body(text: str) -> str:
-    return text.replace("\r\n", "\n").strip()

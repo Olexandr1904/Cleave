@@ -28,6 +28,7 @@ from orchestrator.reviewer.actions import (
 )
 from orchestrator.reviewer.actions import CONFIRM_TTL  # noqa: F401 (re-exported: the answer window of an echo)
 from orchestrator.reviewer.chat import ReviewerChat, nothing_to_press
+from orchestrator.reviewer.forge_words import GITHUB, pr_ref, reviewer_texts
 from orchestrator.reviewer.grammar import ReplyCommand, describe, parse_reply
 from orchestrator.reviewer.lines import interrupted_line
 from orchestrator.reviewer.messages import MESSAGE_LIMIT, fix_buttons, message_parts, run_review_buttons
@@ -136,7 +137,7 @@ class ReviewerReplies:
         """Act on a reply to an anchored message, or answer why nothing is done. `sent_at` is the reply's Telegram
         date: a reply older than _REPLY_MAX_AGE runs nothing. Never raises (cancellation aside)."""
         to = _To(message_id)
-        language = self._language_of("")  # until the anchor names a project
+        language, forge = self._language_of(""), GITHUB  # until the anchor names a project
         try:
             if not self._contexts:
                 with telegram_language(language):
@@ -145,8 +146,8 @@ class ReviewerReplies:
             # Called for anchors only (is_anchor): one gone since reads as a line that takes no replies.
             anchor = self._store.anchor(chat_id, message_id) or Anchor("", "", 0)
             to = _To(message_id, anchor.job_id, anchor.scope, anchor.number)
-            language = self._anchor_language(anchor.job_id, anchor.scope)
-            with telegram_language(language):
+            language, forge = self._anchor_texts(anchor.job_id, anchor.scope)
+            with reviewer_texts(language, forge):
                 if sent_at is not None and (age := self._now() - sent_at) > _REPLY_MAX_AGE:
                     await self._answer(to, _too_old_line(sent_at, age))
                 elif anchor.job_id:
@@ -154,7 +155,7 @@ class ReviewerReplies:
                 else:
                     await self._line_reply(anchor, text, to)
         except Exception as e:
-            with telegram_language(language):
+            with reviewer_texts(language, forge):
                 await self._internal_error(to, e)
 
     async def handle_callback(self, action: str, conf_id: str, chat_id: str, message_id: int) -> None:
@@ -163,7 +164,7 @@ class ReviewerReplies:
         nothing. A tap in another chat than the echo's is logged only: it neither runs nor spends the echo. Never raises
         (cancellation aside)."""
         to = _To(message_id)
-        language = self._language_of("")  # until the echo's job names a project
+        language, forge = self._language_of(""), GITHUB  # until the echo's job names a project
         try:
             if not self._contexts:
                 with telegram_language(language):
@@ -177,14 +178,14 @@ class ReviewerReplies:
                 return
             if anchor := self._store.anchor(chat_id, message_id):
                 to = _To(message_id, anchor.job_id, anchor.scope, anchor.number)
-            language = self._anchor_language(conf.job_id if conf is not None else to.job_id, to.scope)
-            with telegram_language(language):
+            language, forge = self._anchor_texts(conf.job_id if conf is not None else to.job_id, to.scope)
+            with reviewer_texts(language, forge):
                 if action in ("rv_ok", "rv_no"):
                     await self._claimed(conf, self.actions.claim(conf_id, action == "rv_ok", self._now()), to)
                 else:
                     logger.warning("Reviewer callback not known: nothing was done")
         except Exception as e:
-            with telegram_language(language):
+            with reviewer_texts(language, forge):
                 await self._internal_error(to, e)
 
     async def _tap(self, action: str, job_id: str, chat_id: str, message_id: int) -> None:
@@ -196,9 +197,9 @@ class ReviewerReplies:
         if anchor is None or anchor.job_id != job_id:
             logger.warning("Reviewer button tapped on a message that is not its job's: nothing was done")
             return
-        language = self._anchor_language(job_id, anchor.scope)
+        language, forge = self._anchor_texts(job_id, anchor.scope)
         try:
-            with telegram_language(language):
+            with reviewer_texts(language, forge):
                 job = self._store.job(job_id)
                 ctx = self._contexts.get(job.scope)
                 if ctx is None:
@@ -208,7 +209,7 @@ class ReviewerReplies:
                 else:
                     await self._execute(job, _TAPS[action], to)
         except Exception as e:
-            with telegram_language(language):
+            with reviewer_texts(language, forge):
                 await self._internal_error(to, e)
 
     async def _ask_push_anyway(self, job: Job, chat_id: str, to: _To) -> None:
@@ -222,10 +223,10 @@ class ReviewerReplies:
             return
         paths = ", ".join((run.fix or {}).get("protected", []))
         if then_post:
-            text = tr("Push the fix with protected files ({paths}) to #{number}, then post every drafted reply?",
-                      paths=paths, number=job.number)
+            text = tr("Push the fix with protected files ({paths}) to {ref}, then post every drafted reply?",
+                      paths=paths, ref=pr_ref(job.number))
         else:
-            text = tr("Push the fix with protected files ({paths}) to #{number}?", paths=paths, number=job.number)
+            text = tr("Push the fix with protected files ({paths}) to {ref}?", paths=paths, ref=pr_ref(job.number))
         conf = self._store.add_confirmation(job.id, chat_id, checked.to_dict(), self._now().isoformat())
         await self._answer(to, text, [Button(tr("Yes"), f"rv_ok:{conf.id}"), Button(tr("No"), f"rv_no:{conf.id}")])
 
@@ -238,7 +239,7 @@ class ReviewerReplies:
             logger.warning("Reviewer posts not recovered: %s", _where(e))
             return
         for post in posts:
-            with telegram_language(self._anchor_language("", post.scope)):
+            with reviewer_texts(*self._anchor_texts("", post.scope)):
                 line = interrupted_line(post.scope, post.number, post.kind, post.numbers)
                 await self._answer(_To(None, post.job_id), line, card=False)
 
@@ -387,7 +388,7 @@ class ReviewerReplies:
         job = self._store.job(job_id)
         run = self._store.run(job_id)
         if run is not None and run.message_ids:
-            with telegram_language(self._anchor_language(job_id, job.scope)):
+            with reviewer_texts(*self._anchor_texts(job_id, job.scope)):
                 outcome = tr(OUTCOME[state])
                 text = tr("🖥 Dashboard: {command} — {outcome}", command=describe(cmd, job.head_sha),
                           outcome=outcome)
@@ -422,7 +423,8 @@ class ReviewerReplies:
                 return
             if job.kind == "review":
                 with telegram_language(run.language):  # "": English
-                    buttons = run_review_buttons(job.id, run.report, run.own_pr) if job.state == "done" else []
+                    forge = self._anchor_texts(job.id, job.scope)[1]  # not within the job's forge block
+                    buttons = run_review_buttons(job.id, run.report, run.own_pr, forge) if job.state == "done" else []
             elif job.state not in POSTABLE_STATES:
                 buttons = []
             else:
@@ -443,13 +445,15 @@ class ReviewerReplies:
         for text in texts:
             await self._answer(to, text)
 
-    def _anchor_language(self, job_id: str, scope: str) -> str:
-        """The Telegram language of an answer about a job (else about a PR or repo `scope`): its repo's project's;
-        the global one when the repo is not reviewed here."""
+    def _anchor_texts(self, job_id: str, scope: str) -> tuple[str, str]:
+        """The Telegram language and the forge of an answer about a job (else about a PR or repo `scope`): its repo's
+        project's language and its repo's forge; the global language and GitHub when the repo is not reviewed here."""
         if job_id and (job := self._store.job(job_id)) is not None:
             scope = job.scope
         ctx = self._contexts.get(scope)
-        return self._language_of(ctx.project_id if ctx is not None else "")
+        if ctx is None:
+            return self._language_of(""), GITHUB
+        return self._language_of(ctx.project_id), ctx.forge.name
 
     def _track(self, to: _To, work: Coroutine[Any, Any, Any]) -> bool:
         """Run `work` in a tracked task; whether it was started."""

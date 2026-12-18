@@ -10,12 +10,13 @@ import os
 import re
 import shutil
 import tempfile
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
+from orchestrator.reviewer.forge_words import GITHUB, GITLAB
 from orchestrator.reviewer.markdown import AMBIGUOUS_BREAKS, BOM, fenced, split_lines
 from orchestrator.tg_i18n import N_, model_text, tr
 from orchestrator.reviewer.report import (
@@ -43,6 +44,9 @@ _URL = re.compile(
     re.IGNORECASE)
 _AUTOLINK_TRAILING = frozenset("?!.,:*_~'\"")  # never the last character of an autolink
 _SHOWN = re.compile(r"[^>()\[\]\"'`]*")  # the part of a refused bare URL a problem names, when it is refused itself
+# The part of a bare URL every autolink takes, read for no GitLab reference: unreserved and path, query and fragment
+# characters only. It stops at what may end a link or start text after it (fail closed).
+_LINKED = re.compile(r"[A-Za-z0-9._~:/?#=%+@-]*")
 _DOT_SEGMENT = re.compile(r"[/\\]\.{1,2}(?:[/\\?#]|$)")  # walks out of an allowed prefix
 _MENTION = re.compile(r"(?<![A-Za-z0-9])@([A-Za-z0-9][A-Za-z0-9-]{0,38})")  # only ASCII: "é@x" mentions
 # An e-mail address GitHub links: after mailto: or xmpp: (to whitespace or "<", as a bare URL), or bare as
@@ -57,6 +61,21 @@ _EMAIL = re.compile(
 _REFERENCE = re.compile(
     r"(?<![A-Za-z0-9-])-*([A-Za-z0-9][A-Za-z0-9-]*)"
     r"(?:/[A-Za-z0-9._-]+(?:#[0-9]+|@[0-9a-fA-F]{7,40})|@[0-9a-fA-F]{7,40}(?![0-9A-Za-z_]))")
+# On GitLab a name may also start with "_" or "." and hold them, and it ends in no ".".
+_GITLAB_MENTION = re.compile(r"(?<![A-Za-z0-9])@([A-Za-z0-9_.][A-Za-z0-9_.-]*[A-Za-z0-9_-]|[A-Za-z0-9_])")
+# A reference GitLab links, noting it on what it names (an issue's or MR's "mentioned in"): an MR (!N), an issue (#N),
+# an epic (&N) or a snippet ($N), each maybe after a project or group path, and another project's commit (path@sha).
+# A path starts only where a run of path characters starts (linear). Labels (~x) and milestones (%x) neither notify
+# nor act: they pass.
+_GITLAB_PATH = r"(?<![A-Za-z0-9_./-])[A-Za-z0-9_.][A-Za-z0-9_./-]*"
+_GITLAB_REFERENCE = re.compile(
+    rf"(?:{_GITLAB_PATH})?[!#&$][0-9]+|{_GITLAB_PATH}@[0-9a-fA-F]{{7,40}}(?![0-9A-Za-z_])")
+# A link GitLab reads as a reference to an issue, an MR or an epic of its own instance, noting "mentioned in" on what
+# it names: a path that holds /issues/N, /merge_requests/N or /epics/N, with or without the "/-" before it.
+_GITLAB_LINKED_REFERENCE = re.compile(r"[/\\](?:-[/\\])?(issues|merge_requests|epics)[/\\]([0-9]+)", re.IGNORECASE)
+# A line GitLab may run as a quick action: GitLab's own scan wants the "/" first on the line, a space before it is
+# refused too.
+_QUICK_ACTION = re.compile(r"\s*/([A-Za-z_]+)")
 _FENCE_INFO = re.compile(r" {0,3}(?:`{3,}|~{3,})(.*)")  # a fence line and its info string
 _GITHUB = "https://github.com/"
 _ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")  # a backslash escape: the ASCII punctuation it stands for
@@ -201,11 +220,16 @@ def split_at_file_line(body: str) -> tuple[list[str], list[str]]:
     return ([], lines) if file_at is None else (lines[:file_at], lines[file_at + 1:])
 
 
-def body_problems(text: str, allowed: tuple[str, ...]) -> list[str]:
+def body_problems(text: str, allowed: tuple[str, ...], *, forge: str = GITHUB, pr_url: str = "") -> list[str]:
     """What keeps `text` from being posted: an image, a link that starts with none of the lowercase `allowed`
     prefixes (or leaves one by a dot segment), an e-mail address (GitHub links it, bare or after mailto: or
     xmpp:), a cross-repo reference to an owner other than the allowed GitHub one, an @-mention. It fails closed: code is skipped only where GitHub surely renders it as code, and
     everything else is checked as text. Each problem is listed once.
+
+    On GitLab (`forge`) GitLab's references (`_GITLAB_REFERENCE`) outside links take the cross-repo references'
+    place, and so does an allowed link GitLab reads as a reference to an issue, an MR or an epic, but one to the PR
+    the text is posted on (`pr_url`; `_cross_link`); a mention is read as GitLab names users, and a line GitLab may
+    run as a quick action is refused first (`_quick_actions`), whatever Markdown makes of it.
 
     - Lines end where CommonMark ends them (`split_lines`). A fenced block is skipped only when it opens at
       column 0 and is no math block (`_sure_code`). No code at all is skipped when the text outside those holds
@@ -219,11 +243,14 @@ def body_problems(text: str, allowed: tuple[str, ...]) -> list[str]:
       other schemes are refused. A bare URL is checked where it stands, line by line, as far as GitHub's
       autolink takes it (`_autolink`).
     """
+    problems: dict[str, None] = {}
+    if forge == GITLAB:
+        for command in _quick_actions(text):
+            problems[f"has a GitLab quick action (/{command[:80]})"] = None
     lines = split_lines(text.removeprefix(BOM))
     code = _sure_code(lines)
     reads = _span_reads(lines, code)
     in_html = any(_HTML_START.search(read) for read in reads if read is not None)
-    problems: dict[str, None] = {}
     whole: list[str] = []  # the lines checked, with their code spans
     checked: list[str] = []  # ... and without the spans skipped
     for line, in_code, read in zip(lines, code, reads):
@@ -233,10 +260,13 @@ def body_problems(text: str, allowed: tuple[str, ...]) -> list[str]:
         clean = line if in_html or read is None else read
         checked.append(clean)
         if not _blank(line):
-            _note_problems(clean, allowed, problems)
+            _note_problems(clean, allowed, problems, forge, pr_url)
     for raw, cut in _destinations("\n".join(whole), "\n".join(checked)):
         if (shown := _foreign_destination(raw, cut, allowed)) is not None:
             problems[f"links to {shown[:80]}"] = None
+        elif forge == GITLAB and (link := next((form for form in _readings(raw) if _cross_link(form, pr_url)),
+                                               None)) is not None:
+            problems[f"has a GitLab reference ({link[:80]})"] = None
     return list(problems)
 
 
@@ -435,11 +465,44 @@ def _url_into_span(line: str, spans: list[tuple[int, int]]) -> bool:
     return False
 
 
-def _note_problems(line: str, allowed: tuple[str, ...], problems: dict[str, None]) -> None:
+def _quick_actions(text: str) -> list[str]:
+    """The command of each line of `text` GitLab may run as a quick action (`_QUICK_ACTION`), on the lines GitLab
+    reads: split at "\\n". A fenced block is skipped as GitLab's own scan skips one: from
+    a line starting with ``` to the next line that is exactly ```, a character at least between them (no ~~~ fence,
+    no indented one). GitLab also skips inline code across lines, HTML and >>> blocks; one may start on an earlier
+    line and end inside a fenced block, and GitLab then reads the rest of it and pairs the ``` lines after it
+    otherwise. So from the first line outside a skipped block that starts with "<" or ">" or holds a backtick, no
+    block is skipped; nor is any when the text holds a "\\r" (whether GitLab drops it is not known), and a "\\r" ends
+    a line then too."""
+    if "\r" in text:
+        return [m[1] for line in re.split(r"[\r\n]", text) if (m := _QUICK_ACTION.match(line))]
+    lines = text.split("\n")
+    closers = [i for i, line in enumerate(lines) if line == "```"]
+    commands = []
+    in_step = True
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if in_step and line.startswith("```"):
+            k = bisect_left(closers, i + (1 if len(line) > 3 else 2))
+            if k < len(closers):
+                i = closers[k] + 1
+                continue
+        if m := _QUICK_ACTION.match(line):
+            commands.append(m[1])
+        if line.startswith(("<", ">")) or "`" in line:
+            in_step = False
+        i += 1
+    return commands
+
+
+def _note_problems(line: str, allowed: tuple[str, ...], problems: dict[str, None], forge: str, pr_url: str) -> None:
     """Links, references and images are read with HTML entities decoded and backslash escapes dropped, as GitHub
     reads a link's destination; bare URLs also as written, since GitHub's autolink reads the source (an entity
     stays in the link), and references and mentions in both forms. A refused bare URL is named by the part of it
-    before ( ) [ ] " ' ` or > when that part is refused too, else whole, as GitHub links it."""
+    before ( ) [ ] " ' ` or > when that part is refused too, else whole, as GitHub links it. On GitLab its own
+    references are read instead of GitHub's, decoded first (GitLab finds them in the rendered text), outside links
+    (`_links_blanked`), and an allowed bare URL GitLab reads as a reference (`_cross_link`) is one."""
     decoded = _ESCAPE.sub(r"\1", html.unescape(line))
     if _IMAGE.search(decoded):
         problems["has an image"] = None
@@ -450,14 +513,34 @@ def _note_problems(line: str, allowed: tuple[str, ...], problems: dict[str, None
                 problems[f"links to {(shown if _foreign(shown, allowed) else link)[:80]}"] = None
         for m in _EMAIL.finditer(text):  # never an allowed prefix
             problems[f"links to {_SHOWN.match(_autolink(m[0]))[0][:80]}"] = None
-    owners = {prefix[len(_GITHUB):].split("/")[0] for prefix in allowed if prefix.startswith(_GITHUB)}
+    if forge == GITLAB:
+        for text in (decoded, line):
+            for m in _URL.finditer(text):
+                if not _foreign(link := _autolink(m[0]), allowed) and _cross_link(link, pr_url):
+                    shown = _SHOWN.match(link)[0]  # named as a refused bare URL is
+                    problems[f"has a GitLab reference ({(shown if _cross_link(shown, pr_url) else link)[:80]})"] = None
+            for m in _GITLAB_REFERENCE.finditer(_links_blanked(text)):
+                problems[f"has a GitLab reference ({m[0][:80]})"] = None
+    else:
+        owners = {prefix[len(_GITHUB):].split("/")[0] for prefix in allowed if prefix.startswith(_GITHUB)}
+        for text in (line, decoded):
+            for m in _REFERENCE.finditer(text):
+                if m[1].lower() not in owners:
+                    problems[f"links to {m[0][:80]}"] = None
+    mention = _GITLAB_MENTION if forge == GITLAB else _MENTION
     for text in (line, decoded):
-        for m in _REFERENCE.finditer(text):
-            if m[1].lower() not in owners:
-                problems[f"links to {m[0][:80]}"] = None
-    for text in (line, decoded):
-        for m in _MENTION.finditer(text):
+        for m in mention.finditer(text):
             problems[f"mentions @{m[1]}"] = None
+
+
+def _links_blanked(line: str) -> str:
+    """`line` with each bare URL blanked as far as any autolink surely takes it (`_LINKED`, within `_autolink`):
+    GitLab reads no reference inside a link. What follows stays text: a link's ")" and what comes after it, a quote,
+    a comma, an entity, any space. A link's destination is such a URL, or else refused as a link."""
+    def blank(m: re.Match[str]) -> str:
+        link = _LINKED.match(_autolink(m[0]))[0]
+        return " " * len(link) + m[0][len(link):]
+    return _URL.sub(blank, line)
 
 
 def _autolink(url: str) -> str:
@@ -531,15 +614,26 @@ def _attribute_value(text: str, at: int, bound: int) -> tuple[int, int]:
 
 def _foreign_destination(raw: str, cut: bool, allowed: tuple[str, ...]) -> str | None:
     """How to show the destination `raw` when it is not an allowed absolute URL, else None. It is read as
-    GitHub may read it: entities decoded and backslash escapes dropped (Markdown), entities decoded only (HTML),
-    or as written; each with tab, CR and LF deleted and C0 controls and spaces stripped from its ends, as a
-    browser does. Every reading must be allowed. An empty one is the page itself."""
-    entities = html.unescape(raw)
-    forms = [form.translate(_TAB_CR_LF).strip(_C0_AND_SPACE)
-             for form in (_ESCAPE.sub(r"\1", entities), entities, raw)]
+    GitHub may read it (`_readings`). Every reading must be allowed. An empty one is the page itself."""
+    forms = _readings(raw)
     if cut:
         return forms[0] + "…"
     return next((form for form in forms if form and _foreign(form, allowed)), None)
+
+
+def _readings(raw: str) -> list[str]:
+    """A link destination as a forge may read it: entities decoded and backslash escapes dropped (Markdown),
+    entities decoded only (HTML), or as written; each with tab, CR and LF deleted and C0 controls and spaces stripped
+    from its ends, as a browser does."""
+    entities = html.unescape(raw)
+    return [form.translate(_TAB_CR_LF).strip(_C0_AND_SPACE) for form in (_ESCAPE.sub(r"\1", entities), entities, raw)]
+
+
+def _cross_link(url: str, pr_url: str) -> bool:
+    """Whether GitLab reads the link `url` as a reference to an issue, an MR or an epic (`_GITLAB_LINKED_REFERENCE`)
+    other than the PR the text is posted on (`pr_url`, "" for none): its own MR gets no "mentioned in" from it."""
+    return any(f"{url[:m.start()]}/-/{m[1]}/{m[2]}".lower() != pr_url.lower()
+               for m in _GITLAB_LINKED_REFERENCE.finditer(url))
 
 
 def _foreign(url: str, allowed: tuple[str, ...]) -> bool:

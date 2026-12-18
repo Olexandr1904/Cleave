@@ -15,26 +15,29 @@ import pytest
 
 from config.schemas import POSTER_PLACEHOLDERS, ReviewerConfig
 from orchestrator.reviewer import posting as posting_module
+from orchestrator.reviewer.anchors import ANCHORS_PREPARED
 from orchestrator.reviewer.clone import CloneError, ReviewClone
 from orchestrator.reviewer.commands import CommandResult
 from orchestrator.reviewer.db import connect
-from orchestrator.reviewer.forge_github import ForgeError
+from orchestrator.reviewer.forge_github import EVENT_STATE, ForgeError, GitHubForgeReader
 from orchestrator.reviewer.grammar import ReplyCommand, parse_reply
 from orchestrator.reviewer.lines import interrupted_line, review_posted_brief
 from orchestrator.reviewer.models import ForgeReview, JobRun, Post, PRFull, RepoState
 from orchestrator.reviewer.poster_output import parse_review_dry_run
 from orchestrator.reviewer.posting import (
-    EVENT_STATE,
     DryRunPlan,
     Posting,
     PostOutcome,
     check_dry_run,
 )
+from orchestrator.reviewer.prepare import prepare
 from orchestrator.reviewer.report import Report, parse_report
 from orchestrator.reviewer.report_edit import apply_draft, apply_edit, ensure_base, write_atomic
 from orchestrator.reviewer.service import RepoContext
 from orchestrator.reviewer.store import ReviewerStore
+from tests.unit.poster_run import scripted_run
 from tests.unit.test_reviewer_poster_output import DRY
+from tests.unit.test_reviewer_prepare import origin, world  # noqa: F401 (fixtures)
 from tests.unit.test_reviewer_report import HEAD, REPORT
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -117,12 +120,17 @@ class FakePoster:
             await asyncio.sleep(self.dry_wait)
             self.on_dry()
         result = (self.confirm if confirm else self.dry).next()
-        return result if isinstance(result, CommandResult) else CommandResult(0, result, "", False)
+        return scripted_run(result, replies=False, confirm=confirm)
 
 
 class FakeForge:
     """GitHub as scripted: the PR's head per pr_full call, the review list per reviews call, each review's
-    comments, the approve outcome; every call goes to the rig's log."""
+    comments, the approve outcome; every call goes to the rig's log. The post check is GitHub's own, over them."""
+    name = "GitHub"
+
+    name = "GitHub"
+    check_review = GitHubForgeReader.check_review
+    _differs = GitHubForgeReader._differs
 
     def __init__(self, log, heads, reviews, comments, approve, state):
         self.log, self.comments, self.state, self.approvals = log, comments, state, []
@@ -132,6 +140,12 @@ class FakeForge:
 
     def script_reviews(self, *lists):
         self.review_lists = Script(*lists)
+
+    def pr_url(self, number):
+        return f"https://github.com/acme-org/acme-app/pull/{number}"
+
+    def commit_url(self, sha):
+        return f"https://github.com/acme-org/acme-app/commit/{sha}"
 
     async def pr_full(self, number):
         self.log.append("pr_full")
@@ -297,6 +311,25 @@ async def test_already_reviewed_after_report(tmp_path):
     early = review(7, state="COMMENTED", at=T0 - timedelta(minutes=1))
     other = review(9, state="COMMENTED", login="octo-author", at=T0 + timedelta(minutes=30))
     rig = Rig(tmp_path / "early", reviews=([early, other], [early, other], [early, other, NEW]))
+    assert (await rig.post()).state == "posted"
+
+
+async def test_a_post_after_prepare(tmp_path, world):  # noqa: F811 (fixtures)
+    """Prepare's files in the job copy leave its posting directory to posting: Prepare once put an anchors copy
+    there, and every post (and edit) was refused as "not Cleave's". On GitHub Prepare writes no anchors at all
+    (GitLab's case: test_reviewer_posting_gitlab)."""
+    rig = Rig(tmp_path / "post")
+    clone_dir = world.next_job_dir()
+    await prepare(world.ctx, world.job, dataclasses.replace(world.paths, job_dir=rig.job_dir), store=world.store,
+                  tracker=world.tracker, now=T0.isoformat(), job_clone_dir=clone_dir)
+    assert not (rig.job_dir / ANCHORS_PREPARED).exists() and not (rig.job_dir / "posting").exists()
+    assert (await rig.post()).state == "posted"
+
+
+async def test_a_review_without_a_time_is_not_reviewed_since(tmp_path):
+    # GitLab's approvals as reviews carry no time: never "after the report" (and never read as a time).
+    untimed = ForgeReview(-3, "octo", "APPROVED", "", "", "", PR_URL)
+    rig = Rig(tmp_path, reviews=([untimed], [untimed], [untimed, NEW]))
     assert (await rig.post()).state == "posted"
 
 
@@ -1101,10 +1134,11 @@ def test_check_dry_run_matches_an_items_text():
 def test_only_posting_confirms():
     files = [*(path for top in ("orchestrator", "integrations", "dashboard") for path in (ROOT / top).rglob("*.py")),
              ROOT / "main.py"]
-    # ticket_actions.approve moves a pipeline ticket past its gate; it posts no review.
+    # ticket_actions.approve moves a pipeline ticket past its gate; it posts no review. The GitLab poster is a GitLab
+    # repo's posting tool, which only posting.py runs (as the command poster's tool, whose posts no grep sees).
     posts = re.compile(r"confirm\s*=\s*True|(?<!ticket_actions)\.approve\s*\(")
     found = {path.relative_to(ROOT).as_posix() for path in files if posts.search(path.read_text(encoding="utf-8"))}
-    assert found == {"orchestrator/reviewer/posting.py"}
+    assert found == {"orchestrator/reviewer/posting.py", "orchestrator/reviewer/poster_gitlab.py"}
 
 
 REPORT_CHANGED = "The report changed while posting (an edit landed): look at it again and reply. Nothing was done."

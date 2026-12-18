@@ -1,5 +1,5 @@
 """Reviewer-mode data: readiness snapshot, PR details and comments, board rows, repo state, jobs, job runs,
-reply anchors, posts and confirmations."""
+reply anchors, posts, a review post's plan and confirmations."""
 from __future__ import annotations
 
 import dataclasses
@@ -61,14 +61,15 @@ class Check:
     """One check on a PR's head: a check run or a commit status."""
     name: str
     state: str  # pending, passed or failed
-    word: str  # GitHub's status or conclusion, lowercase, "_" as a space: queued, in progress, failure…
+    word: str  # the forge's status or conclusion, lowercase, "_" as a space: queued, in progress, failure…
 
 
 @dataclass(frozen=True)
 class MergeState:
-    """What GitHub says of merging a PR: its mergeStateStatus (BLOCKED, BEHIND, DIRTY, CLEAN, UNKNOWN…), its base and
-    head branches, its head, whether the head branch is in another repo, the review decision ("" for none) and the
-    head's checks, None when no check ran on it."""
+    """What the forge says of merging a PR: GitHub's mergeStateStatus (BLOCKED, BEHIND, DIRTY, CLEAN, UNKNOWN…), or
+    GitLab's status mapped onto them, its base and head branches, its head, whether the head branch is in another
+    repo, the review decision ("" for none), the head's checks, None when no check ran on it, and the forge's finer
+    status where it has one (GitLab's detailed_merge_status; "" on GitHub)."""
     status: str
     base: str
     head_ref: str
@@ -76,6 +77,7 @@ class MergeState:
     cross_repo: bool
     review: str
     checks: tuple[Check, ...] | None
+    detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -108,6 +110,23 @@ class ForgeReview:
 
 
 @dataclass(frozen=True)
+class DryRunPlan:
+    """What the confirm run will land, from a dry run that matched the command."""
+    reviews: int
+    comments: int
+    first_body: str
+    summary: bool
+    inline: tuple[int, ...]  # the moved ones included
+    moved: tuple[int, ...]
+    in_body: tuple[int, ...]
+    skipped: tuple[int, ...]
+    batches: tuple[tuple[int, ...], ...]  # the numbers in each payload; the body items in the first
+    # The dry run's payloads, for a post check that matches each one (GitLab's); not compared, so the plans of
+    # two dry runs that land the same are equal.
+    payloads: tuple[dict, ...] = field(default=(), compare=False)
+
+
+@dataclass(frozen=True)
 class PRComments:
     inline: tuple[dict, ...]  # {"login", "path", "line", "id", "body"}; line may be None
     reviews: tuple[dict, ...]  # {"login", "state", "body"}, reviews with a body only
@@ -133,7 +152,11 @@ class BoardRow:
     updated_at: str
     last_change: str
     thread_turns_change: str = ""  # when my own turns that name threads last changed ("" in rows stored before)
-    no_checks: bool = False  # my merge turn, which GitHub blocks while no check ran on the head: Re-run CI applies
+    # Re-run CI applies: my merge turn, which GitHub blocks while no check ran on the head; on GitLab my fix checks
+    # turn, whose head pipeline failed or is missing.
+    no_checks: bool = False
+    # login -> avatar URL, as the snapshot gives them (GitLab's readiness does; GitHub's status command none).
+    avatars: dict[str, str] = field(default_factory=dict)
 
     @property
     def my_actions(self) -> list[str]:

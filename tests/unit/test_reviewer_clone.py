@@ -174,7 +174,7 @@ async def test_refresh_returns_only_after_auto_maintenance(tmp_path, origin, mon
     # The probe is a hook, and git_env turns hooks off (its last two entries): here git reads only the
     # first four, the maintenance ones included.
     real_env = clone_module.git_env
-    monkeypatch.setattr(clone_module, "git_env", lambda token: {**real_env(token), "GIT_CONFIG_COUNT": "4"})
+    monkeypatch.setattr(clone_module, "git_env", lambda token, **kw: {**real_env(token, **kw), "GIT_CONFIG_COUNT": "4"})
     clone = ReviewClone(tmp_path / "clone", f"file://{bare}", "develop", "tok")
     await clone.refresh()
     # Make the next fetch's auto maintenance run gc: the gc strategy (git's default is heuristic),
@@ -704,3 +704,91 @@ async def test_push_patch_without_an_author_and_no_host_identity_does_nothing(tm
     with pytest.raises(CloneError, match=r"^git\.cleave_attribution is off, and the host's git has no user\.email$"):
         await push_as_host(clone, tmp_path, head, patch)
     assert git("rev-parse", "feature/pr7", cwd=bare) == head and not (tmp_path / "push").exists()
+
+
+GITLAB_URL = "https://gitlab.example.com/team/sub/example-repo.git"
+
+def recording_runner(monkeypatch, calls):
+    async def fake(argv, **kwargs):
+        calls.append((argv, kwargs["env"]))
+        out = "a" * 40 + "\n" if "rev-parse" in argv else ""
+        return CommandResult(returncode=0, stdout=out, stderr="", timed_out=False)
+    monkeypatch.setattr("orchestrator.reviewer.clone.run_command", fake)
+
+def gitlab_clone(tmp_path):
+    return ReviewClone(tmp_path / "clone", GITLAB_URL, "develop", "tok", git_user="oauth2",
+                       pr_ref=clone_module.gitlab_pr_ref)
+
+async def test_gitlab_clone_auth_host(tmp_path, monkeypatch):
+    # No https host can be faked end to end, so the URL and env every git call gets are asserted.
+    calls = []
+    recording_runner(monkeypatch, calls)
+    clone = gitlab_clone(tmp_path)
+    await clone.refresh()
+    await clone.fetch_pr_head(12)
+    await clone.fetch_branch("feature/x")
+    assert calls
+    for argv, env in calls:
+        assert "tok" not in " ".join(argv)
+        assert env["GIT_CONFIG_KEY_1"] == "http.https://gitlab.example.com/.extraheader"
+        assert base64.b64decode(env["GIT_CONFIG_VALUE_1"].split()[-1]) == b"oauth2:tok"
+    assert any(GITLAB_URL in argv and argv[1] == "clone" for argv, _ in calls)
+
+async def test_gitlab_clone_sync_and_push_use_the_gitlab_auth(tmp_path, monkeypatch):
+    calls = []
+    recording_runner(monkeypatch, calls)
+    clone = gitlab_clone(tmp_path)
+    (clone.path / ".git").mkdir(parents=True)
+    await clone.refresh()   # an existing clone: _sync_origin_url and a fetch
+    assert any("set-url" in argv and GITLAB_URL in argv for argv, _ in calls)
+    assert all(env["GIT_CONFIG_KEY_1"] == "http.https://gitlab.example.com/.extraheader" for _, env in calls)
+
+async def test_gitlab_fetch_pr_head_ref(tmp_path, monkeypatch):
+    calls = []
+    recording_runner(monkeypatch, calls)
+    await gitlab_clone(tmp_path).fetch_pr_head(12)
+    fetch = next(argv for argv, _ in calls if "fetch" in argv)
+    assert fetch[-1] == "+refs/merge-requests/12/head:refs/heads/pr-review/12"
+
+async def test_gitlab_clone_nested_group(tmp_path, monkeypatch):
+    calls = []
+    recording_runner(monkeypatch, calls)
+    clone = gitlab_clone(tmp_path)
+    await clone.refresh()
+    argv, env = next(c for c in calls if c[0][1] == "clone")
+    assert argv[argv.index("--single-branch") + 1] == GITLAB_URL
+    assert env["GIT_CONFIG_KEY_1"] == "http.https://gitlab.example.com/.extraheader"
+
+async def test_job_clone_keeps_the_user_and_ref(tmp_path, pr7):
+    bare, _, _ = pr7
+    clone = ReviewClone(tmp_path / "clone", f"file://{bare}", "develop", "tok", git_user="oauth2")
+    assert clone._git_user == "oauth2"
+
+async def test_github_defaults_unchanged(tmp_path, monkeypatch):
+    calls = []
+    recording_runner(monkeypatch, calls)
+    clone = ReviewClone(tmp_path / "clone", github_clone_url("acme-org", "acme-app"), "develop", "tok")
+    await clone.refresh()
+    await clone.fetch_pr_head(7)
+    fetch = next(argv for argv, _ in calls if "fetch" in argv and "origin" in argv and "pull" in argv[-1])
+    assert fetch[-1] == "+refs/pull/7/head:refs/heads/pr-review/7"
+    for _, env in calls:
+        assert env["GIT_CONFIG_KEY_1"] == "http.https://github.com/.extraheader"
+        assert base64.b64decode(env["GIT_CONFIG_VALUE_1"].split()[-1]) == b"x-access-token:tok"
+
+async def test_diff_is_the_same_whatever_the_diff_config(tmp_path, origin):
+    from orchestrator.reviewer.anchors import anchor_map
+    bare, work = origin
+    base = git("rev-parse", "HEAD", cwd=work)
+    (work / "café").mkdir()
+    (work / "café" / "ñ.kt").write_text("a\nb\n")
+    git("add", ".", cwd=work)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "x", cwd=work)
+    git("push", "origin", "HEAD:develop", cwd=work)
+    head = git("rev-parse", "HEAD", cwd=work)
+    clone = await refreshed(tmp_path, bare)
+    git("config", "diff.noprefix", "true", cwd=clone.path)
+    git("config", "diff.mnemonicPrefix", "true", cwd=clone.path)
+    git("config", "core.quotepath", "true", cwd=clone.path)
+    assert anchor_map(await clone.diff(base, head, "-U3")) == {"café/ñ.kt": {1: "added", 2: "added"}}
+    assert (await clone.diff(base, head, "--numstat")).split("\t")[:2] == ["2", "0"]

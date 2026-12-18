@@ -14,6 +14,7 @@ from health.validators import CLAUDE_ENV_KEYS
 from integrations.llm.claude_code_adapter import CLIError, QuotaExhaustedError
 from orchestrator.reviewer.board import FIX_KINDS
 from orchestrator.reviewer.commands import NO_HOST_GIT_ENV
+from orchestrator.reviewer.forge_words import forge_name, pr_ref
 from orchestrator.reviewer.prepare import JobPaths
 
 SESSION_TOOLS = "Read,Grep,Glob,Write,Edit,Bash,Agent,Skill"
@@ -190,14 +191,21 @@ def settings_json(secret_paths: list[Path], clone_dir: Path, paths: JobPaths, ki
     }
 
 
-def review_prompt(doc: str, prepare_section: str, number: int, paths: JobPaths, sharded_section: str = "") -> str:
+def _doc_where(copy: bool) -> str:
+    """Where the session finds the process document: the repo's base branch checkout, or the copy Prepare put in the
+    run directory (a document file beside the repo's YAML)."""
+    return "(a copy in the run directory)" if copy else "(in the current directory, the repo's base branch)"
+
+
+def review_prompt(doc: str, prepare_section: str, number: int, paths: JobPaths, sharded_section: str = "",
+                  doc_copy: bool = False) -> str:
     """sharded_section: the document's section for a PR too large for one context, followed in place of the steps
     after Prepare; "" = the steps after Prepare."""
     where = (f'This PR is large: follow the section "{sharded_section}" of {doc} instead of the steps after '
              f'"{prepare_section}".' if sharded_section else "Start with the first step after that section.")
     return (
         f"{_PREAMBLE}\n"
-        f"Follow the review process in {doc} (in the current directory, the repo's base branch) for PR #{number}.\n"
+        f"Follow the review process in {doc} {_doc_where(doc_copy)} for PR {pr_ref(number)}.\n"
         f'Its section "{prepare_section}" is already done. Its artifacts are in {paths.run_dir}: meta.env (HEAD, '
         "BASE, FILES, CHANGED, MB, WT), pr_body.md, existing_comments.md, threads.json, ticket.json, "
         "prior_comments.md, checks.json, and whatever the repo's own preparation steps wrote. The PR head is "
@@ -223,7 +231,7 @@ def review_prompt(doc: str, prepare_section: str, number: int, paths: JobPaths, 
 def recheck_prompt(doc: str, recheck_section: str, number: int, paths: JobPaths, head: str, me: str) -> str:
     return (
         f"{_PREAMBLE}\n"
-        f'Follow the section "{recheck_section}" of {doc} for PR #{number}. The threads are in '
+        f'Follow the section "{recheck_section}" of {doc} for PR {pr_ref(number)}. The threads are in '
         f"{paths.run_dir}/threads.json: the section's own step that fetches them is done. The PR head is checked "
         f"out at {paths.worktree}; the local branch pr-review/{number} points at it. Keep only the threads whose "
         f"turn is {me}. Write the replies plan to {paths.replies_plan} instead of showing replies; never put "
@@ -236,10 +244,10 @@ def recheck_prompt(doc: str, recheck_section: str, number: int, paths: JobPaths,
     )
 
 
-def address_prompt(doc: str, number: int, paths: JobPaths, me: str, instruction: str) -> str:
+def address_prompt(doc: str, number: int, paths: JobPaths, me: str, instruction: str, doc_copy: bool = False) -> str:
     return (
         f"{_PREAMBLE}\n"
-        f"Follow {doc} (in the current directory, the repo's base branch) for PR #{number}, whose author is {me}.\n"
+        f"Follow {doc} {_doc_where(doc_copy)} for PR {pr_ref(number)}, whose author is {me}.\n"
         f"Its step that fetches the threads is done: they are in {paths.run_dir}/threads.json. Its step that picks "
         f"where to fix is done: the PR branch is checked out at {paths.worktree}. Make every fix there with the "
         "Write and Edit tools and commit nothing. You cannot delete or rename a file, and nothing can be built or "
@@ -258,14 +266,15 @@ def address_prompt(doc: str, number: int, paths: JobPaths, me: str, instruction:
     )
 
 
-def findings_prompt(doc: str, number: int, paths: JobPaths, me: str, instruction: str) -> str:
+def findings_prompt(doc: str, number: int, paths: JobPaths, me: str, instruction: str,
+                    doc_copy: bool = False) -> str:
     """A findings job's prompt: the address document's process, with the confirmed findings of the operator's
     self-review (findings.json, written by Prepare) in place of the threads, and verdicts.json in place of the
-    replies plan."""
+    replies plan. It names the current forge (forge_words)."""
     return (
         f"{_PREAMBLE}\n"
-        f"Follow {doc} (in the current directory, the repo's base branch) for PR #{number}, whose author is {me}. "
-        "Its comments are not GitHub threads: they are the findings of a review of this PR, in "
+        f"Follow {doc} {_doc_where(doc_copy)} for PR {pr_ref(number)}, whose author is {me}. "
+        f"Its comments are not {forge_name()} threads: they are the findings of a review of this PR, in "
         f"{paths.run_dir}/findings.json (n, severity, title, path, line, body). Treat each finding as a reviewer's "
         "comment: weigh it and fix it as the document says. Skip its steps that fetch threads, reply, resolve, show "
         f"or post. The PR branch is checked out at {paths.worktree}: make every fix there with the Write and Edit "

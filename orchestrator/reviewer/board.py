@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from orchestrator.reviewer.models import BoardRow, BoardSnapshot, PRDetails
+from orchestrator.reviewer.models import BoardRow, BoardSnapshot, PRDetails, SnapshotPR
 
 JOB_ACTIONS = frozenset({"review", "recheck"})
 # The author-side turns an address job takes, in a repo with process.address_doc.
@@ -62,6 +62,15 @@ def _changes(number: int, turns: list[dict], against: set[str]) -> list[TurnChan
     return list(changes.values())
 
 
+def _avatars(pr: SnapshotPR) -> dict[str, str]:
+    """The avatar URL of each login, as the snapshot gives them (GitLab's readiness does); an entry that is not two
+    strings is left out (a status command's snapshot may carry any field), and {} without them."""
+    avatars = pr.extra.get("avatars")
+    if not isinstance(avatars, dict):
+        return {}
+    return {login: url for login, url in avatars.items() if isinstance(login, str) and isinstance(url, str)}
+
+
 def _thread_turns(turns: list[dict]) -> list[dict]:
     """My turns that name threads: a re-check of a posted reply waits for a change among these."""
     return [t for t in turns if t["threads"]]
@@ -117,6 +126,7 @@ def build_board(
             last_change=now if changed else prev.last_change,
             # A row stored before this field starts from its last change.
             thread_turns_change=now if threads_changed else (prev.thread_turns_change or prev.last_change),
+            avatars=_avatars(pr),  # a new picture is no change of the PR's
         )
         new_turns += _changes(pr.number, my_turns, set(prev.my_actions) if prev else set())
     gone_turns: list[TurnChange] = []

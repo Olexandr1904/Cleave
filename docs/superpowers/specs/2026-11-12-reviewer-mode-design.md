@@ -635,6 +635,8 @@ and they silently stay at defaults, `config/config_loader.py:168-178`). Paths in
 
 ## Adding a GitLab repo later
 
+Superseded by [the GitLab reviewer design](2026-12-17-gitlab-reviewer-design.md) (built-in kinds `gitlab`, not `rule`).
+
 What a repo on a GitLab forge needs, none of it in the core:
 - a **GitLab forge reader**: login, MR details, the operator's approvals and notes, the MR head ref
   (`+merge-requests/N/head`), approve;

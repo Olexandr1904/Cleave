@@ -9,6 +9,7 @@ from integrations.base.notifier import Button
 from orchestrator.reviewer.messages import (
     address_message, findings_message, fix_buttons, message_parts, recheck_message, review_buttons, review_message,
     run_review_buttons, split_message)
+from orchestrator.reviewer.forge_words import forge_texts
 from orchestrator.reviewer.report import parse_report
 from orchestrator.tg_i18n import UKRAINIAN, telegram_language
 from orchestrator.tg_live import Linked
@@ -358,3 +359,32 @@ def test_run_review_buttons_offer_comment_for_a_question_alone():
     assert run_review_buttons("j1", run("red"), own_pr=False) == [COMMENT, APPROVE, CHANGES]
     assert run_review_buttons("j1", run("preexisting"), own_pr=False) == [APPROVE, CHANGES]
     assert run_review_buttons("j1", run("preexisting", "question", dropped=[2]), own_pr=False) == [APPROVE, CHANGES]
+    assert run_review_buttons("j1", run("question"), own_pr=False, forge="GitLab") == [COMMENT, APPROVE]
+    assert run_review_buttons("j1", run("preexisting"), own_pr=False, forge="GitLab") == [APPROVE]
+
+
+def test_github_buttons_unchanged():
+    with forge_texts("GitHub"):
+        assert review_buttons("j1", "REQUEST_CHANGES") == [CHANGES, COMMENT, APPROVE]
+    assert review_buttons("j1", "REQUEST_CHANGES", forge="GitHub") == [CHANGES, COMMENT, APPROVE]
+    assert "Suggested: REQUEST_CHANGES — crash" in review()
+
+
+def test_gitlab_buttons_no_request_changes():
+    assert review_buttons("j1", "APPROVE", forge="GitLab") == [APPROVE, COMMENT]
+    with forge_texts("GitLab"):
+        assert review_buttons("j1", "COMMENT") == [COMMENT, APPROVE]
+        assert review_buttons("j1", "COMMENT", postable=False) == [APPROVE]
+        assert review_buttons("j1", "COMMENT", own_pr=True) == [COMMENT]
+
+
+def test_gitlab_suggested_request_changes_offers_comment():
+    assert review_buttons("j1", "REQUEST_CHANGES", forge="GitLab") == [COMMENT, APPROVE]
+    # Comment stands in for the request for changes even without a postable finding: it posts the Summary.
+    assert review_buttons("j1", "REQUEST_CHANGES", postable=False, forge="GitLab") == [COMMENT, APPROVE]
+    assert review_buttons("j1", "APPROVE", postable=False, forge="GitLab") == [APPROVE]
+    with forge_texts("GitLab"):
+        line = review().splitlines()[2]
+    assert line == "Suggested: request changes (GitLab: posted as comments) — crash on an empty server response"
+    with forge_texts("GitLab"), telegram_language("uk"):
+        assert "запросити зміни (GitLab: буде" in review().splitlines()[2]

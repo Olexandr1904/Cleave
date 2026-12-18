@@ -7,6 +7,20 @@ export const EVENTS = [
   ['COMMENT', 'Comment'], ['APPROVE', 'Approve'], ['REQUEST_CHANGES', 'Request changes'],
 ];
 
+// The events a post may carry on `forge`: GitLab has no request-changes review (messages.py review_buttons offers
+// none there either).
+export const eventsFor = forge => (forge === 'GitLab'
+  ? EVENTS.filter(([value]) => value !== 'REQUEST_CHANGES') : EVENTS);
+
+// The event a picker checks: `wanted` when `forge` offers it, else Comment.
+export const offeredEvent = (wanted, forge) => (eventsFor(forge).some(([value]) => value === wanted)
+  ? wanted : 'COMMENT');
+
+// The report's suggested event as a picker names it: on GitLab a request for changes is posted as comments (as the
+// Telegram message says).
+export const suggestedText = (event, forge) => (forge === 'GitLab' && event === 'REQUEST_CHANGES'
+  ? `${event} (GitLab: posted as comments)` : event);
+
 const isOpen = (states, n) => !states || states[n] !== 'posted';
 
 // Whether the detail has a drafted reply not posted yet that is not a findings fix's (its verdicts job has none to

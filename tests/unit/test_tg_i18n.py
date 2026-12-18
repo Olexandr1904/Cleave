@@ -168,12 +168,19 @@ def _kept(template: str) -> Counter:
                    + [f"#{n}" for n in re.findall(r"\d+", plain)])
 
 
+# A Ukrainian placeholder its English leaves out: the English says "the forge token", the Ukrainian names the
+# forge ("the {forge} token"), so tr() is given forge= (actions._FORGE_FAILING).
+_UKRAINIAN_ONLY_FIELDS = {
+    "The forge token is failing (see the dashboard): nothing posted.": Counter({("forge", ""): 1}),
+}
+
+
 def test_catalogue_keeps_quotes_emoji_digits_and_placeholders():
     bad = []
     for key, value in TEXTS.items():
         if not value.strip():
             bad.append((key, "empty"))
-        if _fields(key) != _fields(value):
+        if _fields(key) + _UKRAINIAN_ONLY_FIELDS.get(key, Counter()) != _fields(value):
             bad.append((key, "placeholders"))
         missing = _kept(key) - _kept(value)
         if missing:

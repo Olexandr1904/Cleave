@@ -57,6 +57,11 @@ def test_check_command():
     assert check(C("post", (1, 2)), posted={2}) == "#2 is already posted at this head. Nothing was done."
     assert check(C("draft", (3,))) == "#3 is not a dropped number. Nothing was done."
     assert check(C("post", (), "REQUEST_CHANGES", no_summary=True)).startswith("Nothing to post")
+    assert check(C("post", ())).startswith("Nothing to post")
+    # On GitLab a comment of the Summary alone is a note: Comment stands in for a request for changes there.
+    on_gitlab = lambda cmd: check_command(cmd, "review", report, [], set(), set(), forge="GitLab")
+    assert on_gitlab(C("post", ())) == C("post", ())
+    assert on_gitlab(C("post", (), no_summary=True)).startswith("Nothing to post")
     assert check(C("post_replies", (1,))).startswith("This is a review message")
     assert check_command(C("post", (1,)), "recheck", None, [{"n": 1, "body": "x"}], set(), set()).startswith(
         "This is a re-check message")
@@ -137,6 +142,10 @@ def test_describe_and_retry():
     assert describe(C("post", (1, 2, 4), "APPROVE"), HEAD) == "post 1 2 4 + APPROVE at 26c4929c5"
     assert describe(C("post", (), "APPROVE", no_summary=True), HEAD) == "APPROVE without a body at 26c4929c5"
     assert retry_text((3, 4), "APPROVE") == "post 3 4 approve" and retry_text((3,), "COMMENT") == "post 3"
+    # No numbers left (GitLab's approval alone): the event-only reply.
+    assert retry_text((), "APPROVE", no_summary=True) == "approve no summary"
+    assert parse_reply("approve no summary anyway") == C("post", (), "APPROVE", no_summary=True, anyway=True)
+    assert retry_text((), "APPROVE", no_summary=True, anyway=True) == "approve no summary anyway"
 
 
 @pytest.mark.parametrize("event, flags", [

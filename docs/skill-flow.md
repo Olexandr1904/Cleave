@@ -378,7 +378,7 @@ The status line is the first line of the skill's report, and the `Gates:` line g
 | `Tracker: move to In Review failed: TimeoutError`, `Tracker: "PR opened" comment failed: TimeoutError` | one line per write that failed, with the error's class; the move's line names the status of `tracker.jira.statuses.in_review` on Jira, and `in_review` itself on Trello |
 | `Tracker: the writes were cut by a restart; check the ticket` | a restart cut the writes (below) |
 | `Next: reviewer mode takes the PR from here; its turns come to the reviewer chat.` | reviewer mode is on for the repo |
-| `Cleave answers no review comments on this PR.` | reviewer mode is off for the repo (always on GitLab: reviewer mode is GitHub only) |
+| `Cleave answers no review comments on this PR.` | reviewer mode is off for the repo |
 | last line `Make the failed tracker writes by hand: Cleave does not try them again.` | a write failed |
 | last line `Check the ticket and make only the write that is missing: Cleave does not try them again.` | a restart cut the writes: any of them may have landed, and making both again would repeat the ones that did |
 

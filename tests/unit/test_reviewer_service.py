@@ -14,6 +14,7 @@ from orchestrator.reviewer import service as service_module
 from orchestrator.reviewer.chat import ReviewerChat
 from orchestrator.reviewer.clone import CloneError, ReviewClone
 from orchestrator.reviewer.db import connect
+from orchestrator.reviewer.forge import ReviewersAsked, ReviewersRemoved
 from orchestrator.reviewer.forge_github import ForgeError
 from orchestrator.reviewer.models import (
     Anchor, BoardRow, BoardSnapshot, Check, JobRun, MergeState, Post, PRDetails, RepoState, SnapshotPR, Turn,
@@ -51,6 +52,7 @@ class FakeReadiness:
 
 class FakeForge:
     """`states`: a PR's state on GitHub ("open" when not given), or the error reading it raises."""
+    name = "GitHub"
     def __init__(self, details): self.d, self.states, self.read = details, {}, []
     async def open_prs(self): return {n: "t" for n in self.d}
     async def pr_full(self, n):
@@ -89,8 +91,9 @@ def ctx(tmp_path, readiness, forge, clone=None, repo="app"):
     return RepoContext("acme", repo, CFG, clone or FakeClone(tmp_path / repo), readiness, forge)
 
 def untouchable_ctx(repo, touched):
-    parts = (Untouchable(name, touched) for name in ("clone", "readiness", "forge"))
-    return RepoContext("acme", repo, CFG, *parts)
+    clone, readiness, forge = (Untouchable(name, touched) for name in ("clone", "readiness", "forge"))
+    forge.name = "GitHub"  # the forge's name in texts: configuration, not a read
+    return RepoContext("acme", repo, CFG, clone, readiness, forge)
 
 class EndsRound(FakeReadiness):
     """Sets `stop` while its repo is polled: run() finishes that round, then returns."""
@@ -146,6 +149,28 @@ async def test_poll_builds_board_and_queues_review(tmp_path):
     assert (s.status, s.reason, s.failures, s.first_poll_done) == ("ok", "", 0, True)
     assert (s.last_poll_at, s.last_ok_at) == (rig.t.isoformat(), rig.t.isoformat())
     assert s.next_poll_at == (rig.t + timedelta(seconds=300)).isoformat()
+
+class LockSeeing(FakeReadiness):
+    """Records whether the clone's lock was held when the board was read."""
+    def __init__(self, snapshot, clone): super().__init__(snapshot); self.clone, self.held = clone, []
+    async def board(self, clone_dir):
+        self.held.append(self.clone.lock.locked())
+        return await super().board(clone_dir)
+
+class GitLabForge(FakeForge):
+    name = "GitLab"
+
+@pytest.mark.parametrize("forge_class, held", [(FakeForge, True), (GitLabForge, False)])
+async def test_poll_reads_the_board_in_the_clone_only_on_github(tmp_path, forge_class, held):
+    """GitHub's board comes from the repo's command, run from the review clone; GitLab's reads only its API, so
+    the poll does not hold the clone (a job's Prepare or a post waits on it) for those reads."""
+    clone = FakeClone(tmp_path / "app")
+    readiness = LockSeeing(review_snap(), clone)
+    c = ctx(tmp_path, readiness, forge_class({1: det(1)}), clone=clone)
+    rig = Rig(tmp_path, c)
+    await rig.service.poll(c)
+    assert readiness.held == [held]
+    assert 1 in rig.store.board("acme/app") and rig.state().status == "ok"
 
 async def test_a_pr_titled_with_a_comparison_mark_is_reviewed_like_any(tmp_path):
     c = ctx(tmp_path, FakeReadiness(review_snap()),
@@ -399,6 +424,33 @@ async def test_events(tmp_path):
         ("reviewer_poll_failed", "acme", {**scope, "reason": "exit 3: boom"}),
     ]
 
+async def test_a_gitlab_repos_events_write_its_mr_with_a_bang(tmp_path):
+    bus = EventBus()
+    r, forge = review_pr()
+    forge.name = "GitLab"
+    c = ctx(tmp_path, r, forge)
+    rig = Rig(tmp_path, c, bus=bus)
+    await rig.service.poll(c)
+    rig.t = T0 + timedelta(minutes=31)
+    await rig.service.poll(c)
+    assert [e.message for e in reversed(bus.recent()) if e.event_type != "reviewer_poll"] == [
+        "acme/app !1: your turn — review", "acme/app !1: review job queued"]
+
+
+async def test_the_dashboards_errors_write_a_gitlab_mr_with_a_bang(tmp_path):
+    r, forge = review_pr()
+    forge.name = "GitLab"
+    c = ctx(tmp_path, r, forge)
+    rig = Rig(tmp_path, c)
+    await rig.service.poll(c)
+    with pytest.raises(LookupError, match="^no PR !9 on the acme/app board$"):
+        await rig.service.pr_move("acme/app", 9, "ready")
+    with pytest.raises(LookupError, match="^no PR !9 in acme/app$"):
+        rig.service.detail("acme/app", 9)
+    with pytest.raises(LookupError, match="^no PR #9 in gone/repo$"):  # a repo no longer reviewed: GitHub's
+        rig.service.detail("gone/repo", 9)
+
+
 async def test_overview(tmp_path):
     c = ctx(tmp_path, *review_pr())
     rig = Rig(tmp_path, c)
@@ -414,6 +466,15 @@ async def test_overview(tmp_path):
     assert repo["skipped"] == set()
     rig.service.skip("acme/app", 1)
     assert rig.service.overview()[0]["skipped"] == {1}
+
+
+def test_overview_names_each_repos_forge(tmp_path):
+    gitlab = FakeForge({})
+    gitlab.name = "GitLab"
+    rig = Rig(tmp_path, ctx(tmp_path, FakeReadiness(snap()), FakeForge({})),
+              ctx(tmp_path, FakeReadiness(snap()), gitlab, repo="web"))
+    assert [(repo["scope"], repo["forge"]) for repo in rig.service.overview()] == [
+        ("acme/app", "GitHub"), ("acme/web", "GitLab")]
 
 # --- Fix round 1 ---
 
@@ -1294,6 +1355,36 @@ def test_why_not_fixable(cfg, changes, why):
     assert _why_not_fixable(cfg, fix_row(**changes)) == why
 
 
+@pytest.mark.parametrize("turns, why", [
+    ([{"action": "address_review", "threads": []}], "no thread turn"),
+    ([{"action": "address_review", "threads": []}, {"action": "answer_threads", "threads": ["T1"]}], ""),
+    ([{"action": "answer_threads", "threads": ["T1"]}], ""),
+])
+def test_why_not_fixable_without_review_bodies(turns, why):
+    """GitLab has no review bodies: a turn that names no thread leaves Fix now's job nothing to answer."""
+    assert _why_not_fixable(ADDR_CFG, fix_row(my_turns=turns), review_bodies=False) == why
+
+
+@pytest.mark.parametrize("forge_class, jobs, fixable", [(FakeForge, [("address", f"{A}:")], {1}),
+                                                        (GitLabForge, [], set())])
+async def test_requested_changes_alone_start_no_fix_on_gitlab(tmp_path, forge_class, jobs, fixable):
+    """A reviewer's requested changes with no thread waiting on me: on GitHub the job answers the review body; on
+    GitLab neither the poll nor Fix now starts one. The board keeps the turn."""
+    mine = snap(spr(1, [Turn("octo", "address_review", reviewer="carol")], author="octo"))
+    c = RepoContext("acme", "app", ADDR_CFG, FakeClone(tmp_path / "app"), FakeReadiness(mine),
+                    forge_class({1: det(1, author="octo", requested=())}))
+    rig = Rig(tmp_path, c)
+    await rig.service.poll(c)
+    rig.t = T0 + timedelta(minutes=31)
+    await rig.service.poll(c)
+    assert [(j.kind, j.key) for j in rig.store.jobs("acme/app")] == jobs
+    assert rig.store.board("acme/app")[1].my_actions == ["address_review"]
+    assert rig.service.overview()[0]["fixable"] == fixable
+    if not fixable:
+        with pytest.raises(ValueError, match="^not fixable: no thread turn$"):
+            rig.service.address_now("acme/app", 1)
+
+
 def address_ctx(tmp_path, cfg):
     turns = [Turn("octo", "answer_threads", ("T2",)), Turn("octo", "resolve_threads", ("T1",))]
     return RepoContext("acme", "app", cfg, FakeClone(tmp_path / "app"),
@@ -1621,10 +1712,10 @@ class MovesForge(FakeForge):
 
 
 async def moves_rig(tmp_path, *turns, fail=None, failing=None, methods=("merge", "squash", "rebase"), state=CLEAN,
-                    state_fail=None):
+                    state_fail=None, forge_class=None):
     """My PR #1 on the board with my `turns` (a request_review turn by default)."""
-    forge = MovesForge({1: det(1, author="octo", requested=())}, fail=fail, methods=methods, state=state,
-                       state_fail=state_fail)
+    forge = (forge_class or MovesForge)({1: det(1, author="octo", requested=())}, fail=fail, methods=methods,
+                                        state=state, state_fail=state_fail)
     c = ctx(tmp_path, FakeReadiness(snap(spr(1, turns or [Turn("octo", "request_review")], author="octo"))), forge)
     keys = failing if failing is not None else set()
     rig = Rig(tmp_path, c, failing=lambda key: key in keys)
@@ -1763,6 +1854,48 @@ async def test_pr_move_refused_while_the_forge_credential_fails(tmp_path):
     assert await rig.service.pr_move("acme/app", 1, "request_review", reviewers=["rev1"]) == (
         "refused", "The GitHub token of acme/app is failing (see the dashboard): nothing was done.")
     assert forge.calls == []
+
+
+async def test_a_gitlab_repos_moves_name_gitlab_and_write_its_mr_with_a_bang(tmp_path):
+    failing = set()
+    rig, _, forge = await moves_rig(tmp_path, Turn("octo", "finish_draft"), failing=failing)
+    forge.name = "GitLab"
+    assert await rig.service.pr_move("acme/app", 1, "request_review", reviewers=["x"]) == (
+        "refused", "The board no longer shows this move for !1: refresh it.")
+    assert await rig.service.pr_move("acme/app", 1, "ready") == ("done", "!1 is ready for review.")
+    forge.fail = ForgeError("GitLab 422")
+    assert await rig.service.pr_move("acme/app", 1, "ready") == ("failed", "GitLab refused it (GitLab 422).")
+    forge.fail = ForgeError("ReadTimeout", unavailable=True)
+    assert await rig.service.pr_move("acme/app", 1, "ready") == (
+        "unverified", "GitLab did not answer: check !1 on GitLab before trying again.")
+    failing.add("forge:acme/app")
+    assert await rig.service.pr_move("acme/app", 1, "ready") == (
+        "refused", "The GitLab token of acme/app is failing (see the dashboard): nothing was done.")
+
+
+async def test_a_gitlab_repos_merge_refusals_name_gitlab(tmp_path):
+    rig, _, forge = await moves_rig(tmp_path, Turn("octo", "merge"), Turn("octo", "request_review"),
+                                    fail=ForgeError("GitLab 405"), state=dataclasses.replace(CLEAN, status="DIRTY"))
+    forge.name = "GitLab"
+    assert await rig.service.pr_move("acme/app", 1, "merge", method="merge", head=A[:9]) == (
+        "failed", "GitLab refused the merge: !1 has conflicts with develop.")
+    forge.fail = ForgeError("GitLab 409")
+    assert await rig.service.pr_move("acme/app", 1, "merge", method="merge", head=A[:9]) == (
+        "failed", "The PR's head moved on GitLab: refresh the board.")
+    assert await rig.service.pr_move("acme/app", 1, "request_review", reviewers=["bad login"]) == (
+        "refused", "Not a GitLab login: bad login")
+
+
+async def test_a_gitlab_repos_poll_lines_write_its_mr_with_a_bang(tmp_path):
+    merge = snap(spr(2, [Turn("octo", "merge")], author="octo"))
+    r, forge = FakeReadiness(snap(spr(2, [], author="octo"))), FakeForge({2: det(2, author="octo", requested=())})
+    forge.name = "GitLab"
+    c = ctx(tmp_path, r, forge)
+    rig = Rig(tmp_path, c)
+    await rig.service.poll(c)
+    r.snapshot = merge
+    await rig.service.poll(c)
+    assert rig.lines == ["[acme/app] !2: your turn — merge · u2"]
 
 
 async def test_review_candidates_and_merge_options(tmp_path):
@@ -1911,3 +2044,212 @@ async def test_a_refused_merge_with_no_checks_points_to_re_run_ci(tmp_path):
     rig, _, forge = await moves_rig(tmp_path, Turn("octo", "merge"), state=NO_CHECKS, fail=ForgeError("GitHub 405"))
     state, text = await rig.service.pr_move("acme/app", 1, "merge", method="merge", head=A[:9])
     assert (state, text.endswith("Re-run CI on its card starts them.")) == ("failed", True)
+
+class GitLabMovesForge(MovesForge):
+    """MovesForge as a GitLab repo's: Re-run CI is its rerun_ci, and request_reviewers answers whom it asked again
+    (the asked logins among the MR's `reviewers`, which GitLab removes and adds back) and `shown`: who GitLab shows
+    after the request when that is not who was asked and who was there, else None."""
+    name = "GitLab"
+    def __init__(self, *args, shown=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.shown, self.reviewers = shown, set()
+    async def rerun_ci(self, n, head):
+        await self._write("rerun_ci", n, head)
+        return "Retried the failed jobs of pipeline 31."
+    async def request_reviewers(self, n, logins):
+        await self._write("request_reviewers", n, logins)
+        return ReviewersAsked(again=tuple(login for login in logins if login in self.reviewers),
+                              shown=None if self.shown is None else tuple(self.shown))
+
+
+# A GitLab MR's merge state: its head pipeline failed; and no pipeline ran on its head.
+PIPELINE_FAILED = dataclasses.replace(CLEAN, status="BLOCKED", review="", checks=(Check("test", "failed", "failed"),),
+                                      detail="ci_must_pass")
+NO_PIPELINE = dataclasses.replace(PIPELINE_FAILED, checks=None)
+
+
+async def test_gitlab_rerun_ci_offered_on_fix_checks(tmp_path):
+    rig, c, forge = await moves_rig(tmp_path, Turn("octo", "fix_checks"), state=PIPELINE_FAILED,
+                                    forge_class=GitLabMovesForge)
+    assert rig.store.board("acme/app")[1].no_checks is True
+    assert forge.reads == [1]
+    assert await rig.service.pr_move("acme/app", 1, "rerun_ci", head=A[:9]) == (
+        "done", "Retried the failed jobs of pipeline 31.")
+    assert forge.calls == [("rerun_ci", 1, A)]  # the row's full head: GitLab checks it again
+    assert rig.service._seconds_to_due(c, rig.t) == 0
+
+
+@pytest.mark.parametrize("turn, state, offered", [
+    ("fix_checks", NO_PIPELINE, True),
+    ("fix_checks", dataclasses.replace(PIPELINE_FAILED, checks=(Check("test", "passed", "success"),)), False),
+    ("fix_checks", dataclasses.replace(NO_PIPELINE, head_sha="b" * 40), False),  # a newer head than the board's
+    ("merge", NO_PIPELINE, False),  # GitHub's rule: a GitLab merge turn never offers it
+])
+async def test_gitlab_rerun_ci_needs_fix_checks_and_a_failed_or_missing_pipeline(tmp_path, turn, state, offered):
+    rig, _, _ = await moves_rig(tmp_path, Turn("octo", turn), state=state, forge_class=GitLabMovesForge)
+    assert rig.store.board("acme/app")[1].no_checks is offered
+    assert (await rig.service.pr_move("acme/app", 1, "rerun_ci", head=A[:9]))[0] == (
+        "done" if offered else "refused")
+
+
+async def test_github_rerun_ci_never_reads_a_fix_checks_turn(tmp_path):
+    rig, _, forge = await moves_rig(tmp_path, Turn("octo", "fix_checks"), state=NO_CHECKS)
+    assert forge.reads == [] and rig.store.board("acme/app")[1].no_checks is False
+
+
+@pytest.mark.parametrize("head, error, answer", [
+    ("b" * 9, None, ("refused", "The PR's head moved since the board showed it: refresh it.")),
+    (A[:6], None, ("refused", "The PR's head moved since the board showed it: refresh it.")),
+    (A[:9], ForgeError("head moved"), ("refused", "The PR's head moved on GitLab: refresh the board.")),
+    (A[:9], ForgeError("pipeline not failed"),
+     ("refused", "The pipeline of !1's head did not fail: nothing started. Refresh the board.")),
+    (A[:9], ForgeError("GitLab 403"), ("failed", "GitLab refused it (GitLab 403).")),
+    (A[:9], ForgeError("ReadTimeout", unavailable=True),
+     ("unverified", "GitLab did not answer: check !1 on GitLab before trying again.")),
+])
+async def test_gitlab_rerun_ci_refused_or_unanswered(tmp_path, head, error, answer):
+    rig, c, forge = await moves_rig(tmp_path, Turn("octo", "fix_checks"), state=PIPELINE_FAILED,
+                                    forge_class=GitLabMovesForge, fail=error)
+    assert await rig.service.pr_move("acme/app", 1, "rerun_ci", head=head) == answer
+    assert forge.calls == ([("rerun_ci", 1, A)] if error else [])
+    assert rig.service._seconds_to_due(c, rig.t) > 0
+
+
+async def test_gitlab_move_refused_when_token_failing(tmp_path):
+    failing = set()
+    rig, _, forge = await moves_rig(tmp_path, Turn("octo", "fix_checks"), state=PIPELINE_FAILED, failing=failing,
+                                    forge_class=GitLabMovesForge)
+    failing.add("forge:acme/app")
+    assert await rig.service.pr_move("acme/app", 1, "rerun_ci", head=A[:9]) == (
+        "refused", "The GitLab token of acme/app is failing (see the dashboard): nothing was done.")
+    assert forge.calls == []
+
+
+@pytest.mark.parametrize("shown, text", [
+    (None, "Asked rev1, first.last to review !1."),  # GitLab shows who was asked and who was there
+    (["first.last"], "GitLab shows reviewers: first.last on !1 (asked rev1, first.last)."),  # one per MR: replaced
+    ([], "GitLab shows reviewers: none on !1 (asked rev1, first.last)."),
+])
+async def test_gitlab_request_review_reports_readback(tmp_path, shown, text):
+    rig, c, forge = await moves_rig(tmp_path, forge_class=GitLabMovesForge)
+    forge.shown = shown
+    assert await rig.service.pr_move("acme/app", 1, "request_review", reviewers=["rev1", "first.last"]) == (
+        "done", text)
+    assert forge.calls == [("request_reviewers", 1, ["rev1", "first.last"])]
+    assert rig.service._seconds_to_due(c, rig.t) == 0
+
+
+@pytest.mark.parametrize("reviewers, text", [
+    (["rev1"], "Asked rev1 again on !1 (GitLab: removed and re-added as reviewer)."),
+    (["rev1", "rev2"], "Asked rev1, rev2 again on !1 (GitLab: removed and re-added as reviewers)."),
+    (["rev3", "rev1"], "Asked rev3 to review !1 and rev1 again (GitLab: removed and re-added as reviewer)."),
+    (["rev3"], "Asked rev3 to review !1."),
+])
+async def test_gitlab_rerequest_says_the_reviewer_was_removed_and_added_back(tmp_path, reviewers, text):
+    """Re-request asks the reviewers who asked for changes (the row's request_review turns name them) again, which
+    GitLab does by removing and adding them back: the answer says so."""
+    turns = [Turn("octo", "request_review", (), "rev1"), Turn("octo", "request_review", (), "rev2")]
+    rig, _, forge = await moves_rig(tmp_path, *turns, forge_class=GitLabMovesForge)
+    forge.reviewers = {"rev1", "rev2"}
+    assert await rig.service.pr_move("acme/app", 1, "request_review", reviewers=reviewers) == ("done", text)
+    assert forge.calls == [("request_reviewers", 1, reviewers)]
+
+
+async def test_gitlab_request_review_says_again_as_gitlab_did_it(tmp_path):
+    """Whom GitLab asked again is whom it removed and added back: the asked logins among the MR's reviewers, not
+    the row's re-request turns."""
+    rig, _, forge = await moves_rig(tmp_path, forge_class=GitLabMovesForge)  # no re-request turn
+    forge.reviewers = {"rev1"}
+    assert await rig.service.pr_move("acme/app", 1, "request_review", reviewers=["rev1"]) == (
+        "done", "Asked rev1 again on !1 (GitLab: removed and re-added as reviewer).")
+    rig, _, forge = await moves_rig(tmp_path / "2", Turn("octo", "request_review", (), "rev1"),
+                                    forge_class=GitLabMovesForge)  # rev1 asked for changes, is no reviewer now
+    assert await rig.service.pr_move("acme/app", 1, "request_review", reviewers=["rev1"]) == (
+        "done", "Asked rev1 to review !1.")
+
+
+async def test_github_rerequest_text_unchanged(tmp_path):
+    rig, _, _ = await moves_rig(tmp_path, Turn("octo", "request_review", (), "rev1"))
+    assert await rig.service.pr_move("acme/app", 1, "request_review", reviewers=["rev1"]) == (
+        "done", "Asked rev1 to review #1.")
+
+
+async def test_a_gitlab_rerequest_refused_after_the_removal_names_who_was_removed(tmp_path):
+    """The re-request removed the reviewer, then GitLab refused adding them back: said so, and the board catches up."""
+    removed = ReviewersRemoved("GitLab 422", ["rev1"], status=422)
+    rig, c, forge = await moves_rig(tmp_path, forge_class=GitLabMovesForge, fail=removed)
+    assert await rig.service.pr_move("acme/app", 1, "request_review", reviewers=["rev1"]) == (
+        "failed", "GitLab removed rev1 from !1's reviewers but refused adding them back (GitLab 422): add them on "
+                  "GitLab.")
+    assert forge.calls == [("request_reviewers", 1, ["rev1"])]
+    assert rig.service._seconds_to_due(c, rig.t) == 0
+
+
+async def test_a_second_gitlab_rerun_ci_before_a_poll_is_refused(tmp_path):
+    """The first press started CI: the row no longer offers Re-run CI until a poll reads the pipeline again."""
+    rig, c, forge = await moves_rig(tmp_path, Turn("octo", "fix_checks"), state=NO_PIPELINE,
+                                    forge_class=GitLabMovesForge)
+    assert (await rig.service.pr_move("acme/app", 1, "rerun_ci", head=A[:9]))[0] == "done"
+    assert await rig.service.pr_move("acme/app", 1, "rerun_ci", head=A[:9]) == (
+        "refused", "The board no longer shows this move for !1: refresh it.")
+    assert len(forge.calls) == 1
+    forge.state = dataclasses.replace(NO_PIPELINE, checks=(Check("test", "pending", "running"),))
+    rig.t += timedelta(minutes=10)
+    await rig.service.poll(c)
+    assert rig.store.board("acme/app")[1].no_checks is False
+
+
+@pytest.mark.parametrize("login, gitlab, github", [
+    ("first.last", "", "Not a GitHub login: first.last"),  # GitLab usernames take dots and underscores
+    ("under_score", "", "Not a GitHub login: under_score"),
+    ("-dash", "Not a GitLab login: -dash", "Not a GitHub login: -dash"),
+    ("bad login", "Not a GitLab login: bad login", "Not a GitHub login: bad login"),
+])
+async def test_the_login_rule_is_the_forges(tmp_path, login, gitlab, github):
+    rig, _, _ = await moves_rig(tmp_path, forge_class=GitLabMovesForge)
+    assert await rig.service.pr_move("acme/app", 1, "request_review", reviewers=[login]) == (
+        ("refused", gitlab) if gitlab else ("done", f"Asked {login} to review !1."))
+    rig, _, _ = await moves_rig(tmp_path / "github")
+    assert await rig.service.pr_move("acme/app", 1, "request_review", reviewers=[login]) == ("refused", github)
+
+
+async def test_a_gitlab_merge_has_no_rebase(tmp_path):
+    rig, _, forge = await moves_rig(tmp_path, Turn("octo", "merge"), methods=("merge", "squash"),
+                                    forge_class=GitLabMovesForge)
+    assert await rig.service.pr_move("acme/app", 1, "merge", method="rebase", head=A[:9]) == (
+        "refused", "Not a merge method: rebase")
+    assert forge.calls == []
+    assert await rig.service.pr_move("acme/app", 1, "merge", method="squash", head=A[:9]) == (
+        "done", "Merged !1 (squash).")
+    assert forge.calls == [("merge", 1, A, "squash")]
+
+
+async def test_a_refused_gitlab_merge_with_no_pipeline_points_to_re_run_ci(tmp_path):
+    rig, _, _ = await moves_rig(tmp_path, Turn("octo", "merge"), state=NO_PIPELINE, fail=ForgeError("GitLab 405"),
+                                forge_class=GitLabMovesForge)
+    assert await rig.service.pr_move("acme/app", 1, "merge", method="merge", head=A[:9]) == (
+        "failed", "GitLab refused the merge: no pipeline ran on aaaaaaaaa, and develop needs one to pass: Re-run CI "
+                  "on its card starts one.")
+
+
+async def test_a_refused_gitlab_merge_with_no_pipeline_it_does_not_wait_for_blames_no_pipeline(tmp_path):
+    checking = dataclasses.replace(NO_PIPELINE, status="UNKNOWN", detail="checking")
+    rig, _, _ = await moves_rig(tmp_path, Turn("octo", "merge"), state=checking, fail=ForgeError("GitLab 405"),
+                                forge_class=GitLabMovesForge)
+    assert await rig.service.pr_move("acme/app", 1, "merge", method="merge", head=A[:9]) == (
+        "failed", "GitLab refused the merge: GitLab is still working out whether !1 can merge: try again in a minute.")
+
+
+async def test_gitlab_merge_options(tmp_path):
+    rig, _, _ = await moves_rig(tmp_path, methods=("squash",), forge_class=GitLabMovesForge)
+    assert await rig.service.merge_options("acme/app") == {"methods": ["squash"], "default": "squash"}
+
+
+async def test_poll_doc_file_never_doc_missing(tmp_path):
+    process = ProcessPartConfig(doc="", doc_file="process.md")
+    process.doc_path = str(tmp_path / "process.md")
+    cfg = dataclasses.replace(CFG, process=process)
+    c = RepoContext("acme", "app", cfg, FakeClone(tmp_path / "app", doc=False), *review_pr())
+    rig = Rig(tmp_path, c)
+    await rig.service.poll(c)
+    assert rig.state().status == "ok" and rig.lines == []

@@ -1,0 +1,98 @@
+# tests/unit/test_reviewer_anchors.py
+from __future__ import annotations
+from orchestrator.reviewer.anchors import anchor_map, old_line, place
+
+DIFF = """diff --git a/app/A.kt b/app/A.kt
+index 111..222 100644
+--- a/app/A.kt
++++ b/app/A.kt
+@@ -10,4 +10,5 @@ fun f() {
+ ctx10
+-gone
++new11
++new12
+ ctx13
+ ctx14
+diff --git a/app/Gone.kt b/app/Gone.kt
+deleted file mode 100644
+index 333..000
+--- a/app/Gone.kt
++++ /dev/null
+@@ -1,2 +0,0 @@
+-a
+-b
+"""
+
+RENAME = """diff --git a/old/B.kt b/new/B.kt
+similarity index 80%
+rename from old/B.kt
+rename to new/B.kt
+index 111..222 100644
+--- a/old/B.kt
++++ b/new/B.kt
+@@ -3,3 +3,3 @@
+ c3
+-x
++y
+ c5
+"""
+
+
+def test_anchor_map_added_and_context():
+    assert anchor_map(DIFF) == {
+        "app/A.kt": {10: "context", 11: "added", 12: "added", 13: "context", 14: "context"},
+    }
+
+
+def test_anchor_map_rename():
+    assert anchor_map(RENAME) == {"new/B.kt": {3: "context", 4: "added", 5: "context"}}
+
+
+def test_place_inline():
+    amap = anchor_map(DIFF)
+    assert place("app/A.kt", 11, amap) == ("inline", 11)
+
+
+def test_place_moved_within_5():
+    amap = {"f": {10: "added", 20: "added"}}
+    assert place("f", 13, amap) == ("moved", 10)
+    assert place("f", 15, amap) == ("moved", 10)   # a tie goes to the lower
+    assert place("f", 16, amap) == ("moved", 20)
+
+
+def test_place_body_far():
+    amap = {"f": {10: "added"}}
+    assert place("f", 16, amap) == ("body", None)
+    assert place("f", None, amap) == ("body", None)
+    assert place("other", 10, amap) == ("body", None)
+
+
+def test_old_line_of_context():
+    assert old_line(DIFF, "app/A.kt", 13) == 12
+    assert old_line(DIFF, "app/A.kt", 10) == 10
+    assert old_line(DIFF, "app/A.kt", 11) is None   # added: no old side
+    assert old_line(RENAME, "new/B.kt", 5) == 5
+    assert old_line(DIFF, "app/Nope.kt", 1) is None
+
+
+def test_line_separators_inside_a_line_are_not_breaks():
+    diff = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n a\n+b\x0c c d\r e\n d\n"
+    assert anchor_map(diff) == {"f": {1: "context", 2: "added", 3: "context"}}
+    assert old_line(diff, "f", 3) == 2
+
+
+def test_hunk_without_counts():
+    diff = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-x\n+y\n"
+    assert anchor_map(diff) == {"f": {1: "added"}}
+
+
+def test_no_newline_marker_and_two_hunks():
+    diff = ("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n\\ No newline at end of file\n"
+            "@@ -10 +10,2 @@\n z\n+n\n")
+    assert anchor_map(diff) == {"f": {1: "context", 2: "added", 10: "context", 11: "added"}}
+    assert old_line(diff, "f", 10) == 10
+
+
+def test_binary_file_has_no_lines():
+    diff = "diff --git a/i.png b/i.png\nindex 1..2 100644\nBinary files a/i.png and b/i.png differ\n"
+    assert anchor_map(diff) == {}

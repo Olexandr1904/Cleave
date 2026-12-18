@@ -22,6 +22,7 @@ from orchestrator.reviewer.posting import Posting, PostOutcome, validate_plan
 from orchestrator.reviewer.readiness import ReadinessError
 from orchestrator.reviewer.service import RepoContext
 from orchestrator.reviewer.store import ReviewerStore
+from tests.unit.poster_run import scripted_run
 from tests.unit.test_reviewer_poster_output import RESULTS, STEPS
 from tests.unit.test_reviewer_posting import (
     ALLOWED,
@@ -103,7 +104,7 @@ class Poster:
             await asyncio.sleep(self.dry_wait)
         (self.on_confirm if confirm else self.on_dry)()
         result = (self.confirm if confirm else self.dry).next()
-        return result if isinstance(result, CommandResult) else CommandResult(0, result, "", False)
+        return scripted_run(result, replies=True, confirm=confirm)
 
 
 class Readiness:
@@ -125,8 +126,12 @@ class Readiness:
 
 
 class Forge:
+    name = "GitHub"
     def __init__(self, log, heads, state):
         self.log, self.heads, self.state = log, Script(*heads), state
+
+    def pr_url(self, number):
+        return f"https://github.com/acme-org/acme-app/pull/{number}"
 
     async def pr_full(self, number):
         self.log.append("pr_full")

@@ -810,6 +810,11 @@ def _parse_reviewer_section(
             raise ConfigError(
                 f"Invalid fields in 'reviewer.{name}': {e}", file_path=file_path, field=f"reviewer.{name}",
             ) from e
+        # The dataclass defaults are GitHub's; an omitted value takes the repo's forge's.
+        if "kind" not in part and name != "process" and vcs.provider == "gitlab":
+            parts[name].kind = "gitlab"
+        if name == "process" and "address_protected" not in part and vcs.provider == "gitlab":
+            parts[name].address_protected = [".gitlab-ci.yml", ".gitlab/**"]
     try:
         reviewer = ReviewerConfig(**raw, **parts)
     except TypeError as e:
@@ -822,8 +827,10 @@ def _parse_reviewer_section(
     def fail(message: str, field_name: str) -> ConfigError:
         return ConfigError(message, file_path=file_path, field=field_name)
 
-    if vcs.provider != "github":
-        raise fail("reviewer mode supports only GitHub repos in this version", "reviewer")
+    if vcs.provider not in ("github", "gitlab"):
+        raise fail("reviewer mode supports only GitHub and GitLab repos", "reviewer")
+    forge = "GitLab" if vcs.provider == "gitlab" else "GitHub"
+    built_in = "gitlab" if vcs.provider == "gitlab" else "command"
     for name, least in (("poll_interval_seconds", 60), ("quiet_minutes", 0), ("max_files_auto", 1)):
         value = getattr(reviewer, name)
         # bool is an int subclass; `true` is never a count.
@@ -832,28 +839,49 @@ def _parse_reviewer_section(
             raise fail(f"{field_name} must be an integer of at least {least}", field_name)
     for part_name in ("readiness", "poster"):
         kind = parts[part_name].kind
-        if kind != "command":
+        if kind not in ("command", "gitlab"):
             raise fail(f"reviewer.{part_name}.kind '{kind}' is not built in this version", f"reviewer.{part_name}.kind")
+        if kind != built_in:
+            raise fail(f"reviewer.{part_name}.kind '{kind}' is not available on {forge}", f"reviewer.{part_name}.kind")
 
     readiness, process, poster = parts["readiness"], parts["process"], parts["poster"]
     required = [
-        ("readiness", "status_command", readiness.status_command),
-        ("readiness", "threads_command", readiness.threads_command),
-        ("process", "doc", process.doc),
         ("process", "run_dir", process.run_dir),
         ("process", "replies_plan", process.replies_plan),
         ("process", "worktree_dir", process.worktree_dir),
-        ("poster", "review_command", poster.review_command),
-        ("poster", "replies_command", poster.replies_command),
-        ("poster", "dry_run_flag", poster.dry_run_flag),
-        ("poster", "confirm_flag", poster.confirm_flag),
     ]
+    # The command fields belong to the `command` kind; a built-in kind has none.
+    if readiness.kind == "command":
+        required += [("readiness", "status_command", readiness.status_command),
+                     ("readiness", "threads_command", readiness.threads_command)]
+    if poster.kind == "command":
+        required += [("poster", "review_command", poster.review_command),
+                     ("poster", "replies_command", poster.replies_command),
+                     ("poster", "dry_run_flag", poster.dry_run_flag),
+                     ("poster", "confirm_flag", poster.confirm_flag)]
     for part_name, name, value in required:
         if not value:
             raise fail(f"reviewer.{part_name}.{name} is required", f"reviewer.{part_name}.{name}")
-    for name in ("doc", "run_dir", "replies_plan", "worktree_dir", "address_doc", "sharded_section"):
+    for name in ("doc", "doc_file", "run_dir", "replies_plan", "worktree_dir", "address_doc", "address_doc_file",
+                 "sharded_section"):
         if not isinstance(getattr(process, name), str):
             raise fail(f"reviewer.process.{name} must be a string", f"reviewer.process.{name}")
+    if bool(process.doc) == bool(process.doc_file):
+        raise fail("reviewer.process needs exactly one of doc and doc_file", "reviewer.process")
+    if process.address_doc and process.address_doc_file:
+        raise fail("reviewer.process needs at most one of address_doc and address_doc_file", "reviewer.process")
+    # A file beside the repo's YAML, as skill_flow.environment_file is.
+    for name in ("doc_file", "address_doc_file"):
+        value = getattr(process, name)
+        if not value:
+            continue
+        field_name = f"reviewer.process.{name}"
+        if not _repo_relative(value):
+            raise fail(f"{field_name} must be a path beside the repo's YAML, without '..' (got {value!r})", field_name)
+        path = (Path(file_path).parent / value).absolute()
+        if not path.is_file():
+            raise fail(f"{field_name} names no file: {value}", field_name)
+        setattr(process, name.replace("_file", "_path"), str(path))
     count = process.sharded_min_files
     if not isinstance(count, int) or isinstance(count, bool) or count < 1:
         raise fail("reviewer.process.sharded_min_files must be an integer of at least 1",
@@ -864,12 +892,13 @@ def _parse_reviewer_section(
             raise fail(f"{field_name} must be a list of strings", field_name)
         return value
 
-    commands = {
-        "reviewer.readiness.status_command": check_command(readiness.status_command, "reviewer.readiness.status_command"),
-        "reviewer.readiness.threads_command": check_command(readiness.threads_command, "reviewer.readiness.threads_command"),
-        "reviewer.poster.review_command": check_command(poster.review_command, "reviewer.poster.review_command"),
-        "reviewer.poster.replies_command": check_command(poster.replies_command, "reviewer.poster.replies_command"),
-    }
+    commands = {}
+    if readiness.kind == "command":
+        for name in ("status_command", "threads_command"):
+            commands[f"reviewer.readiness.{name}"] = check_command(getattr(readiness, name), f"reviewer.readiness.{name}")
+    if poster.kind == "command":
+        for name in ("review_command", "replies_command"):
+            commands[f"reviewer.poster.{name}"] = check_command(getattr(poster, name), f"reviewer.poster.{name}")
     if not isinstance(process.prepare_steps, list):
         raise fail("reviewer.process.prepare_steps must be a list of lists of strings", "reviewer.process.prepare_steps")
     for i, step in enumerate(process.prepare_steps):
@@ -942,6 +971,9 @@ def _parse_reviewer_section(
         if hit := _untrusted_use(expanded, patterns, cd_counts=with_token):
             i, name = hit
             raise fail(f"{field_name} runs {command[i]!r} from inside {where[name]}", field_name)
+
+    if poster.kind != "command":
+        return reviewer
 
     # Cleave fills these on every post; the ledger is how a post never lands twice.
     for field_name, required in (("reviewer.poster.review_command", ("report", "ledger", "event")),

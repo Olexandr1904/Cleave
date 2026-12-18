@@ -1,20 +1,21 @@
 """GitHub reads for the reviews board, review jobs and posting: open PRs, PR details, whether a login has
-reviewed, the full PR, its comments, its reviews and one review's comments; the one approve call; and the board's
-moves on a PR: request reviewers (and who to ask), mark ready, merge (and the methods the repo allows, and what
-blocks a merge), and an empty commit that starts the PR's checks again."""
+reviewed, the full PR, its comments, its reviews and one review's comments, and the post check of a review post;
+the one approve call; and the board's moves on a PR: request reviewers (and who to ask), mark ready, merge (and the
+methods the repo allows, and what blocks a merge), and an empty commit that starts the PR's checks again."""
 from __future__ import annotations
 
-import re
 from urllib.parse import quote
 
-import httpx
-
 from integrations.github.github_adapter import GitHubAdapter
-from orchestrator.reviewer.models import Check, ForgeReview, MergeState, PRComments, PRDetails, PRFull
+# ForgeError re-exported: callers import it here.
+from orchestrator.reviewer.forge import ForgeError, ReviewCheck, forge_error, forge_write, normal_body, same_login
+from orchestrator.reviewer.models import Check, DryRunPlan, ForgeReview, MergeState, PRComments, PRDetails, PRFull
+
+# The state of the review a post with each event lands.
+EVENT_STATE = {"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}
 
 _PAGE = 100
 _MAX_PAGES = 100
-_STATUS = re.compile(r"→ (\d{3})")
 _MERGE_METHODS = (("merge", "allow_merge_commit"), ("squash", "allow_squash_merge"), ("rebase", "allow_rebase_merge"))
 _MAX_CANDIDATES = 10
 # The review comments of earlier PRs on a PR's files: the last commits of each file, and of the PRs they came from
@@ -70,31 +71,6 @@ def _check(node: dict) -> Check:
     return Check(name, state, word.lower().replace("_", " "))
 
 
-class ForgeError(Exception):
-    """A failed GitHub read, as its HTTP status ("GitHub 404") or the exception's class. unavailable: GitHub
-    answered 5xx or was not reached (a timeout or a connection error), so the read may succeed later."""
-
-    def __init__(self, text: str, unavailable: bool = False) -> None:
-        super().__init__(text)
-        self.unavailable = unavailable
-
-
-# GitHub not reached, or no answer from it: httpx's timeouts and network errors, and the builtin ones should any
-# get past httpx.
-_UNREACHED = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError, TimeoutError, ConnectionError)
-
-
-def _forge_error(e: Exception) -> ForgeError:
-    # Never the response body: it is GitHub's text, not ours, and may echo request data.
-    if isinstance(e, httpx.HTTPStatusError):
-        status = e.response.status_code
-    elif isinstance(e, RuntimeError) and (m := _STATUS.search(str(e))):
-        status = int(m.group(1))
-    else:
-        return ForgeError(type(e).__name__, unavailable=isinstance(e, _UNREACHED))
-    return ForgeError(f"GitHub {status}", unavailable=status >= 500)
-
-
 def _login(item: dict) -> str:
     # The user is null when the account was deleted; GitHub shows it as "ghost".
     return (item.get("user") or {"login": "ghost"})["login"]
@@ -107,17 +83,25 @@ def _review(r: dict) -> ForgeReview:
 
 
 class GitHubForgeReader:
+    name = "GitHub"
+
     def __init__(self, adapter: GitHubAdapter) -> None:
         self._adapter = adapter
         # One entry per PR (per PR and login), valid while its updated_at stamp matches.
         self._details: dict[int, tuple[str, PRDetails]] = {}
         self._reviewed: dict[tuple[int, str], tuple[str, bool]] = {}
 
+    def pr_url(self, number: int) -> str:
+        return f"https://github.com/{self._adapter._owner}/{self._adapter._repo}/pull/{number}"
+
+    def commit_url(self, sha: str) -> str:
+        return f"https://github.com/{self._adapter._owner}/{self._adapter._repo}/commit/{sha}"
+
     async def _get(self, path: str, **kwargs) -> dict | list:
         try:
             return await self._adapter._request("GET", path, **kwargs)
         except Exception as e:
-            raise _forge_error(e) from None
+            raise forge_error("GitHub", e) from None
 
     async def _all_pages(self, path: str, **params) -> list:
         items: list = []
@@ -241,6 +225,41 @@ class GitHubForgeReader:
         return [{"path": c["path"], "line": c.get("line") or c.get("original_line"), "body": c["body"]}
                 for c in comments]
 
+    async def check_review(self, number: int, me: str, before: set[int], plan: DryRunPlan, event: str,
+                           head: str) -> ReviewCheck:
+        """One read of a review post's post-condition: the operator's reviews GitHub lists that were not there before
+        the confirm run (`before`), oldest first, and what differs from the plan. A batch landed when GitHub shows
+        it: a new review by me at the head in the planned state, the batches in the order the tool posts them. A
+        ForgeError is raised."""
+        new = sorted((r for r in await self.reviews(number) if same_login(r.login, me) and r.id not in before),
+                     key=lambda r: r.id)
+        why = await self._differs(number, new, plan, event, head)
+        state = EVENT_STATE[event]
+        shown = [r for r in new if r.commit_id == head and r.state == state][:plan.reviews]
+        return ReviewCheck(why=why, landed=tuple((i, r.url) for i, r in enumerate(shown, 1)),
+                           ids=tuple(r.id for r in shown), new=bool(new))
+
+    async def _differs(self, number: int, new: list[ForgeReview], plan: DryRunPlan, event: str,
+                       head: str) -> str | None:
+        if not new:
+            return "GitHub shows no new review"
+        if len(new) != plan.reviews:
+            return f"GitHub shows {len(new)} new review(s), not {plan.reviews}"
+        state = EVENT_STATE[event]
+        for r in new:
+            if r.state != state:
+                return f"a new review is {r.state[:60]}, not {state}"
+            if r.commit_id != head:
+                return f"a new review is for commit {r.commit_id[:9]}"
+        comments = 0
+        for r in new:  # read only once the rest holds
+            comments += len(await self.review_comments(number, r.id))
+        if comments != plan.comments:
+            return f"GitHub shows {comments} comment(s), not {plan.comments}"
+        if normal_body(new[0].body) != normal_body(plan.first_body):
+            return "the first new review's body is not the planned one"
+        return None
+
     async def approve(self, number: int, head: str) -> ForgeReview:
         """Approve the PR at `head` with exactly one POST, never retried.
 
@@ -258,24 +277,15 @@ class GitHubForgeReader:
         except Exception as e:
             # Never the message: it may echo request data.
             raise ForgeError(type(e).__name__, unavailable=True) from None
-        raise ForgeError(f"GitHub {response.status_code}", unavailable=response.status_code >= 500)
+        raise ForgeError(f"GitHub {response.status_code}", unavailable=response.status_code >= 500,
+                         status=response.status_code)
 
     async def _write(self, method: str, path: str, body: dict) -> dict:
         """One write, never retried (a retry after a timeout could notify twice, or answer a merge for another), and
         GitHub's answer ({} when it is not a JSON object): ForgeError("GitHub <status>") when GitHub refuses it,
         unavailable when it may have landed (no answer, a 5xx)."""
-        try:
-            response = await self._adapter._client.request(method, f"{self._adapter._repo_path}{path}", json=body)
-        except Exception as e:
-            # Never the message: it may echo request data.
-            raise ForgeError(type(e).__name__, unavailable=True) from None
-        if not response.is_success:
-            raise ForgeError(f"GitHub {response.status_code}", unavailable=response.status_code >= 500)
-        try:
-            answer = response.json()
-        except ValueError:
-            return {}
-        return answer if isinstance(answer, dict) else {}
+        return await forge_write(self._adapter._client, "GitHub", method, f"{self._adapter._repo_path}{path}",
+                                 json=body)
 
     async def request_reviewers(self, number: int, logins: list[str]) -> None:
         """Ask `logins` to review the PR (again, for one who reviewed before)."""
@@ -290,11 +300,12 @@ class GitHubForgeReader:
         try:
             await self._adapter.mark_ready(number)
         except RuntimeError as e:
-            if _STATUS.search(str(e)):
-                raise _forge_error(e) from None
-            raise ForgeError("GitHub GraphQL error") from None  # GitHub's text is not ours to show
+            error = forge_error("GitHub", e)
+            if error.status is None:
+                raise ForgeError("GitHub GraphQL error") from None  # GitHub's text is not ours to show
+            raise error from None
         except Exception as e:
-            raise _forge_error(e) from None
+            raise forge_error("GitHub", e) from None
 
     async def merge_state(self, number: int) -> MergeState:
         """What GitHub says of merging the PR (MergeState): one GraphQL read. ForgeError when GitHub refuses it or
@@ -303,7 +314,7 @@ class GitHubForgeReader:
         try:
             answer = await self._adapter._graphql_request(_MERGE_STATE_QUERY, variables)
         except Exception as e:
-            raise _forge_error(e) from None
+            raise forge_error("GitHub", e) from None
         pr = (((answer.get("data") or {}).get("repository") or {}).get("pullRequest")
               if not answer.get("errors") else None)
         if not pr:
@@ -353,7 +364,7 @@ class GitHubForgeReader:
         try:
             answer = await self._adapter._graphql_request(_CANDIDATES_QUERY, variables)
         except Exception as e:
-            raise _forge_error(e) from None
+            raise forge_error("GitHub", e) from None
         if answer.get("errors") or not answer.get("data"):
             raise ForgeError("GitHub GraphQL error")
         pr = (answer["data"].get("repository") or {}).get("pullRequest") or {}

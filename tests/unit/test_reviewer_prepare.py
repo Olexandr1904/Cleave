@@ -12,8 +12,9 @@ from orchestrator.reviewer.commands import CommandResult, base_env
 from orchestrator.reviewer.db import connect
 from orchestrator.reviewer.forge_github import ForgeError
 from orchestrator.reviewer.models import Check, Job, JobRun, MergeState, PRComments, PRFull
+from orchestrator.reviewer.forge_words import forge_texts
 from orchestrator.reviewer.prepare import (
-    JobPaths, PrepareError, existing_comments_md, job_paths, meta_env, prepare, section_hash, section_text,
+    JobPaths, PrepareError, _numstat, existing_comments_md, job_paths, meta_env, prepare, section_hash, section_text,
     ticket_json,
 )
 from orchestrator.reviewer.readiness import ReadinessError
@@ -72,6 +73,7 @@ def pr_full(head, state="open"):
                   state, head, "develop", 20, 10, 14)
 
 class FakeForge:
+    name = "GitHub"
     def __init__(self, pr):
         self.pr, self.error, self.extra_error, self.prior_paths = pr, None, None, None
     async def pr_full(self, number):
@@ -656,3 +658,122 @@ def test_meta_env_quotes_for_the_shell():
     text = meta_env("a" * 40, "x;touch /tmp/p", 1, 2, "b" * 40, Path("/w/PR 7"))
     assert "BASE='x;touch /tmp/p'\n" in text and "WT='/w/PR 7'\n" in text
     assert "BASE=task/parent\n" in meta_env("a" * 40, "task/parent", 1, 2, "b" * 40, Path("/w"))
+
+
+# The process document as a file beside the repo's YAML.
+def use_doc_file(world, tmp_path, text=PROCESS, address_text=None):
+    doc = tmp_path / "cfg" / "process.md"
+    doc.parent.mkdir(exist_ok=True)
+    doc.write_text(text)
+    fields = {"doc": "", "doc_file": "process.md"}
+    process = dataclasses.replace(world.ctx.cfg.process, **fields)
+    process.doc_path = str(doc)
+    if address_text is not None:
+        address = tmp_path / "cfg" / "address.md"
+        address.write_text(address_text)
+        process = dataclasses.replace(process, address_doc="", address_doc_file="address.md")
+        process.doc_path, process.address_doc_path = str(doc), str(address)
+    world.ctx.cfg = dataclasses.replace(world.ctx.cfg, process=process)
+    return doc
+
+async def test_prepare_copies_doc_file(world, origin, tmp_path):
+    doc = use_doc_file(world, tmp_path)
+    (origin.work / DOC).unlink()   # the repo no longer has the document: the file is used alone
+    git("rm", "-q", DOC, cwd=origin.work)
+    commit(origin.work, "drop the doc")
+    git("push", "-q", "origin", "HEAD:develop", cwd=origin.work)
+    await world.prepare()
+    assert (world.paths.run_dir / "process_doc.md").read_text() == PROCESS
+    assert world.store.prepare_hash(world.ctx.scope) == section_hash(section_text(PROCESS, "Prepare"))
+    changed = PROCESS.replace("python3 tools/anchors.py", "python3 tools/anchors.py --added")
+    doc.write_text(changed)
+    assert (await world.prepare()).drift is True
+    assert (world.paths.run_dir / "process_doc.md").read_text() == changed
+
+async def test_doc_file_deleted_after_load_fails_the_job(world, tmp_path):
+    doc = use_doc_file(world, tmp_path)
+    doc.unlink()
+    assert await outcome(world) == ("failed", "the process document file is missing: process.md")
+
+async def test_doc_file_not_utf8_fails_the_job_as_unreadable(world, tmp_path):
+    doc = use_doc_file(world, tmp_path)
+    doc.write_bytes(b"# Review process\n\xff\xfe\n")
+    assert await outcome(world) == ("failed", "the process document file is unreadable: process.md")
+
+async def test_address_doc_file_copied(world, tmp_path):
+    use_doc_file(world, tmp_path, address_text="# Address\n")
+    world.job = dataclasses.replace(world.job, kind="address")
+    await world.prepare()
+    assert (world.paths.run_dir / "address_doc.md").read_text() == "# Address\n"
+
+async def test_a_review_does_not_copy_the_address_doc(world, tmp_path):
+    use_doc_file(world, tmp_path, address_text="# Address\n")
+    await world.prepare()
+    assert not (world.paths.run_dir / "address_doc.md").exists()
+
+
+async def test_github_prepare_writes_no_anchors(world, origin, monkeypatch):
+    """GitHub's tools anchor from the repo's own maps: Prepare runs no diff for them and writes none."""
+    diffs = []
+    diff = ReviewClone.diff
+
+    async def recorded(self, *args):
+        diffs.append(args)
+        return await diff(self, *args)
+    monkeypatch.setattr(ReviewClone, "diff", recorded)
+    world.script.write_text("#!/bin/sh\ntrue\n")  # the repo's step writes no anchors.json either
+    await world.prepare()
+    assert diffs == []
+    assert not (world.paths.run_dir / "anchors.json").exists()
+    assert not (world.paths.job_dir / "anchors.prepared.json").exists()
+
+
+async def test_prepare_writes_anchors_both_places(world, origin):
+    world.forge.name = "GitLab"
+    await world.prepare()
+    expected = {"feature.txt": {"1": "added"}}
+    # The run's copy is the repo step's here (it writes the same name); the job copy's is Cleave's, under a name
+    # the job copy reserves. Prepare leaves posting/ alone: posting makes it with its base report.
+    prepared = world.paths.job_dir / "anchors.prepared.json"
+    assert json.loads(prepared.read_text()) == expected
+    assert not (world.paths.job_dir / "posting").exists()
+    world.script.write_text("#!/bin/sh\ntrue\n")
+    await world.prepare()
+    assert json.loads((world.paths.run_dir / "anchors.json").read_text()) == expected
+
+
+async def test_github_meta_env_is_from_the_forge(world, origin):
+    await world.prepare()
+    assert "FILES=14\nCHANGED=30\n" in (world.paths.run_dir / "meta.env").read_text()
+
+
+async def test_gitlab_meta_env_from_numstat(world, origin):
+    world.forge.name = "GitLab"
+    await world.prepare()
+    assert "FILES=1\nCHANGED=1\n" in (world.paths.run_dir / "meta.env").read_text()
+
+
+def test_numstat_breaks_lines_at_newlines_only(tmp_path):
+    """With core.quotepath=false (the review clone's diff) git prints a path's bytes above 0x7F as they are: a
+    U+2028 in a name is no line break."""
+    repo = tmp_path / "repo"
+    git("init", "-b", "develop", str(repo))
+    (repo / "a.txt").write_text("a\n")
+    commit(repo, "base")
+    (repo / "a.txt").write_text("b\n")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "a\u2028b.md").write_text("x\ny\n")
+    commit(repo, "change")
+    text = git("-c", "core.quotepath=false", "diff", "--numstat", "HEAD~1..HEAD", cwd=repo) + "\n"
+    assert "docs/a\u2028b.md" in text
+    assert _numstat(text) == (2, 4)
+    assert _numstat("") == (0, 0)
+
+
+async def test_gitlab_prior_comments_write_an_mr_as_gitlab_does(world):
+    """On GitLab "#1653" is issue 1653: the model cites an earlier MR as this file writes it."""
+    world.forge.name = "GitLab"
+    with forge_texts("GitLab"):  # as the runner runs Prepare: in the repo's forge block
+        await world.prepare()
+    lines = (world.paths.run_dir / "prior_comments.md").read_text().splitlines()
+    assert (lines[0], lines[3]) == ("## PR !1653: Week page", "## PR !1600: Old")

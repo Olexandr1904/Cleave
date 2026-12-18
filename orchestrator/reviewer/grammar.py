@@ -14,6 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from orchestrator.reviewer.board import FIX_KINDS
+from orchestrator.reviewer.forge_words import GITHUB, GITLAB
 from orchestrator.reviewer.lines import _spaced
 from orchestrator.reviewer.report import CONFIRMED, POSTED_BY_DEFAULT, Report
 from orchestrator.tg_i18n import tr
@@ -158,11 +159,14 @@ def check_command(
     replies: list[dict],
     posted: set[int],
     drafted: set[int],
+    *,
+    forge: str = GITHUB,
 ) -> ReplyCommand | str:
     """The command with "all confirmed" expanded into numbers (with `questions`, a review button's, the questions
     too), or why nothing is done. An address message takes a
     re-check's commands on its replies plan, and push, diff and again; a findings message takes push, diff and again
-    only; "fix" works on a review message (the service decides whether it is a fixable self-review)."""
+    only; "fix" works on a review message (the service decides whether it is a fixable self-review). On GitLab
+    (`forge`) a comment may post the Summary alone, a note: Comment stands in for a request for changes there."""
     if cmd.action == "fix":
         if kind != "review":
             return tr('"fix" works on the message of a self-review of your own PR. Nothing was done.')
@@ -227,7 +231,8 @@ def check_command(
             if n in drafted:
                 return tr('#{n} is drafted already: reply "text {n}". Nothing was done.', n=n)
     if cmd.action == "post" and not cmd.numbers and (
-        cmd.event == "COMMENT" or (cmd.event == "REQUEST_CHANGES" and cmd.no_summary)
+        (cmd.event == "COMMENT" and (forge != GITLAB or cmd.no_summary))
+        or (cmd.event == "REQUEST_CHANGES" and cmd.no_summary)
     ):
         return tr("Nothing to post: name numbers or keep the Summary. Nothing was done.")
     return cmd
@@ -266,8 +271,10 @@ def describe(cmd: ReplyCommand, head: str) -> str:
 
 
 def retry_text(numbers: Iterable[int], event: str, *, no_summary: bool = False, anyway: bool = False) -> str:
-    """The reply that posts `numbers` with `event` and the flags, in the grammar's own words."""
-    words = ["post", *map(str, numbers)]
+    """The reply that posts `numbers` with `event` and the flags, in the grammar's own words; with no numbers, the
+    event-only reply ("approve no summary")."""
+    numbers = list(numbers)
+    words = ["post", *map(str, numbers)] if numbers else []
     if event in _RETRY_EVENT:
         words.append(_RETRY_EVENT[event])
     words += ["no summary"] * no_summary + ["anyway"] * anyway

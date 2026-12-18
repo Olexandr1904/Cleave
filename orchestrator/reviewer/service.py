@@ -15,16 +15,24 @@ from config.schemas import ReviewerConfig
 from orchestrator.reviewer.board import ADDRESS_ACTIONS, FIX_KINDS, build_board
 from orchestrator.reviewer.clone import CloneError
 from orchestrator.reviewer.fix import PATCH_NAME
-from orchestrator.reviewer.forge_github import ForgeError
+from orchestrator.reviewer.forge import ForgeError, ForgeReader, ReviewersAsked, ReviewersRemoved
+from orchestrator.reviewer.forge_words import GITHUB, GITLAB, forge_name, forge_texts, pr_ref, reviewer_texts
 from orchestrator.reviewer.jobs import REVIEW_NOW_SUFFIX, LineTurns, Notice, plan_jobs
 from orchestrator.reviewer.lines import doc_missing_line, poll_failed_line, readiness_failed_line
-from orchestrator.reviewer.merge_block import REVIEW_BLOCKS, no_checks, refusal_text, rerun_message
+from orchestrator.reviewer.merge_block import (
+    REVIEW_BLOCKS,
+    no_checks,
+    pipeline_to_rerun,
+    refusal_text,
+    rerun_message,
+)
 from orchestrator.reviewer.models import BoardRow, BoardSnapshot, Job, JobRun, MergeState, Post, RepoState
+from orchestrator.reviewer.poster import Poster
 from orchestrator.reviewer.readiness import ReadinessError
 from orchestrator.reviewer.report import Report, confirmed_findings
 from orchestrator.reviewer.store import ReviewerStore
 from orchestrator.switches import Switches, scope_of
-from orchestrator.tg_i18n import ENGLISH, N_, telegram_language, tr
+from orchestrator.tg_i18n import ENGLISH, N_, tr
 
 if TYPE_CHECKING:  # chat.py imports this module
     from orchestrator.reviewer.chat import ReviewerChat
@@ -38,10 +46,14 @@ _CLONE_BUSY_RETRY_SECONDS = 5  # a repo whose clone a job prepares or cleans up 
 # and the repos are polled in turn.
 _CLONE_WAIT_SECONDS = 5
 _MAX_REPORT_TEXT = 200_000  # characters of a report the detail view returns
-# The board's GitHub moves on a PR: the turn of mine each needs on the row, a merge's methods and a GitHub login.
+# The board's moves on a PR: the turn of mine each needs on the row (Re-run CI's on GitLab: my fix checks), a
+# merge's methods and a login, on GitHub and on GitLab (usernames take dots and underscores too).
 _MOVE_TURNS = {"request_review": "request_review", "ready": "finish_draft", "merge": "merge", "rerun_ci": "merge"}
+_GITLAB_RERUN_TURN = "fix_checks"
 _MERGE_METHODS = ("merge", "squash", "rebase")
+_GITLAB_MERGE_METHODS = ("merge", "squash")
 _LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+_GITLAB_LOGIN = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}")
 _MAX_REVIEWERS = 10
 _MIN_HEAD = 7  # characters of the head the board showed: a shorter prefix names no commit
 
@@ -189,13 +201,14 @@ def _fix_info(job: Job, run: JobRun | None, pushed: bool, posting: bool) -> dict
             "protected": bool((run.fix or {}).get("protected"))}
 
 
-def _why_not_fixable(cfg: ReviewerConfig, row: BoardRow) -> str:
-    """Why Fix now does not apply to `row`, "" when it does: plan_jobs's rule for an address job."""
-    if not cfg.process.address_doc:
+def _why_not_fixable(cfg: ReviewerConfig, row: BoardRow, *, review_bodies: bool = True) -> str:
+    """Why Fix now does not apply to `row`, "" when it does: plan_jobs's rule for an address job (`review_bodies`
+    as there: without them, a turn that names no thread is none)."""
+    if not cfg.process.has_address_doc:
         return "no address_doc"
     if "author" not in row.roles:
         return "not your PR"
-    if not ADDRESS_ACTIONS & set(row.my_actions):
+    if not any(t["action"] in ADDRESS_ACTIONS and (review_bodies or t["threads"]) for t in row.my_turns):
         return "no thread turn"
     return ""
 
@@ -211,7 +224,7 @@ def _why_no_findings_fix(
 ) -> str:
     """Why Fix findings… does not apply to `row`, "" when it does. `review` is the row's _self_review, `run` its run.
     The reasons are N_() literals: a Telegram answer translates them."""
-    if not cfg.process.address_doc:
+    if not cfg.process.has_address_doc:
         return N_("no address_doc")
     if "author" not in row.roles:
         return N_("not your PR")
@@ -242,8 +255,8 @@ class RepoContext:
     cfg: ReviewerConfig
     clone: Any  # refresh() -> sha, has_file(rel), path, lock, reader(), make_job_clone() (see ReviewClone)
     readiness: Any  # board(clone_dir) -> BoardSnapshot
-    forge: Any  # open_prs(), details(number, updated_at), reviewed_by(number, login, updated_at)
-    poster: Any = None  # review(clone_dir, values, confirm=), replies(...) (see CommandPoster)
+    forge: ForgeReader
+    poster: Poster | None = None  # None where nothing posts
     allowed_links: tuple[str, ...] = ()  # lowercase link prefixes a posted body may use
     commit_author: tuple[str, str] = ("", "")  # name, email of an address job's pushed commit
     # The repo's git.cleave_attribution; off, that commit carries the host's own git identity instead.
@@ -342,8 +355,8 @@ class ReviewerService:
     async def poll(self, ctx: RepoContext) -> None:
         """One poll of one repo. Never raises (cancellation aside): failures become its status. A repo whose
         clone a job prepares or cleans up, or a post holds, is left alone, nothing recorded: it stays due, tried
-        again shortly. Its lines are in the repo's project's Telegram language."""
-        with telegram_language(self._language_of(ctx.project_id)):
+        again shortly. Its lines are in the repo's project's Telegram language and name the repo's forge."""
+        with reviewer_texts(self._language_of(ctx.project_id), ctx.forge.name):
             await self._poll_one(ctx)
 
     async def _poll_one(self, ctx: RepoContext) -> None:
@@ -406,6 +419,8 @@ class ReviewerService:
             doc_ok, notices, snapshot = await self._read_clone(ctx)
         finally:
             clone.lock.release()
+        if snapshot is None:  # GitLab's: read from its API alone, so not under the clone's lock
+            snapshot = await ctx.readiness.board(clone.path)
         doc, base = cfg.process.doc, cfg.base_branch
         open_prs = await ctx.forge.open_prs()
         details, reviewed = {}, {}
@@ -418,7 +433,7 @@ class ReviewerService:
         previous = self._store.board(scope)
         update = build_board(snapshot, details, reviewed, previous, stamp)
         for number, row in update.rows.items():
-            if "merge" in row.my_actions:
+            if _rerun_turn(ctx) in row.my_actions:
                 row.no_checks = await self._no_checks(ctx, row)
         jobs = self._store.jobs(scope)
         jobs_by_pr: dict[int, list[Job]] = {}
@@ -430,7 +445,8 @@ class ReviewerService:
         plan = plan_jobs(scope, update, jobs_by_pr,
                          lambda number, head: self._store.is_skipped(scope, number, head),
                          cfg, running, now, not state.first_poll_done, posting=posting,
-                         answered=self._answered_threads, pushed_from=self._pushed_from)
+                         answered=self._answered_threads, pushed_from=self._pushed_from,
+                         review_bodies=ctx.forge.name != GITLAB)
 
         # Store changes first, sends after: a failed or slow send never loses a store change.
         by_id = {job.id: job for job in jobs}
@@ -453,11 +469,11 @@ class ReviewerService:
         events = [("reviewer_poll", f"Reviewer poll of {scope}: {rows} PR(s)",
                    {"scope": scope, "prs": rows})]
         events += [(
-            "reviewer_turn", f"{scope} #{c.number}: your turn — {c.action}",
+            "reviewer_turn", f"{scope} {pr_ref(c.number)}: your turn — {c.action}",
             {"scope": scope, "number": c.number, "action": c.action},
         ) for c in update.new_turns]
         events += [(
-            "reviewer_job", f"{scope} #{job.number}: {job.kind} job {job_state}",
+            "reviewer_job", f"{scope} {pr_ref(job.number)}: {job.kind} job {job_state}",
             {"scope": scope, "number": job.number, "kind": job.kind, "state": job_state},
         ) for job, job_state in changed]
         # The PRs that left the board, and those new to it without a line turn (one back after it
@@ -486,13 +502,13 @@ class ReviewerService:
             return False
 
     async def _no_checks(self, ctx: RepoContext, row: BoardRow) -> bool:
-        """Whether Re-run CI applies to my merge row (merge_block.no_checks); never on a head Cleave pushed (its
-        checks did not start either: another empty commit would not start them); False when GitHub's merge state
+        """Whether Re-run CI applies to my row of its turn (_rerun_applies); never on a head Cleave pushed (its
+        checks did not start either: another empty commit would not start them); False when the forge's merge state
         cannot be read: the poll goes on, the next one reads it again."""
         if row.head_sha in self._reran.get(ctx.scope, ()):
             return False
         try:
-            return no_checks(await ctx.forge.merge_state(row.number), row.head_sha)
+            return _rerun_applies(ctx, await ctx.forge.merge_state(row.number), row.head_sha)
         except ForgeError as e:
             logger.info("Merge state of %s #%d not read: %s", ctx.scope, row.number, e)
             return False
@@ -511,16 +527,19 @@ class ReviewerService:
         push = self._store.push_of(job)
         return push.head_sha if push else ""
 
-    async def _read_clone(self, ctx: RepoContext) -> tuple[bool, list[Notice], BoardSnapshot]:
-        """Whether the process doc is on the base (and its notice), then the readiness snapshot; the caller
-        holds the clone as a poll may (see ReviewClone)."""
+    async def _read_clone(self, ctx: RepoContext) -> tuple[bool, list[Notice], BoardSnapshot | None]:
+        """Whether the process doc is on the base (and its notice), then the readiness snapshot when it is read from
+        the clone (GitHub's command; GitLab's reads only its API: None, the caller reads it once the clone is
+        released); the caller holds the clone as a poll may (see ReviewClone)."""
         doc, base = ctx.cfg.process.doc, ctx.cfg.base_branch
-        doc_ok = ctx.clone.has_file(doc)
+        doc_ok = not doc or ctx.clone.has_file(doc)  # a doc_file is beside the YAML, never missing from the base
         notices = []
         if doc_ok:
             self._store.clear_notice(ctx.scope, 0, "doc_missing")
         else:
             notices.append(Notice(0, "doc_missing", doc, doc_missing_line(ctx.scope, doc, base)))
+        if ctx.forge.name == GITLAB:
+            return doc_ok, notices, None
         return doc_ok, notices, await ctx.readiness.board(ctx.clone.path)
 
     def _fail(
@@ -623,7 +642,8 @@ class ReviewerService:
         address_again does. LookupError: the row is gone; ValueError: the PR is not fixable (plan_jobs's address
         rule, "not fixable: <why>"), a post of a fix of it is under way or a fix of it is pending (_pending_fix)."""
         row = self._row(scope, number)
-        why = _why_not_fixable(self._repo(scope).cfg, row)
+        ctx = self._repo(scope)
+        why = _why_not_fixable(ctx.cfg, row, review_bodies=ctx.forge.name != GITLAB)
         if why:
             raise ValueError(f"not fixable: {why}")
         return self._queue_address(scope, row, None)
@@ -709,59 +729,77 @@ class ReviewerService:
 
     async def pr_move(self, scope: str, number: int, move: str, *, reviewers: Any = (), method: str = "",
                       head: str = "") -> tuple[str, str]:
-        """A board move on GitHub, as (state, text): request_review asks `reviewers`, ready marks the draft ready,
-        merge merges with `method` at the head the board showed (`head`, a prefix of the row's; a refusal says what
-        blocks it), rerun_ci pushes an empty commit there to start the PR's checks (_rerun_ci). It runs only while
-        the stored row names it as my turn (rerun_ci: my merge, and the row's no_checks), a merge once until a poll
-        shows it. State done (the repo is then polled soon), refused (nothing was sent), failed (GitHub refused it)
-        or unverified (GitHub did not answer: it may have landed). LookupError: repo or row unknown; ValueError: no
-        such move."""
+        """A board move on the repo's forge, as (state, text): request_review asks `reviewers` (on GitLab the text
+        names who GitLab shows after, when that is not who was asked, else whom it asked again: _asked_text), ready
+        marks the draft ready, merge merges with `method` at the head the board showed (`head`, a prefix of the row's;
+        a refusal says what blocks it), rerun_ci starts the PR's checks there: on GitHub an empty commit (_rerun_ci), on GitLab its pipeline again
+        (_rerun_pipeline). It runs only while the stored row names it as my turn (rerun_ci: my merge, on GitLab my
+        fix checks, and the row's no_checks), a merge once until a poll shows it. State done (the repo is then
+        polled soon), refused (nothing was sent), failed (the forge refused it) or unverified (the forge did not
+        answer: it may have landed). LookupError: repo or row unknown; ValueError: no such move. Its texts name the
+        repo's forge."""
         if move not in _MOVE_TURNS:
             raise ValueError(f"no move {move!r}")
         ctx, row = self._repo(scope), self._row(scope, number)
-        if _MOVE_TURNS[move] not in row.my_actions or (move == "rerun_ci" and not row.no_checks):
-            return "refused", f"The board no longer shows this move for #{number}: refresh it."
+        with forge_texts(ctx.forge.name):  # a dashboard move: no Telegram block set the repo's forge
+            return await self._move(ctx, row, move, reviewers, method, head)
+
+    async def _move(self, ctx: RepoContext, row: BoardRow, move: str, reviewers: Any, method: str,
+                    head: str) -> tuple[str, str]:
+        scope, number = ctx.scope, row.number
+        forge, ref = ctx.forge.name, pr_ref(number)
+        turn = _rerun_turn(ctx) if move == "rerun_ci" else _MOVE_TURNS[move]
+        if turn not in row.my_actions or (move == "rerun_ci" and not row.no_checks):
+            return "refused", f"The board no longer shows this move for {ref}: refresh it."
         if move == "merge" and number in self._merged.get(scope, {}):
             return "refused", "Already merged: the board shows it within a minute."
         if self._credential_failing(f"forge:{scope}"):
-            return "refused", f"The GitHub token of {scope} is failing (see the dashboard): nothing was done."
+            return "refused", f"The {forge} token of {scope} is failing (see the dashboard): nothing was done."
+        if move == "rerun_ci" and forge == GITLAB:
+            return await self._rerun_pipeline(ctx, row, head)
         if move == "rerun_ci":
             return await self._rerun_ci(ctx, row, head)
         if move == "request_review":
-            refusal = _reviewers_refusal(reviewers, row.author)
+            refusal = _reviewers_refusal(reviewers, row.author, forge)
             if refusal:
                 return "refused", refusal
-            call, done = ctx.forge.request_reviewers(number, list(reviewers)), (
-                f"Asked {', '.join(reviewers)} to review #{number}.")
+            call = ctx.forge.request_reviewers(number, list(reviewers))
+            done = f"Asked {', '.join(reviewers)} to review {ref}."
         elif move == "ready":
-            call, done = ctx.forge.mark_ready(number), f"#{number} is ready for review."
+            call, done = ctx.forge.mark_ready(number), f"{ref} is ready for review."
         else:
-            if method not in _MERGE_METHODS:
+            if method not in (_GITLAB_MERGE_METHODS if forge == GITLAB else _MERGE_METHODS):
                 return "refused", f"Not a merge method: {method}"
             if len(head) < _MIN_HEAD or not row.head_sha.startswith(head):
                 return "refused", "The PR's head moved since the board showed it: refresh it."
-            call, done = ctx.forge.merge(number, row.head_sha, method), f"Merged #{number} ({method})."
+            call, done = ctx.forge.merge(number, row.head_sha, method), f"Merged {ref} ({method})."
         try:
-            await call
+            shown = await call
+        except ReviewersRemoved as e:  # GitLab's re-request, half done: the reviewers are gone from the PR
+            self.poll_soon(scope)
+            return "failed", (f"{forge} removed {', '.join(e.removed)} from {ref}'s reviewers but refused adding "
+                              f"them back ({e}): add them on {forge}.")
         except ForgeError as e:
             if e.unavailable:  # it may have landed: the operator checks, nothing says it failed
-                return "unverified", f"GitHub did not answer: check #{number} on GitHub before trying again."
-            if move == "merge" and str(e) == "GitHub 405":
+                return "unverified", f"{forge} did not answer: check {ref} on {forge} before trying again."
+            if move == "merge" and e.status == 405:
                 self.poll_soon(scope)  # the card catches up: Re-run CI shows when no check ran
                 state = await self._merge_state(ctx, number)
-                rerun = (state is not None and no_checks(state, state.head_sha)
+                rerun = (state is not None and _rerun_applies(ctx, state, state.head_sha)
                          and state.head_sha not in self._reran.get(scope, ()))
                 return "failed", refusal_text(state, number, rerun=rerun)
-            if move == "merge" and str(e) == "GitHub 409":  # the sha check: a push after the board's last poll
-                return "failed", "The PR's head moved on GitHub: refresh the board."
-            return "failed", f"GitHub refused it ({e})."
+            if move == "merge" and e.status == 409:  # the sha check: a push after the board's last poll
+                return "failed", f"The PR's head moved on {forge}: refresh the board."
+            return "failed", f"{forge} refused it ({e})."
         if move == "merge":
             self._merged.setdefault(scope, {})[number] = self._now()
+        if move == "request_review" and shown is not None:  # GitLab says what it did
+            done = _asked_text(reviewers, shown, ref, forge)
         self.poll_soon(scope)
         return "done", done
 
     async def _merge_state(self, ctx: RepoContext, number: int) -> MergeState | None:
-        """GitHub's merge state of the PR, None when it cannot be read."""
+        """The forge's merge state of the PR, None when it cannot be read."""
         try:
             return await ctx.forge.merge_state(number)
         except ForgeError as e:
@@ -796,38 +834,74 @@ class ReviewerService:
         except ForgeError as e:
             if e.unavailable:
                 return "unverified", f"GitHub did not answer: check #{number} on GitHub before trying again."
-            if str(e) in ("GitHub 422", "branch moved"):  # the branch is no longer at the head
+            if e.status == 422 or str(e) == "branch moved":  # the branch is no longer at the head
                 return "failed", "The PR's branch moved on GitHub: nothing pushed. Refresh the board."
             return "failed", f"GitHub refused it ({e})."
         self._reran.setdefault(ctx.scope, set()).add(sha)
         self.poll_soon(ctx.scope)
         return "done", f"Pushed an empty commit {sha[:9]} to #{number}: its checks start now; merge once they pass."
 
+    async def _rerun_pipeline(self, ctx: RepoContext, row: BoardRow, head: str) -> tuple[str, str]:
+        """Re-run CI on GitLab: the MR's head pipeline retried, or one started where the head has none
+        (forge.rerun_ci), at the head the board showed (`head`), which GitLab's own MR must still show. No commit is
+        pushed. pr_move's (state, text)."""
+        forge, ref = ctx.forge.name, pr_ref(row.number)
+        if len(head) < _MIN_HEAD or not row.head_sha.startswith(head):
+            return "refused", "The PR's head moved since the board showed it: refresh it."
+        try:
+            started = await ctx.forge.rerun_ci(row.number, row.head_sha)
+        except ForgeError as e:
+            if e.unavailable:  # it may have started one: the operator checks, nothing says it failed
+                return "unverified", f"{forge} did not answer: check {ref} on {forge} before trying again."
+            if str(e) == "head moved":
+                return "refused", f"The PR's head moved on {forge}: refresh the board."
+            if str(e) == "pipeline not failed":  # a second press before a poll lands here: it runs again
+                return "refused", f"The pipeline of {ref}'s head did not fail: nothing started. Refresh the board."
+            return "failed", f"{forge} refused it ({e})."
+        self._clear_no_checks(ctx.scope, row.number)
+        self.poll_soon(ctx.scope)
+        return "done", started
+
+    def _clear_no_checks(self, scope: str, number: int) -> None:
+        """CI started again: the stored row no longer offers Re-run CI, so a second press before the next poll (which
+        reads the pipeline again) is refused rather than starting a second pipeline."""
+        board = self._store.board(scope)
+        if number in board:
+            board[number].no_checks = False
+            self._store.replace_board(scope, board)
+
     async def review_candidates(self, scope: str, number: int) -> list[dict]:
         """Who to ask for a review of the row's PR (the forge's review_candidates). LookupError: repo or row
-        unknown; ForgeError from GitHub."""
+        unknown; ForgeError from the forge."""
         ctx, row = self._repo(scope), self._row(scope, number)
         return await ctx.forge.review_candidates(number, row.author)
 
     async def merge_options(self, scope: str) -> dict:
         """The merge methods the repo allows and the one a merge dialog preselects (the first). LookupError: repo
-        unknown; ForgeError from GitHub."""
+        unknown; ForgeError from the forge."""
         methods = await self._repo(scope).forge.merge_methods()
         return {"methods": methods, "default": methods[0] if methods else ""}
 
     def _row(self, scope: str, number: int) -> BoardRow:
         row = self._store.board(scope).get(number)
         if row is None:
-            raise LookupError(f"no PR #{number} on the {scope} board")
+            raise LookupError(f"no PR {self._ref(scope, number)} on the {scope} board")
         return row
+
+    def _ref(self, scope: str, number: int) -> str:
+        """The PR's reference as its repo's forge writes it (GitHub's for a repo no longer reviewed), for a text made
+        outside the repo's block: the dashboard's errors."""
+        ctx = next((c for c in self._repos if c.scope == scope), None)
+        with forge_texts(ctx.forge.name if ctx is not None else GITHUB):
+            return pr_ref(number)
 
     def overview(self) -> list[dict]:
         """Per repo: its state, its board rows, the latest review, re-check or address job of each PR (an edit or a
         draft is never the row's job) with what the board shows of it (job_info, for the PRs on the board only), the
         PRs whose current head is skipped and the PRs too large to review automatically. For the board also the
-        project, the operator's login, each PR's newest review and newest fix job of either kind (address, findings)
-        whatever job is newer (reviews, fixes), the PRs Fix now applies to (fixable) and those Fix findings… applies to
-        (findings_fixable)."""
+        project, the forge's name, the operator's login, each PR's newest review and newest fix job of either kind
+        (address, findings) whatever job is newer (reviews, fixes), the PRs Fix now applies to (fixable) and those
+        Fix findings… applies to (findings_fixable)."""
         repos = []
         runs: dict[str, JobRun | None] = {}
         posting = frozenset(post.job_id for post in self._store.posts_in_state("posting"))
@@ -860,7 +934,7 @@ class ReviewerService:
                     findings_fixable.add(r.number)
 
             repos.append({
-                "scope": ctx.scope, "project_id": ctx.project_id, "me": state.me,
+                "scope": ctx.scope, "project_id": ctx.project_id, "forge": ctx.forge.name, "me": state.me,
                 "status": state.status, "reason": state.reason,
                 "last_poll_at": state.last_poll_at, "next_poll_at": state.next_poll_at,
                 "rows": rows, "jobs": latest,
@@ -868,7 +942,8 @@ class ReviewerService:
                              for r in rows if r.number in latest},
                 "reviews": {r.number: _review_info(reviews[r.number], run_of(reviews[r.number]))
                             for r in rows if r.number in reviews},
-                "fixable": {r.number for r in rows if not _why_not_fixable(ctx.cfg, r)},
+                "fixable": {r.number for r in rows
+                            if not _why_not_fixable(ctx.cfg, r, review_bodies=ctx.forge.name != GITLAB)},
                 "findings_fixable": findings_fixable,
                 "fixes": {r.number: _fix_info(job, run_of(job), self._store.push_of(job) is not None, job.id in posting)
                           for r in rows if (job := fixes.get(r.number)) is not None},
@@ -887,7 +962,7 @@ class ReviewerService:
         row = self._store.board(scope).get(number)
         jobs = self._store.jobs(scope, number)
         if row is None and not jobs:
-            raise LookupError(f"no PR #{number} in {scope}")
+            raise LookupError(f"no PR {self._ref(scope, number)} in {scope}")
         runs = {job.id: self._store.run(job.id) for job in jobs}
         no_run = JobRun("")
         report_job, report_run, report_text = None, no_run, None
@@ -945,16 +1020,46 @@ class ReviewerService:
         }
 
 
-def _reviewers_refusal(reviewers: Any, author: str) -> str:
-    """Why `reviewers` cannot be asked to review a PR of `author`, or "": a list of 1 to 10 GitHub logins, the
+def _rerun_turn(ctx: RepoContext) -> str:
+    """My turn on a row that Re-run CI answers: my merge on GitHub (blocked while no check ran), my fix checks on
+    GitLab (its head pipeline failed, or none ran)."""
+    return _GITLAB_RERUN_TURN if ctx.forge.name == GITLAB else _MOVE_TURNS["rerun_ci"]
+
+
+def _rerun_applies(ctx: RepoContext, state: MergeState, head: str) -> bool:
+    """Whether Re-run CI applies at `head` by the forge's merge state: merge_block.pipeline_to_rerun on GitLab,
+    merge_block.no_checks on GitHub."""
+    return (pipeline_to_rerun if ctx.forge.name == GITLAB else no_checks)(state, head)
+
+
+def _asked_text(reviewers: list[str], asked: ReviewersAsked, ref: str, forge: str) -> str:
+    """A request for review done on GitLab, as it read it back (GitLabForgeReader.request_reviewers): who it shows
+    when that is not who was asked and who was there (an instance that keeps one reviewer per MR replaced rather
+    than added), else whom it asked and whom it asked again — the asked logins that were reviewers already, whom
+    GitLab asks again only by removing them and adding them back."""
+    if asked.shown is not None:
+        return f"{forge} shows reviewers: {', '.join(asked.shown) or 'none'} on {ref} (asked {', '.join(reviewers)})."
+    again = list(asked.again)
+    if not again:
+        return f"Asked {', '.join(reviewers)} to review {ref}."
+    new = [login for login in reviewers if login not in again]
+    how = f"(GitLab: removed and re-added as reviewer{'s' if len(again) > 1 else ''})"
+    if new:
+        return f"Asked {', '.join(new)} to review {ref} and {', '.join(again)} again {how}."
+    return f"Asked {', '.join(again)} again on {ref} {how}."
+
+
+def _reviewers_refusal(reviewers: Any, author: str, forge: str = GITHUB) -> str:
+    """Why `reviewers` cannot be asked to review a PR of `author`, or "": a list of 1 to 10 logins of `forge`, the
     author not among them."""
     if not isinstance(reviewers, (list, tuple)) or not reviewers:
         return "Pick at least one reviewer."
+    rule = _GITLAB_LOGIN if forge == GITLAB else _LOGIN
     for login in reviewers:
-        if not isinstance(login, str) or not _LOGIN.fullmatch(login):
-            return f"Not a GitHub login: {login}"
+        if not isinstance(login, str) or not rule.fullmatch(login):
+            return f"Not a {forge_name()} login: {login}"
     if len(reviewers) > _MAX_REVIEWERS:
         return f"At most {_MAX_REVIEWERS} reviewers at once."
-    if author.casefold() in {login.casefold() for login in reviewers}:  # GitHub logins ignore case
+    if author.casefold() in {login.casefold() for login in reviewers}:  # GitHub and GitLab logins ignore case
         return "The PR's author cannot review it."
     return ""

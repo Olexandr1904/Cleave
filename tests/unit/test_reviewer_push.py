@@ -71,9 +71,13 @@ class FakeClone:
 
 class FakeForge:
     """pr_full answers from `prs` in turn (the last one again once they run out); an exception is raised."""
+    name = "GitHub"
 
     def __init__(self, *prs):
         self.prs, self.reads = list(prs), 0
+
+    def commit_url(self, sha):
+        return f"https://github.com/acme-org/acme-app/commit/{sha}"
 
     async def pr_full(self, number):
         self.reads += 1

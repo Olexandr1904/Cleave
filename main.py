@@ -110,9 +110,14 @@ def _build_vcs_adapter(
 
 def _allowed_links(repo_cfg: RepoConfig, project_cfg: ProjectConfig) -> tuple[str, ...]:
     """The link prefixes a posted review body may use, lowercased as body_problems expects: the
-    repo owner's on GitHub, plus the tracker's host (the Jira URL's scheme and host, or Trello's).
-    A Jira URL without both adds none: links to it are refused."""
-    links = [f"https://github.com/{repo_cfg.vcs.github.owner}/"]
+    repo owner's on GitHub, or the repo's top group on GitLab (`https://<host>/<group>/`, read
+    from its clone URL: the project path, or git.clone_url for a numeric id), plus the tracker's
+    host (the Jira URL's scheme and host, or Trello's). A Jira URL without both adds none, nor
+    does a GitLab repo without a clone URL: links to it are refused."""
+    if repo_cfg.vcs.provider == "gitlab":
+        links = _gitlab_group(repo_cfg)
+    else:
+        links = [f"https://github.com/{repo_cfg.vcs.github.owner}/"]
     tracker = project_cfg.tracker
     jira = urlsplit(tracker.jira.url)
     if tracker.provider == "jira" and jira.scheme and jira.hostname:
@@ -120,6 +125,34 @@ def _allowed_links(repo_cfg: RepoConfig, project_cfg: ProjectConfig) -> tuple[st
     elif tracker.provider == "trello":
         links.append("https://trello.com/")
     return tuple(link.lower() for link in links)
+
+
+def _gitlab_group(repo_cfg: RepoConfig) -> list[str]:
+    """`<vcs.gitlab.url>/<the first part of the repo's path under it>/`, or none when the repo has
+    no project path (_gitlab_project)."""
+    try:
+        _, _, path = _gitlab_project(repo_cfg)
+    except ValueError:
+        return []
+    return [f"{_gitlab_base(repo_cfg)}/{path.split('/')[0]}/"]
+
+
+def _gitlab_base(repo_cfg: RepoConfig) -> str:
+    return (repo_cfg.vcs.gitlab.url or "https://gitlab.com").rstrip("/")   # as clone_target reads it
+
+
+def _gitlab_project(repo_cfg: RepoConfig) -> tuple[str, str, str]:
+    """(clone URL, git auth user, project path with its namespace) of a GitLab repo: clone_target's
+    URL (from the project path, or git.clone_url for a numeric id) and its path under
+    vcs.gitlab.url (`team/sub/example-repo`). ValueError, quoting neither URL, when it has no
+    clone URL or its clone URL names no project under vcs.gitlab.url."""
+    from config.skill_forge import clone_target
+    url, user = clone_target(repo_cfg.vcs, repo_cfg.git)
+    base = _gitlab_base(repo_cfg) + "/"
+    path = url[len(base):].strip("/").removesuffix(".git") if url.lower().startswith(base.lower()) else ""
+    if "/" not in path:   # every GitLab project is in a namespace
+        raise ValueError("its clone URL names no project (group/name) under vcs.gitlab.url")
+    return url, user, path
 
 
 def _reviewed_scopes(contexts: list[RepoContext]) -> frozenset[str]:
@@ -134,23 +167,30 @@ def _reviewer_contexts(
     *,
     dry_run: bool = False,
 ) -> list[RepoContext]:
-    """One reviewer context per loaded repo with reviews enabled (GitHub only, checked at load).
+    """One reviewer context per loaded repo with reviews enabled (GitHub or GitLab, checked at load).
 
-    Each builds its own GitHub adapter, reporting a 401/403 through `on_auth_failure(key)` on the
-    repo's `forge:<project>/<repo>` credential, and its poster with the forge token. A repo without
-    a forge token is skipped with a warning. A dry run gets none: the reviewer would clone, send
-    lines and write reviewer.db.
+    Each builds its own forge adapter, reporting a 401/403 through `on_auth_failure(key)` on the
+    repo's `forge:<project>/<repo>` credential. A GitHub repo's readiness and poster are the
+    repo's commands, run with the forge token; a GitLab repo's are the built-in ones, through its
+    GitLab reader, and its clone fetches from clone_target's URL as its auth user, an MR's head
+    from GitLab's ref. A repo without a forge token is skipped with a warning, and so is a GitLab
+    repo without a project path (_gitlab_project: a numeric project id needs git.clone_url, as the
+    skill flow's does). A dry run gets none: the reviewer would clone, send lines and write
+    reviewer.db.
     """
     if dry_run:
         if any(r.reviewer.enabled for p in projects.values() for r in p.repos.values()):
             print("  Reviewer: off (dry-run)")
         return []
 
-    from orchestrator.reviewer.clone import ReviewClone, github_clone_url
+    from orchestrator.reviewer.clone import ReviewClone, github_clone_url, gitlab_pr_ref
     from orchestrator.reviewer.db import reviewer_db_path
     from orchestrator.reviewer.forge_github import GitHubForgeReader
+    from orchestrator.reviewer.forge_gitlab import GitLabForgeReader
     from orchestrator.reviewer.poster import CommandPoster
+    from orchestrator.reviewer.poster_gitlab import GitLabPoster
     from orchestrator.reviewer.readiness import CommandReadiness
+    from orchestrator.reviewer.readiness_gitlab import GitLabReadiness
 
     clones_dir = reviewer_db_path(global_config.reviewer).parent / "repos"
     contexts: list[RepoContext] = []
@@ -159,6 +199,13 @@ def _reviewer_contexts(
             cfg = repo_cfg.reviewer
             if not cfg.enabled:
                 continue
+            gitlab = repo_cfg.vcs.provider == "gitlab"
+            if gitlab:
+                try:
+                    url, git_user, path = _gitlab_project(repo_cfg)
+                except ValueError as e:   # its text quotes no URL: either can hold a password
+                    logger.warning("Reviews enabled for %s/%s, but %s; not reviewed", project_id, repo_id, e)
+                    continue
             adapter = _build_vcs_adapter(
                 repo_cfg, on_auth_failure=on_auth_failure(f"forge:{project_id}/{repo_id}"),
             )
@@ -168,20 +215,26 @@ def _reviewer_contexts(
                     project_id, repo_id,
                 )
                 continue
-            github = repo_cfg.vcs.github
-            contexts.append(RepoContext(
-                project_id, repo_id, cfg,
-                clone=ReviewClone(
-                    clones_dir / project_id / repo_id, github_clone_url(github.owner, github.repo),
-                    cfg.base_branch, github.token,
-                ),
-                readiness=CommandReadiness(
+            clone_dir = clones_dir / project_id / repo_id
+            if gitlab:
+                reader = GitLabForgeReader(adapter, project=path, web_url=f"{_gitlab_base(repo_cfg)}/{path}")
+                clone = ReviewClone(clone_dir, url, cfg.base_branch, repo_cfg.vcs.gitlab.token,
+                                    git_user=git_user, pr_ref=gitlab_pr_ref)
+                readiness, forge, poster = GitLabReadiness(reader), reader, GitLabPoster(reader)
+            else:
+                github = repo_cfg.vcs.github
+                clone = ReviewClone(
+                    clone_dir, github_clone_url(github.owner, github.repo), cfg.base_branch, github.token,
+                )
+                readiness = CommandReadiness(
                     cfg.readiness, repo=f"{github.owner}/{github.repo}", token=github.token,
-                ),
-                forge=GitHubForgeReader(adapter),
-                poster=CommandPoster(
+                )
+                forge = GitHubForgeReader(adapter)
+                poster = CommandPoster(
                     cfg.poster, repo=f"{github.owner}/{github.repo}", token=github.token,
-                ),
+                )
+            contexts.append(RepoContext(
+                project_id, repo_id, cfg, clone=clone, readiness=readiness, forge=forge, poster=poster,
                 allowed_links=_allowed_links(repo_cfg, project.config),
                 commit_author=(repo_cfg.git.commit_author_name, repo_cfg.git.commit_author_email),
                 cleave_attribution=repo_cfg.git.cleave_attribution,
@@ -991,6 +1044,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     if reviewer_contexts:
         from integrations.llm.claude_code_adapter import ClaudeCodeAdapter
+        from orchestrator.reviewer.forge_words import GITHUB
         from orchestrator.reviewer.reply_llm import ReplyParser
         from orchestrator.reviewer.runner import JobRunner, RunnerConfig
         from orchestrator.reviewer.small_jobs import SmallJobRunner, SmallRunnerConfig
@@ -1018,6 +1072,7 @@ def main(argv: list[str] | None = None) -> int:
             reviewer_store, reviewer_chat, ClaudeCodeAdapter(),
             SmallRunnerConfig(reviewer_data / "jobs", secret_paths, jobs), event_bus=event_bus,
             language_of=_language_of,
+            forge_of=lambda scope: next((c.forge.name for c in reviewer_contexts if c.scope == scope), GITHUB),
         )
         # A reply the grammar does not know: the model's command runs only after a Yes.
         reply_parser = ReplyParser(

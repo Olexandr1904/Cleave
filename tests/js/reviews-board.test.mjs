@@ -575,6 +575,108 @@ test('a merge GitHub blocks while no check ran offers Re-run CI on its card and 
   assert.equal(B.moveText({ ...blocked, no_checks: false }, 'merge', 'octo').text, 'merge');
 });
 
+test('rerun shown when no_checks on a fix_checks turn', () => {
+  // GitLab: my MR's head pipeline failed or is missing, and Re-run CI starts it again; a merge beside it stays a merge.
+  const failed = pr(7, { roles: ['author'], my_turns: ['fix_checks'], no_checks: true });
+  assert.equal(B.columnOf(failed), 'fix');
+  assert.deepEqual(B.turnMove(failed, 'fix'), { kind: 'rerun' });
+  assert.match(B.mainButtonHtml('acme/app', failed, 'fix', 'card'), /data-main-move="rerun"[^>]*>Re-run CI</);
+  assert.deepEqual(B.moveText(failed, 'fix', 'octo'), { logins: ['octo'], text: 'fix checks: re-run CI' });
+  const mergeable = { ...failed, my_turns: ['fix_checks', 'merge'] };
+  assert.deepEqual(B.turnMove(mergeable, 'fix'), { kind: 'rerun' });
+  assert.equal(B.moveText(mergeable, 'fix', 'octo').text, 'fix checks: re-run CI, merge');
+  assert.deepEqual(B.turnMove({ ...mergeable, my_turns: ['merge', 'fix_checks'] }, 'fix'), { kind: 'merge' });
+  assert.equal(B.turnMove({ ...failed, no_checks: false }, 'fix'), null);
+  assert.equal(B.moveText({ ...failed, no_checks: false }, 'fix', 'octo').text, 'fix checks');
+});
+
 test('a PR stored with the old pipeline flag draws no pipeline flag', () => {
   assert.doesNotMatch(B.cardHtml('acme/app', pr(1, { pipeline: true }), VIEW), />pipeline</);
+});
+
+// --- GitLab repos: the forge's name, !N, avatars and post links ---
+
+const GL = { forge: 'GitLab', prSign: '!' };
+const glPr = (number, fields = {}) => pr(number, {
+  url: `https://gitlab.example.com/team/example-repo/-/merge_requests/${number}`, ...fields });
+
+test('gitlab card shows !12 and GitLab labels', () => {
+  const card = B.cardHtml('team/app', glPr(12), { ...VIEW, ...GL });
+  assert.match(card, /aria-label="Open !12 on GitLab">!12<\/a>/);
+  assert.doesNotMatch(card, /GitHub|>#12<|Open #12/);  // the focus keys' scope#12 are not shown
+  // GitHub's card is as before: its view names no forge.
+  assert.match(B.cardHtml('acme/app', pr(12), VIEW), /aria-label="Open #12 on GitHub">#12<\/a>/);
+  assert.match(B.mergeHtml(12, { methods: ['merge', 'squash'], default: 'merge' }, GL.forge, GL.prSign),
+    /Merges !12 on GitLab at the head/);
+  assert.match(B.mergeHtml(12, { methods: ['merge'], default: 'merge' }), /Merges #12 on GitHub at the head/);
+  const ask = B.candidatesHtml([{ login: 'rev-a', reason: 'reviewed 2 of the author\'s recent PRs' }], GL.forge);
+  assert.match(ask, /Asks the ticked people to review it on GitLab\./);
+  assert.match(ask, /removed and added back/);  // how GitLab asks a reviewer again
+  assert.match(B.candidatesHtml([], GL.forge), /GitLab suggests nobody: type the logins to ask\./);
+  assert.doesNotMatch(B.candidatesHtml([]), /removed and added back/);
+  assert.equal(B.againConfirm(glPr(12), 'review-again', GL.prSign).title, 'Review !12 again at the same commit?');
+  assert.equal(B.againConfirm({ ...glPr(12), fix: fixJob() }, 'fix-again', GL.prSign).title, 'Run the fix of !12 again?');
+  assert.equal(B.againConfirm({ ...glPr(12), roles: ['author'] }, 'self-review-again', GL.prSign).title,
+    'Run a self-review of !12 again at the same commit?');
+  const mine = glPr(12, { roles: ['author'], my_turns: ['merge'], review: review({ critical: 2 }) });
+  const waiting = glPr(13, { other_turns: [other('octo-dev', 'review')] });
+  const tiles = B.boardTiles([mine, waiting], NOW, () => '!');
+  assert.equal(tiles.critical.sub, 'self-reviews: 2 in !12');
+  assert.equal(tiles.longest.sub, '!13 · review');
+  assert.equal(B.boardTiles([mine, waiting], NOW).longest.sub, '#13 · review');
+});
+
+test('avatar from pr.avatars', () => {
+  const avatars = { dev: 'https://gitlab.example.com/uploads/-/system/user/avatar/7/a.png', bad: 'http://x/y.png',
+    odd: 'https://x/"><b>' };
+  const html = B.avatarsHtml(['dev', 'octo'], 'https://gitlab.example.com/team/app/-/merge_requests/1', avatars);
+  assert.match(html, /title="dev"[^>]*>DE<img src="https:\/\/gitlab\.example\.com\/uploads\/-\/system\/user\/avatar\/7\/a\.png"/);
+  assert.match(html, /title="octo"[^>]*>OC<\/span>/);  // none given, not on GitHub: initials
+  assert.doesNotMatch(B.avatarsHtml(['bad'], 'https://gitlab.example.com/x', avatars), /<img/);  // https only
+  assert.match(B.avatarsHtml(['odd'], 'https://gitlab.example.com/x', avatars), /src="https:\/\/x\/&quot;&gt;&lt;b&gt;"/);
+  // On GitHub a given avatar comes first, else the login's GitHub picture.
+  const github = B.avatarsHtml(['dev', 'octo'], 'https://github.com/acme-org/acme-app/pull/1', avatars);
+  assert.match(github, /title="dev"[^>]*>DE<img src="https:\/\/gitlab\.example\.com\/uploads/);
+  assert.match(github, /https:\/\/github\.com\/octo\.png\?size=40/);
+  // The card draws its PR's avatars.
+  const card = B.cardHtml('team/app', glPr(5, { other_turns: [other('dev', 'answer_threads')], avatars }),
+    { ...VIEW, ...GL });
+  assert.match(card, /<img src="https:\/\/gitlab\.example\.com\/uploads\/-\/system\/user\/avatar\/7\/a\.png"/);
+});
+
+test('post link on gitlab host', () => {
+  const mr = 'https://gitlab.example.com/team/app/-/merge_requests/12';
+  const post = { id: 'p1' };
+  const link = B.postLinkHtml(post, `${mr}#note_55`, 0, mr, 'GitLab');
+  assert.match(link, new RegExp(`<a class="reviews-num" href="${mr}#note_55"`));
+  assert.match(link, /aria-label="Open note_55 on GitLab">note_55 ↗<\/a>/);
+  for (const url of ['https://gitlab.other.com/x#note_1', 'http://gitlab.example.com/x#note_1',
+    'https://gitlab.example.com.evil.com/x', 'https://gitlab.example.com@evil.com/x', 'javascript:alert(1)']) {
+    assert.match(B.postLinkHtml(post, url, 0, mr, 'GitLab'), /^<code class="review-url">/, url);
+  }
+  // GitHub as before: any link to github.com, also for a PR the board no longer shows.
+  const review = 'https://github.com/acme-org/acme-app/pull/1#pullrequestreview-9';
+  const github = B.postLinkHtml(post, review, 1, 'https://github.com/acme-org/acme-app/pull/1', 'GitHub');
+  assert.match(github, /href="https:\/\/github\.com\/acme-org\/acme-app\/pull\/1#pullrequestreview-9"/);
+  assert.match(github, /aria-label="Open pullrequestreview-9 on GitHub">pullrequestreview-9 ↗/);
+  assert.match(B.postLinkHtml(post, review, 1, '', 'GitHub'), /<a class="reviews-num"/);
+  assert.match(B.postLinkHtml(post, `${mr}#note_55`, 0, '', 'GitLab'), /^<code class="review-url">/);
+});
+
+test('gitlab merge methods are named as GitLab names them', () => {
+  const merge = B.mergeHtml(12, { methods: ['merge', 'squash'], default: 'merge' }, 'GitLab', '!');
+  assert.match(merge, /value="merge" checked> Merge</);
+  assert.match(merge, /value="squash"> Squash and merge</);
+  assert.doesNotMatch(merge, /merge commit/);
+  // GitHub's names stay.
+  assert.match(B.mergeHtml(7, { methods: ['merge', 'rebase'], default: 'merge' }),
+    /value="merge" checked> Create a merge commit<[\s\S]*value="rebase"> Rebase and merge</);
+});
+
+test('the search placeholder names the shown repos\' sign, neutral when they differ', () => {
+  assert.equal(B.searchPlaceholder(['#']), 'Search #, title, ticket');
+  assert.equal(B.searchPlaceholder(['#', '#']), 'Search #, title, ticket');
+  assert.equal(B.searchPlaceholder(['!']), 'Search !, title, ticket');
+  assert.equal(B.searchPlaceholder(['#', '!']), 'Search number, title, ticket');
+  assert.equal(B.searchPlaceholder([]), 'Search #, title, ticket');
 });

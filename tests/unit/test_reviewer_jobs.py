@@ -23,10 +23,10 @@ def job(kind="review", head=A, state="queued", key=None, jid="j1"):
     return Job(jid, "acme/app", 1, kind, head, key or head, state, "", OLD, OLD)
 
 def plan(rows, jobs=None, new=(), gone=(), running=True, first=False, skipped=lambda n, h: False, posting=frozenset(),
-         cfg=CFG, answered=lambda j: frozenset(), pushed_from=lambda j: ""):
+         cfg=CFG, answered=lambda j: frozenset(), pushed_from=lambda j: "", **kw):
     return plan_jobs("acme/app", BoardUpdate({r.number: r for r in rows}, list(new), list(gone)), jobs or {},
                      skipped, cfg, running, NOW, first, posting=posting, answered=answered,
-                     pushed_from=pushed_from)
+                     pushed_from=pushed_from, **kw)
 
 def test_review_queued_after_quiet_window():
     assert plan([row()]).queue == [(1, "review", A, A)]
@@ -306,6 +306,16 @@ def test_address_key_joins_the_threads_of_all_three_actions():
     r = author_row(actions=(("answer_threads", ("T2",)), ("resolve_threads", ("T1",)), ("address_review", ())))
     assert plan([r], cfg=ADDR).queue == [(1, "address", A, f"{A}:T1,T2")]
     assert plan([author_row(actions=(("address_review", ()),))], cfg=ADDR).queue == [(1, "address", A, f"{A}:")]
+
+def test_address_review_alone_queues_no_address_job_on_gitlab():
+    """GitLab has no review bodies: a reviewer's requested changes with no thread waiting on me leave an address
+    session nothing to answer. GitHub's job answers the review body. A thread turn beside it still queues one."""
+    alone = author_row(actions=(("address_review", ()),))
+    assert plan([alone], cfg=ADDR).queue == [(1, "address", A, f"{A}:")]                       # GitHub
+    assert plan([alone], cfg=ADDR, review_bodies=False).queue == []                             # GitLab
+    assert plan([author_row(head=B, actions=(("address_review", ()),))], cfg=ADDR, review_bodies=False).queue == []
+    both = author_row(actions=(("answer_threads", ("T1",)), ("address_review", ())))
+    assert plan([both], cfg=ADDR, review_bodies=False).queue == [(1, "address", A, f"{A}:T1")]
 
 def test_address_not_queued_while_a_job_covers_the_turn():
     done = job("address", key=f"{A}:T1,T2,T3", state="done")

@@ -5,8 +5,10 @@ import json
 from unittest.mock import AsyncMock
 import httpx, pytest, respx
 from integrations.github.github_adapter import GitHubAdapter
+from orchestrator.reviewer.forge import ReviewCheck
 from orchestrator.reviewer.forge_github import ForgeError, GitHubForgeReader
 from orchestrator.reviewer.models import ForgeReview
+from orchestrator.reviewer.posting import DryRunPlan
 
 BASE = "https://api.github.com/repos/acme-org/acme-app"
 PR = {"number": 1712, "title": "Fix cart sync", "html_url": "https://github.com/acme-org/acme-app/pull/1712",
@@ -279,6 +281,98 @@ async def test_approve_never_retries(monkeypatch, respond, text, unavailable):
         await reader().approve(1712, HEAD)
     assert e.value.unavailable is unavailable
     assert route.call_count == 1
+
+
+@respx.mock
+async def test_errors_carry_their_status(monkeypatch):
+    monkeypatch.setattr("integrations.github.github_adapter.asyncio.sleep", AsyncMock())
+    respx.get(f"{BASE}/pulls/9").respond(401, json={"message": "Bad credentials tok"})
+    respx.put(f"{BASE}/pulls/9/merge").respond(405, json={"message": "Not mergeable"})
+    respx.post(f"{BASE}/pulls/9/reviews").respond(422, json={"message": "Unprocessable"})
+    respx.get(f"{BASE}/pulls").mock(side_effect=httpx.ConnectError("refused"))
+    for call, status in ((lambda r: r.details(9, "t"), 401), (lambda r: r.merge(9, HEAD, "merge"), 405),
+                         (lambda r: r.approve(9, HEAD), 422), (lambda r: r.open_prs(), None)):
+        with pytest.raises(ForgeError) as e:
+            await call(reader())
+        assert e.value.status == status
+
+
+def test_urls_and_name():
+    r = reader()
+    assert r.name == "GitHub"
+    assert r.pr_url(1712) == "https://github.com/acme-org/acme-app/pull/1712"
+    assert r.commit_url("c" * 40) == f"https://github.com/acme-org/acme-app/commit/{'c' * 40}"
+
+
+# --- The post check of a review post: one read ---
+
+
+def plan(reviews=1, comments=2, body="r11"):
+    """A dry run's plan of `reviews` batches holding `comments` comments, the first review's body `body`."""
+    return DryRunPlan(reviews, comments, body, True, (1, 2), (), (5,), (), ((1, 5), (2,))[:reviews])
+
+
+def review_url(i):
+    return f"https://github.com/acme-org/acme-app/pull/1712#pullrequestreview-{i}"
+
+
+@respx.mock
+async def test_check_review_holds():
+    """My new review at the head in the event's state, its comments and body as planned. A login's case is not
+    the forge's; another's review and one listed before the post are not new."""
+    respx.get(f"{BASE}/pulls/1712/reviews").respond(200, json=[
+        review_json(10, "APPROVED"), review_json(11, "APPROVED", user={"login": "Octo"}),
+        review_json(12, "APPROVED", user={"login": "octo-author"})])
+    comments = respx.get(f"{BASE}/pulls/1712/reviews/11/comments").respond(200, json=[
+        {"path": "a.kt", "line": 1, "body": "x"}, {"path": "b.kt", "line": None, "original_line": 2, "body": "y"}])
+    check = await reader().check_review(1712, "octo", {10}, plan(body="r11\r\n"), "APPROVE", HEAD)
+    assert check == ReviewCheck(None, ((1, review_url(11)),), (11,), True)
+    assert comments.call_count == 1
+
+
+@respx.mock
+async def test_check_review_counts_comments():
+    respx.get(f"{BASE}/pulls/1712/reviews").respond(200, json=[review_json(11, "APPROVED")])
+    comments = respx.get(f"{BASE}/pulls/1712/reviews/11/comments")
+    comments.respond(200, json=[{"path": "a.kt", "line": 1, "body": "x"}])
+    check = await reader().check_review(1712, "octo", set(), plan(), "APPROVE", HEAD)
+    # Landed as a batch all the same: GitHub shows the review, as planned but for its comments.
+    assert check == ReviewCheck("GitHub shows 1 comment(s), not 2", ((1, review_url(11)),), (11,), True)
+    # The comments as planned: then the first review's body.
+    comments.respond(200, json=[{"path": "a.kt", "line": 1, "body": "x"}] * 2)
+    check = await reader().check_review(1712, "octo", set(), plan(body="Something else"), "APPROVE", HEAD)
+    assert check.why == "the first new review's body is not the planned one"
+
+
+@pytest.mark.parametrize("listed, why, new", [
+    ([], "GitHub shows no new review", False),
+    ([review_json(11, "COMMENTED")], "a new review is COMMENTED, not APPROVED", True),
+    ([review_json(11, "APPROVED", commit_id="b" * 40)], "a new review is for commit bbbbbbbbb", True),
+], ids=["none", "state", "commit"])
+@respx.mock
+async def test_check_review_wrong_state(listed, why, new):
+    respx.get(f"{BASE}/pulls/1712/reviews").respond(200, json=listed)
+    comments = respx.get(f"{BASE}/pulls/1712/reviews/11/comments").respond(200, json=[])
+    assert await reader().check_review(1712, "octo", set(), plan(), "APPROVE", HEAD) == ReviewCheck(why, (), (), new)
+    assert not comments.called  # read only once the rest holds
+
+
+@respx.mock
+async def test_check_review_partial_prefix():
+    """The batches landed are my new reviews at the head in the planned state, oldest first, at most as many as
+    planned: a prefix of the plan."""
+    route = respx.get(f"{BASE}/pulls/1712/reviews")
+    route.respond(200, json=[review_json(11, "APPROVED")])
+    check = await reader().check_review(1712, "octo", set(), plan(reviews=2, comments=1), "APPROVE", HEAD)
+    assert check == ReviewCheck("GitHub shows 1 new review(s), not 2", ((1, review_url(11)),), (11,), True)
+    # Another new review of mine (from the laptop) is no batch of this post.
+    route.respond(200, json=[review_json(11, "APPROVED"), review_json(10, "COMMENTED")])
+    check = await reader().check_review(1712, "octo", set(), plan(reviews=2, comments=1), "APPROVE", HEAD)
+    assert check == ReviewCheck("a new review is COMMENTED, not APPROVED", ((1, review_url(11)),), (11,), True)
+    # More than planned: the first ones are the batches.
+    route.respond(200, json=[review_json(12, "APPROVED"), review_json(11, "APPROVED")])
+    check = await reader().check_review(1712, "octo", set(), plan(), "APPROVE", HEAD)
+    assert check == ReviewCheck("GitHub shows 2 new review(s), not 1", ((1, review_url(11)),), (11,), True)
 
 
 @pytest.mark.parametrize("closed_at, expected", [("2026-11-01T10:00:00Z", "2026-11-01T10:00:00Z"), (None, "")])

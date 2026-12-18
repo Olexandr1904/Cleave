@@ -24,6 +24,7 @@ import orchestrator.reviewer.small_jobs as small_jobs_module
 from config.schemas import (
     DashboardConfig,
     GitHubConfig,
+    GitLabConfig,
     GlobalConfig,
     JiraConfig,
     LoadedProject,
@@ -51,14 +52,19 @@ from main import (
 from orchestrator.daemon_loop import DaemonLoop
 from orchestrator.projects import Projects
 from orchestrator.reviewer.actions import ReviewerActions
+from orchestrator.reviewer.clone import gitlab_pr_ref
 from orchestrator.reviewer.db import connect
 from orchestrator.reviewer.forge_github import ForgeError
+from orchestrator.reviewer.forge_gitlab import GitLabForgeReader
 from orchestrator.reviewer.models import Post
+from orchestrator.reviewer.poster_gitlab import GitLabPoster
 from orchestrator.reviewer.posting import Posting
+from orchestrator.reviewer.readiness_gitlab import GitLabReadiness
 from orchestrator.reviewer.reply_llm import ReplyParser
 from orchestrator.reviewer.small_jobs import SmallRunnerConfig
 from orchestrator.reviewer.store import ReviewerStore
 from orchestrator.setup.service import SetupService
+from orchestrator.switches import Switches
 from orchestrator.tg_live import LiveMessages
 from tests.unit.test_main_startup import _MINIMAL_GLOBAL_YAML
 
@@ -136,6 +142,96 @@ def test_allowed_links():
     assert _allowed_links(upper, _jira("https://Acme.Atlassian.net")) == (   # lowercased, as body_problems expects
         "https://github.com/acme-org/", "https://acme.atlassian.net/")
     assert _allowed_links(app, _jira("")) == ("https://github.com/acme-org/",)   # a Jira tracker with no URL
+
+
+def _gitlab_repo(project_id: str, *, url: str = "https://gitlab.example.com", clone_url: str = "") -> RepoConfig:
+    cfg = RepoConfig()
+    cfg.vcs = VCSConfig(provider="gitlab", gitlab=GitLabConfig(token="tok", project_id=project_id, url=url))
+    cfg.git.clone_url = clone_url
+    cfg.reviewer = ReviewerConfig(enabled=True, base_branch="develop")
+    return cfg
+
+
+def test_gitlab_allowed_links_nested_group():
+    jira = _jira("https://initech.atlassian.net")
+    assert _allowed_links(_gitlab_repo("team/sub/example-repo"), jira) == (
+        "https://gitlab.example.com/team/", "https://initech.atlassian.net/")
+    numeric = _gitlab_repo("4242", clone_url="https://gitlab.example.com/team/sub/example-repo.git")
+    assert _allowed_links(numeric, jira) == ("https://gitlab.example.com/team/", "https://initech.atlassian.net/")
+    upper = _gitlab_repo("Team/example-repo", url="https://GitLab.example.com/")
+    assert _allowed_links(upper, ProjectConfig(tracker=TrackerConfig(provider="trello"))) == (   # lowercased
+        "https://gitlab.example.com/team/", "https://trello.com/")
+    # A numeric id without git.clone_url names no group: no link to GitLab is allowed.
+    assert _allowed_links(_gitlab_repo("4242"), jira) == ("https://initech.atlassian.net/",)
+
+
+def test_gitlab_context_built(tmp_path):
+    projects = {"acme": LoadedProject(config=_jira("https://initech.atlassian.net"), repos={
+        "app": _gitlab_repo("team/example-repo"),
+        "web": _gitlab_repo("4242", url="https://gitlab.example.com/", clone_url=(
+            "https://gitlab.example.com/team/sub/example-web.git")),
+    })}
+    on_auth_failure, _ = _reporters()
+
+    app, web = _reviewer_contexts(_global(tmp_path), projects, on_auth_failure)
+
+    assert app.scope == "acme/app"
+    assert app.clone.path == tmp_path / "rv" / "repos" / "acme" / "app"
+    assert app.clone.url == "https://gitlab.example.com/team/example-repo.git"   # clone_target's
+    assert (app.clone._git_user, app.clone._pr_ref) == ("oauth2", gitlab_pr_ref)
+    assert isinstance(app.forge, GitLabForgeReader)
+    assert app.forge.repo == "team/example-repo"
+    assert app.forge.pr_url(12) == "https://gitlab.example.com/team/example-repo/-/merge_requests/12"
+    assert app.forge._adapter._project_path == "team%2Fexample-repo"
+    assert isinstance(app.readiness, GitLabReadiness) and app.readiness.repo == "team/example-repo"
+    assert isinstance(app.poster, GitLabPoster) and app.poster.repo == "team/example-repo"
+    assert app.allowed_links == ("https://gitlab.example.com/team/", "https://initech.atlassian.net/")
+    assert "tok" not in repr(app)
+    # A numeric id: the API by the id, the path and the links from git.clone_url.
+    assert web.clone.url == "https://gitlab.example.com/team/sub/example-web.git"
+    assert web.forge._adapter._project_path == "4242"
+    assert (web.forge.repo, web.readiness.repo, web.poster.repo) == ("team/sub/example-web",) * 3
+    assert web.forge.commit_url("a" * 9) == "https://gitlab.example.com/team/sub/example-web/-/commit/aaaaaaaaa"
+
+
+def test_gitlab_numeric_id_without_clone_url_skipped(tmp_path, caplog):
+    projects = {"acme": LoadedProject(repos={
+        "app": _gitlab_repo("4242"),
+        # Not under vcs.gitlab.url: no project path can be read from it.
+        "web": _gitlab_repo("4243", url="https://gitlab.example.com/git",
+                            clone_url="https://gitlab.example.com/team/example-web.git"),
+        "api": _gitlab_repo("team/example-api"),
+    })}
+    on_auth_failure, _ = _reporters()
+    with caplog.at_level(logging.WARNING):
+        [api] = _reviewer_contexts(_global(tmp_path), projects, on_auth_failure)
+    assert api.scope == "acme/api"
+    [app, web] = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert "acme/app" in app and "git.clone_url" in app and "not reviewed" in app
+    assert "acme/web" in web and "not reviewed" in web
+
+
+@respx.mock
+async def test_gitlab_context_token_failing_pauses(tmp_path):
+    projects = {"acme": LoadedProject(repos={"app": _gitlab_repo("team/example-repo")})}
+    on_auth_failure, reported = _reporters()
+    [ctx] = _reviewer_contexts(_global(tmp_path), projects, on_auth_failure)
+    # GitLab's 401 is reported on the repo's forge credential, as GitHub's is.
+    respx.get(url__regex=r"https://gitlab\.example\.com/api/v4/projects/team%2Fexample-repo/merge_requests.*"
+              ).respond(401)
+    with pytest.raises(ForgeError, match="^GitLab 401$"):
+        await ctx.forge.open_prs()
+    assert reported == [("forge:acme/app", 401)]
+    # While that credential fails, the repo's poll pauses: nothing is read from GitLab.
+    conn = connect(tmp_path / "rv" / "reviewer.db")
+    store = ReviewerStore(conn)
+    service = service_module.ReviewerService([ctx], store, Switches(conn), lambda key: key == "forge:acme/app",
+                                             None)
+    calls = len(respx.calls)
+    await service.poll(ctx)
+    assert len(respx.calls) == calls
+    assert (store.repo_state("acme/app").status, store.repo_state("acme/app").reason) == (
+        "token_failing", "forge token failing")
 
 
 def test_contexts_have_poster(tmp_path):

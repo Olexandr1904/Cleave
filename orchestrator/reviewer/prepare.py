@@ -11,12 +11,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from config.schemas import JOB_PATH_PLACEHOLDERS, PREPARE_STEP_PLACEHOLDERS, ProcessPartConfig
+from orchestrator.reviewer.anchors import ANCHORS_PREPARED, anchor_map
 from orchestrator.reviewer.board import FIX_KINDS, TICKET_KEY
 from orchestrator.reviewer.clone import CloneError, ReviewClone
 from orchestrator.reviewer.commands import (
     NO_HOST_GIT_ENV, TEMPLATE_ERRORS, base_env, expand, placeholder_values, run_command, stderr_tail,
 )
-from orchestrator.reviewer.forge_github import ForgeError
+from orchestrator.reviewer.forge import ForgeError
+from orchestrator.reviewer.forge_words import GITLAB, forge_name, pr_ref
 from orchestrator.reviewer.markdown import fenced
 from orchestrator.reviewer.models import Job, PRComments, PRFull
 from orchestrator.reviewer.readiness import ReadinessError
@@ -26,7 +28,7 @@ from orchestrator.reviewer.store import ReviewerStore
 from orchestrator.tg_i18n import N_
 
 _STEP_TIMEOUT = 300
-_TOKEN_FAILING = frozenset({"GitHub 401", "GitHub 403"})
+_TOKEN_FAILING = frozenset({401, 403})  # the forge's statuses for a token it refuses
 _FORGE_ERROR_LIMIT = 200
 _HEADING = re.compile(r"(#{1,6})(?:[ \t]+(.*))?$")
 _CLOSING = re.compile(r"(?:^|[ \t]+)#+$")
@@ -42,6 +44,11 @@ class PrepareError(Exception):
         self.outcome = outcome
         self.reason = reason
         self.drift = drift
+
+
+# What a process document file is called in the run directory (the session's only copy of it).
+PROCESS_DOC_COPY = "process_doc.md"
+ADDRESS_DOC_COPY = "address_doc.md"
 
 
 @dataclass(frozen=True)
@@ -185,9 +192,27 @@ async def prior_comments_md(forge, number: int) -> str:
     blocks: dict[int, list[str]] = {}
     for c in comments:
         where = c["path"] if c["line"] is None else f'{c["path"]}:{c["line"]}'
-        blocks.setdefault(c["pr"], [f'## PR #{c["pr"]}: {_one_line(c["title"])}']).append(
+        blocks.setdefault(c["pr"], [f'## PR {pr_ref(c["pr"])}: {_one_line(c["title"])}']).append(
             f'- {c["login"]} `{where}`: {_one_line(c["body"])}')
     return "\n\n".join("\n".join(lines) for lines in blocks.values()) + "\n" if blocks else "(none)\n"
+
+
+def _numstat(text: str) -> tuple[int, int]:
+    """(files, added + deleted lines) of a `git diff --numstat`; a binary file's `-` counts as 0."""
+    files = changed = 0
+    lines = text.split("\n")  # not splitlines(): a path's U+2028, U+2029 or U+0085 is not a break
+    if lines and lines[-1] == "":
+        lines.pop()
+    for line in lines:
+        added, deleted, _ = line.split("\t", 2)
+        files += 1
+        changed += sum(int(n) for n in (added, deleted) if n.isdigit())
+    return files, changed
+
+
+def _anchors_json(diff_text: str) -> str:
+    amap = {path: {str(n): kind for n, kind in lines.items()} for path, lines in anchor_map(diff_text).items()}
+    return json.dumps(amap, indent=2, ensure_ascii=False) + "\n"
 
 
 def _write_json(path: Path, data: dict | list) -> None:
@@ -224,22 +249,35 @@ async def prepare(
 
 def _prepare_error(e: Exception, drift: bool = False) -> PrepareError:
     if isinstance(e, ForgeError):
-        if str(e) in _TOKEN_FAILING:
+        if e.status in _TOKEN_FAILING:
             return PrepareError("requeue", "forge token failing", drift)
         if e.unavailable:
-            return PrepareError("unavailable", "GitHub unavailable", drift)
+            return PrepareError("unavailable", f"{forge_name()} unavailable", drift)
         return PrepareError("failed", str(e)[:_FORGE_ERROR_LIMIT], drift)
     return PrepareError("failed", str(e), drift)  # a CloneError's or ReadinessError's text is already redacted
 
 
-def _drift(ctx: RepoContext, store: ReviewerStore, now: str) -> bool:
+def _read_doc_file(path: str) -> str:
+    """A process document file beside the YAML; it can be deleted after the config was loaded."""
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except OSError:
+        raise PrepareError("failed", f"the process document file is missing: {Path(path).name}") from None
+    except UnicodeDecodeError:
+        raise PrepareError("failed", f"the process document file is unreadable: {Path(path).name}") from None
+
+
+def _drift(ctx: RepoContext, store: ReviewerStore, now: str, doc_text: str | None = None) -> bool:
     """Whether the preparation section changed since the last job's (its new hash stored); read from the review
-    clone under its lock, so parallel Prepares of one repo report a change once."""
+    clone under its lock (or from `doc_text`, the doc_file's text), so parallel Prepares of one repo report a
+    change once."""
     process = ctx.cfg.process
     heading = process.prepare_section
-    section = section_text((ctx.clone.path / process.doc).read_text(encoding="utf-8"), heading)
+    if doc_text is None:
+        doc_text = (ctx.clone.path / process.doc).read_text(encoding="utf-8")
+    section = section_text(doc_text, heading)
     if section is None:
-        raise PrepareError("failed", f'section "{heading}" not found in {process.doc}')
+        raise PrepareError("failed", f'section "{heading}" not found in {process.doc or Path(process.doc_path).name}')
     new, old = section_hash(section), store.prepare_hash(ctx.scope)
     if new != old:
         store.set_prepare_hash(ctx.scope, new, now)
@@ -258,16 +296,22 @@ async def _prepare(
     if pr.head_sha != head:
         raise PrepareError("superseded", "head moved")
     findings = _findings_of(store, job) if job.kind == "findings" else None
+    # A document file is read once: the drift hash and the session's copy are of the same text.
+    copies: dict[str, str] = {}
+    if process.doc_path:
+        copies[PROCESS_DOC_COPY] = _read_doc_file(process.doc_path)
+    if job.kind in FIX_KINDS and process.address_doc_path:
+        copies[ADDRESS_DOC_COPY] = _read_doc_file(process.address_doc_path)
     async with ctx.clone.lock:
         base_sha = await ctx.clone.refresh()
-        if not ctx.clone.has_file(doc):
+        if doc and not ctx.clone.has_file(doc):
             raise PrepareError("failed", f"{doc} not on {base}")
-        if job.kind in FIX_KINDS and not ctx.clone.has_file(process.address_doc):
+        if job.kind in FIX_KINDS and process.address_doc and not ctx.clone.has_file(process.address_doc):
             raise PrepareError("failed", f"{process.address_doc} not on {base}")
         if await ctx.clone.fetch_pr_head(n) != head:
             raise PrepareError("superseded", "head moved")
         # The drift check comes before everything that may fail: a changed section is reported even then.
-        drift = _drift(ctx, store, now)
+        drift = _drift(ctx, store, now, copies.get(PROCESS_DOC_COPY))
         try:
             # The readiness command needs the forge token: it runs from the review clone, never a job clone.
             threads = await ctx.readiness.threads(ctx.clone.path, n)
@@ -289,17 +333,18 @@ async def _prepare(
             raise _prepare_error(e, drift) from None
     try:
         return await _prepare_job_clone(ctx, clone, pr, paths, tracker, drift, threads, findings=findings,
-                                        review=job.kind == "review")
+                                        review=job.kind == "review", copies=copies)
     except (ForgeError, CloneError, ReadinessError) as e:
         raise _prepare_error(e, drift) from None
 
 
 async def _prepare_job_clone(
     ctx: RepoContext, clone: ReviewClone, pr: PRFull, paths: JobPaths, tracker, drift: bool, threads: dict,
-    *, findings: list[dict] | None = None, review: bool = False,
+    *, findings: list[dict] | None = None, review: bool = False, copies: dict[str, str] | None = None,
 ) -> Prepared:
     """The rest of Prepare, in the job clone, the review clone's lock not held. `findings`: a findings job's
-    findings.json. `review`: a review job, the only one that reads the head's checks and earlier PRs' comments."""
+    findings.json. `review`: a review job, the only one that reads the head's checks and earlier PRs' comments.
+    `copies`: the document files' texts by the name they get in the run directory."""
     process, n, head = ctx.cfg.process, pr.number, pr.head_sha
     await clone.detach_at_base()
     # Again on the job clone's checkout: the base branch may since have put a symlink on the way.
@@ -318,9 +363,21 @@ async def _prepare_job_clone(
     await clone.add_worktree(paths.worktree, head)
 
     run = paths.run_dir
-    changed = pr.additions + pr.deletions
+    for name, text in (copies or {}).items():  # the session reads no file outside its directory
+        (run / name).write_text(text, encoding="utf-8")
+    files, changed = pr.changed_files, pr.additions + pr.deletions
+    if ctx.forge.name == GITLAB:
+        # The MR API has no additions or deletions: count them from the diff.
+        files, changed = _numstat(await clone.diff(merge_base, head, "--numstat"))
+        # GitLab's poster anchors by Cleave's map (GitHub's tools by the repo's own). The session reads the run's
+        # copy; the poster, after the job, the job copy's (a name it reserves). A repo's prepare step that writes the
+        # same name in the run directory (below) overrides only the first.
+        anchors = _anchors_json(await clone.diff(merge_base, head, "-U3"))
+        paths.job_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (run / "anchors.json").write_text(anchors, encoding="utf-8")
+        (paths.job_dir / ANCHORS_PREPARED).write_text(anchors, encoding="utf-8")
     (run / "meta.env").write_text(
-        meta_env(head, pr.base, pr.changed_files, changed, merge_base, paths.worktree), encoding="utf-8")
+        meta_env(head, pr.base, files, changed, merge_base, paths.worktree), encoding="utf-8")
     (run / "pr_body.md").write_text(f"{pr.title}\n\n{pr.body}\n", encoding="utf-8")
     (run / "existing_comments.md").write_text(existing_comments_md(await ctx.forge.comments(n)), encoding="utf-8")
     if review:

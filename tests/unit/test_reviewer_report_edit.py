@@ -371,12 +371,12 @@ def test_cross_repo_references_need_an_allowed_github_owner():
     assert body_problems("see -evil-org/phish#1", ALLOWED) == ["links to -evil-org/phish#1"]
 
 
-def _runtime(text: str) -> float:
+def _runtime(text: str, forge: str = "GitHub") -> float:
     """The best of three runs: noise only ever adds time."""
     runs = []
     for _ in range(3):
         start = time.perf_counter()
-        body_problems(text, ALLOWED)
+        body_problems(text, ALLOWED, forge=forge)
         runs.append(time.perf_counter() - start)
     return min(runs)
 
@@ -400,6 +400,181 @@ def test_body_problems_in_linear_time(hostile):
 @pytest.mark.parametrize("text, problems", list(BODY_EDGES.values()), ids=list(BODY_EDGES))
 def test_body_problems_edges(text, problems):
     assert body_problems(text, ALLOWED) == problems
+
+
+# --- GitLab: its references and quick actions ---
+
+GITLAB_ALLOWED = ("https://gitlab.example.com/team/", "https://initech.atlassian.net/")
+REPO_URL = "https://gitlab.example.com/team/example-repo"
+MR_12 = f"{REPO_URL}/-/merge_requests/12"  # the MR a text is posted on
+
+
+def _ref(reference: str) -> str:
+    return f"has a GitLab reference ({reference})"
+
+
+def _action(command: str) -> str:
+    return f"has a GitLab quick action (/{command})"
+
+
+@pytest.mark.parametrize("text, problems", [
+    ("see !12", [_ref("!12")]),
+    ("see team/example-repo!12", [_ref("team/example-repo!12")]),
+    ("see team/sub/example-repo!12", [_ref("team/sub/example-repo!12")]),
+    ("fixes #3", [_ref("#3")]),
+    ("fixes team/example-repo#3", [_ref("team/example-repo#3")]),  # one problem, not a GitHub cross-repo link too
+    ("part of &4", [_ref("&4")]),
+    ("snippet $7", [_ref("$7")]),
+    ("as in other/repo@1234567", [_ref("other/repo@1234567")]),  # another project's commit
+    # GitLab reads its references in the rendered text: escapes dropped, entities decoded.
+    ("escaped \\#3", [_ref("#3")]),
+    ("x &amp;4", [_ref("&4")]),
+    ("entity &#33;5", [_ref("!5"), _ref("#33")]),
+    # Only the part of a URL every autolink surely takes is a link: what follows it is text, read for references.
+    ("https://gitlab.example.com/team/x>!12", [_ref("!12")]),
+    ("https://gitlab.example.com/team/x and !12", [_ref("!12")]),
+    ("[a](https://gitlab.example.com/team/example-repo/x)!12", [_ref("!12")]),
+    ("[a](https://gitlab.example.com/team/example-repo/x)#3", [_ref("#3")]),
+    ('https://gitlab.example.com/team/example-repo/x"!12', [_ref("!12")]),
+    ("https://gitlab.example.com/team/example-repo/x)!12", [_ref("!12")]),
+    ("https://gitlab.example.com/team/example-repo/x,!12", [_ref("!12")]),
+    ("https://gitlab.example.com/team/example-repo/x&amp;!12", [_ref("!12")]),
+    ("https://gitlab.example.com/team/example-repo/x\u3000!12", [_ref("!12")]),  # any Unicode space ends it
+    ("https://gitlab.example.com/team/example-repo/x\u200b!12", [_ref("!12")]),  # ... and a zero-width space
+])
+def test_gitlab_refs_refused(text, problems):
+    assert body_problems(text, GITLAB_ALLOWED, forge="GitLab") == problems
+
+
+@pytest.mark.parametrize("text", [
+    "`!12`, `#3`, `&4`, `~bug`, `%v1` and `other/repo@1234567`",  # a "$" before a tick reads the line whole
+    "```\nsee !12, #3, &4, ~bug, %v1, $7\n```",
+])
+def test_gitlab_refs_in_code_allowed(text):
+    assert body_problems(text, GITLAB_ALLOWED, forge="GitLab") == []
+
+
+@pytest.mark.parametrize("text", [
+    "Fixed in 26c4929c5.",  # this MR's commit: a fix reply names it
+    "50% of the calls (all 100%).",
+    "Kept in ~/.gradle, about ~ 5 of them.",
+    "See CartMapper.kt#L12, where a != b!",
+    "Links: https://gitlab.example.com/team/example-repo/-/merge_requests/12#note_5 and"
+    " https://initech.atlassian.net/browse/ACME-1",
+    # Labels and milestones neither notify nor act (spec section 7).
+    "About ~200ms slower, labelled ~bug and ~\"needs review\", due in %v1.2 or %\"Sprint 5\", for 50% of calls.",
+    # GitLab reads no reference inside a link: a bare URL or a link's destination.
+    "https://gitlab.example.com/team/example-repo/-/merge_requests/12/diffs#26c4929c5_10_12",
+    "[line 12](https://gitlab.example.com/team/example-repo/-/merge_requests/12/diffs#26c4929c5_10_12)",
+    "https://initech.atlassian.net/issues/?jql=project%20%3D%20ACME#12",
+    "[r]: https://gitlab.example.com/team/example-repo/-/blob/main/README.md#2-setup",
+])
+def test_gitlab_non_references_allowed(text):
+    assert body_problems(text, GITLAB_ALLOWED, forge="GitLab", pr_url=MR_12) == []
+
+
+@pytest.mark.parametrize("text, link", [
+    # GitLab reads a full URL to an issue, an MR or an epic of its own instance as a reference to it.
+    ("see https://gitlab.example.com/team/example-repo/-/issues/5", f"{REPO_URL}/-/issues/5"),
+    ("see https://gitlab.example.com/team/example-repo/-/merge_requests/13.", f"{REPO_URL}/-/merge_requests/13"),
+    ("see https://gitlab.example.com/team/example-repo/-/merge_requests/123#note_1",
+     f"{REPO_URL}/-/merge_requests/123#note_1"),  # not MR 12's own
+    ("see https://gitlab.example.com/team/-/epics/3", "https://gitlab.example.com/team/-/epics/3"),
+    # ... and in their older forms, without the "/-".
+    ("see https://gitlab.example.com/team/example-repo/issues/5", f"{REPO_URL}/issues/5"),
+    ("see https://gitlab.example.com/team/example-repo/merge_requests/13/diffs", f"{REPO_URL}/merge_requests/13/diffs"),
+    # A link's destination as well as a bare URL.
+    ("as [there](https://gitlab.example.com/team/example-repo/-/issues/5)", f"{REPO_URL}/-/issues/5"),
+    ("<a href='https://gitlab.example.com/team/example-repo/-/issues/5'>x</a>", f"{REPO_URL}/-/issues/5"),
+])
+def test_gitlab_links_to_other_issues_and_mrs_refused(text, link):
+    assert body_problems(text, GITLAB_ALLOWED, forge="GitLab", pr_url=MR_12) == [_ref(link)]
+
+
+def test_gitlab_links_to_the_mr_itself_allowed():
+    for text in (f"{MR_12}#note_5", f"[diff]({MR_12}/diffs#26c4929c5_10_12)", f"{REPO_URL}/merge_requests/12"):
+        assert body_problems(text, GITLAB_ALLOWED, forge="GitLab", pr_url=MR_12) == [], text
+    # Without the MR's URL any MR link is another's.
+    assert body_problems(f"{MR_12}#note_5", GITLAB_ALLOWED, forge="GitLab") == [_ref(f"{MR_12}#note_5")]
+    # GitHub reads no such link as a reference.
+    assert body_problems("see https://github.com/acme-org/acme-app/issues/5", ALLOWED, forge="GitHub") == []
+
+
+@pytest.mark.parametrize("text, problems", [
+    ("![x](https://gitlab.example.com/team/a.png)", ["has an image"]),
+    ("see https://gitlab.example.com/other/x", ["links to https://gitlab.example.com/other/x"]),
+    ("see https://github.com/acme-org/x", ["links to https://github.com/acme-org/x"]),
+    ("ping @alice.", ["mentions @alice"]),
+    ("ping @_bot and @a.b", ["mentions @_bot", "mentions @a.b"]),  # GitLab names take "_" and "."
+])
+def test_gitlab_images_links_and_mentions(text, problems):
+    assert body_problems(text, GITLAB_ALLOWED, forge="GitLab") == problems
+
+
+@pytest.mark.parametrize("text, problems", [*BODY_EDGES.values(),
+                                            ("fixes #3, !12, &4, ~bug, %v1 and $7\n/approve", [])])
+def test_github_rules_unchanged(text, problems):
+    assert body_problems(text, ALLOWED, forge="GitHub") == problems
+
+
+@pytest.mark.parametrize("text, problems", [
+    ("Looks good.\n/merge", [_action("merge")]),
+    ("/approve", [_action("approve")]),
+    ("Done.\n/close\nThanks.", [_action("close")]),
+    ("Done.\n   /approve", [_action("approve")]),
+    ("\t/Unapprove", [_action("Unapprove")]),
+    ("/assign_reviewer @x", [_action("assign_reviewer"), "mentions @x"]),
+    ("/title A new title", [_action("title")]),
+    ("/usr/bin/env at a line's start", [_action("usr")]),
+    # GitLab's own scan skips only a block it pairs as it does: a line starting with ``` up to the next line that
+    # is exactly ```, with a character between them; with a "\r" in the text, no block is skipped.
+    ("~~~\n/approve\n~~~", [_action("approve")]),
+    ("````\n/approve\n````", [_action("approve")]),
+    ("```\n/approve", [_action("approve")]),
+    ("```\n```\nx\n```\n/approve\n```", [_action("approve")]),
+    ("x\r```\n/approve\n```", [_action("approve")]),
+    ("```\r\n/approve\r\n```", [_action("approve")]),
+    ("```\r/approve\r```", [_action("approve")]),
+    ("- a\n  ```\n  /approve\n  ```", [_action("approve")]),
+    # ... and none after a line where another span it skips may start and run into a block.
+    ("Run `make`:\n\n```\n/approve\n```", [_action("approve")]),
+    ("<div>\n```\n</div>\n```\nx\n```\n/approve\n```", [_action("approve")]),
+    (">>>\n```\n>>>\n/approve\n```", [_action("approve")]),
+])
+def test_gitlab_quick_actions_refused(text, problems):
+    assert body_problems(text, GITLAB_ALLOWED, forge="GitLab") == problems
+
+
+@pytest.mark.parametrize("text", [
+    "```\n/approve\n```",
+    "```bash\n/usr/bin/env bash\n```",
+    "Text first.\n\n```\n/merge\n```\n\nAnd after.",
+    "```\na\n```\n```\n/approve\n```",
+    "Reply with `/approve` once it is green.",
+    "`/approve`",
+    "It runs /usr/bin/env first.",
+    "// a comment\n/* a block */",
+])
+def test_gitlab_quick_actions_in_code_allowed(text):
+    assert body_problems(text, GITLAB_ALLOWED, forge="GitLab") == []
+
+
+GITLAB_HOSTILE = {
+    **HOSTILE,
+    "path-run": lambda n: "a." * n + "a",  # never reaches a sigil
+    "percent-run": lambda n: "%" * n,
+    "tilde-run": lambda n: "x " + "~" * n,  # not a fence line
+    "mention-dots": lambda n: "@a" + "." * n,
+    "unpaired-openers": lambda n: "````\n" * (n // 5),
+    "quick-actions": lambda n: "/a\n" * (n // 3),
+    "linked-references": lambda n: "https://gitlab.example.com/team/x" + "/issues/1" * (n // 9),
+    "linked-reference-links": lambda n: "[a](https://gitlab.example.com/team/x/-/merge_requests/1)" * (n // 56),
+}
+
+
+@pytest.mark.parametrize("hostile", list(GITLAB_HOSTILE.values()), ids=list(GITLAB_HOSTILE))
+def test_gitlab_body_problems_in_linear_time(hostile):
+    assert _runtime(hostile(160_000), "GitLab") < 8 * _runtime(hostile(40_000), "GitLab")
 
 
 def test_ensure_base_and_item_text(tmp_path):

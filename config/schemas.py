@@ -439,6 +439,9 @@ class ReadinessPartConfig:
 @dataclass
 class ProcessPartConfig:
     doc: str = ""
+    # The process document as a file beside the repo's YAML (any forge); exactly one of doc and doc_file is set.
+    doc_file: str = ""
+    doc_path: str = field(default="", init=False)  # set by the loader: the file's absolute path
     prepare_section: str = "Prepare"
     recheck_section: str = "Re-check"
     run_dir: str = ""
@@ -448,12 +451,19 @@ class ProcessPartConfig:
     helper_scripts: list[str] = field(default_factory=list)
     # The repo's author-side document for answering threads on the operator's own PRs; "" = no address jobs.
     address_doc: str = ""
-    # A fix touching a path matching one of these is never pushed.
+    address_doc_file: str = ""
+    address_doc_path: str = field(default="", init=False)  # set by the loader: the file's absolute path
+    # A fix touching a path matching one of these is never pushed; the loader's per-forge default when omitted.
     address_protected: list[str] = field(default_factory=lambda: [".github/**"])
     # The document's section a review of a PR of sharded_min_files or more files follows in place of the steps
     # after prepare_section; "" = every PR takes those steps.
     sharded_section: str = ""
     sharded_min_files: int = 40
+
+    @property
+    def has_address_doc(self) -> bool:
+        """Whether the repo takes address jobs: its author-side document is in the repo or a file beside the YAML."""
+        return bool(self.address_doc or self.address_doc_file)
 
 
 @dataclass

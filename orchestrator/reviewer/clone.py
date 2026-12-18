@@ -7,6 +7,7 @@ import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from health.validators import host_git_identity, identity_missing
 from orchestrator.reviewer.commands import NO_HOST_GIT_ENV, base_env, redact, run_command, stderr_tail
@@ -84,6 +85,10 @@ def github_clone_url(owner: str, repo: str) -> str:
     return f"https://github.com/{owner}/{repo}.git"
 
 
+github_pr_ref = "refs/pull/{number}/head"
+gitlab_pr_ref = "refs/merge-requests/{number}/head"
+
+
 class CloneError(Exception):
     pass
 
@@ -97,12 +102,15 @@ class ReviewClone:
     (make_job_clone()).
     """
 
-    def __init__(self, path: Path, url: str, base_branch: str, token: str, timeout: float = 300.0):
+    def __init__(self, path: Path, url: str, base_branch: str, token: str, timeout: float = 300.0, *,
+                 git_user: str = "x-access-token", pr_ref: str = github_pr_ref):
         self.path = Path(path).absolute()
         self.url = url
         self._base = base_branch
         self._token = token
         self._timeout = timeout
+        self._git_user = git_user
+        self._pr_ref = pr_ref
         self.lock = asyncio.Lock()
 
     def __repr__(self) -> str:
@@ -148,7 +156,7 @@ class ReviewClone:
     async def fetch_pr_head(self, number: int) -> str:
         """Fetch the PR's head into the local branch pr-review/<number> and return its sha."""
         ref = f"refs/heads/pr-review/{number}"
-        await self._git("fetch", ["-C", str(self.path), "fetch", "origin", f"+refs/pull/{number}/head:{ref}"])
+        await self._git("fetch", ["-C", str(self.path), "fetch", "origin", f"+{self._pr_ref.format(number=number)}:{ref}"])
         return (await self._git("rev-parse", ["-C", str(self.path), "rev-parse", ref])).strip()
 
     async def make_job_clone(self, dest: Path, number: int) -> ReviewClone:
@@ -162,7 +170,8 @@ class ReviewClone:
             raise CloneError(f"job clone path exists: {dest}")
         dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         await self._git("clone", ["clone", "--local", "--no-checkout", str(self.path), str(dest)])
-        job = ReviewClone(dest, str(self.path), self._base, "", self._timeout)
+        job = ReviewClone(dest, str(self.path), self._base, "", self._timeout, git_user=self._git_user,
+                          pr_ref=self._pr_ref)
         await job._git("update-ref", ["-C", str(dest), "update-ref", f"refs/heads/{self._base}",
                                       f"refs/remotes/origin/{self._base}"])
         await job._git("update-ref", ["-C", str(dest), "update-ref", f"refs/heads/pr-review/{number}",
@@ -211,6 +220,13 @@ class ReviewClone:
         """The merge base of `head` and origin/<base>, the configured base branch by default."""
         args = ["-C", str(self.path), "merge-base", f"refs/remotes/origin/{base or self._base}", head]
         return (await self._git("merge-base", args)).strip()
+
+    async def diff(self, base: str, head: str, *options: str) -> str:
+        """`git diff` of base..head with the given options; no colour, no external diff tool, renames detected."""
+        # Fixed paths and prefixes: the output must not depend on the user's or the repo's diff.* config.
+        args = ["-c", "core.quotepath=false", "-C", str(self.path), "diff", "--no-color", "--no-ext-diff", "-M",
+                "--src-prefix=a/", "--dst-prefix=b/", *options, f"{base}..{head}"]
+        return await self._git("diff", args)
 
     async def add_worktree(self, path: Path, head: str) -> None:
         """Check head out detached at path, the PR's symlinks as plain files holding their target (a link
@@ -291,10 +307,17 @@ class ReviewClone:
         for lock in [*git_dir.glob("*.lock"), *(git_dir / "refs").glob("**/*.lock")]:
             lock.unlink()
 
+    def _host(self) -> str:
+        """The header's host: https://<the URL's host[:port]>/ (as skillflow's _network_env, bound to
+        https whatever the URL says); GitHub's for a URL with no host (a job clone's local path)."""
+        netloc = urlsplit(self.url).netloc
+        return f"https://{netloc}/" if netloc else "https://github.com/"
+
     async def _git(self, verb: str, args: list[str]) -> str:
         # path.parent always exists here: the clone branch creates it, and path/.git implies it.
         # The ceiling keeps `git -C path` from walking up into an enclosing repo when path/.git is broken.
-        env = {**git_env(self._token), "GIT_CEILING_DIRECTORIES": str(self.path.parent)}
+        env = {**git_env(self._token, user=self._git_user, host=self._host()),
+               "GIT_CEILING_DIRECTORIES": str(self.path.parent)}
         result = await run_command(["git", *args], cwd=self.path.parent, env=env, timeout=self._timeout)
         if result.timed_out:
             raise CloneError(f"git {verb} timed out after {int(self._timeout)} s")

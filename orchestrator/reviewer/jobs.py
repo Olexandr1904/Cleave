@@ -83,6 +83,7 @@ def plan_jobs(
     posting: frozenset[str] = frozenset(),
     answered: Callable[[Job], frozenset[str]] = lambda job: frozenset(),
     pushed_from: Callable[[Job], str] = lambda job: "",
+    review_bodies: bool = True,
 ) -> Plan:
     """Rules in order: review (new head, turn back), re-check (turn back, new threads), address (turn back, new
     threads or head), findings (new head: never queued here), gone turns, line turns (_line_turns).
@@ -91,7 +92,9 @@ def plan_jobs(
     `posting` (the ids of the jobs with a Post `posting`) is left to its post by the gone-turn rule: the post
     itself takes the turn away; and while a fix job of either kind has one, no address job is queued for its PR.
     `answered(job)`: the thread ids of an address job's replies that landed. `pushed_from(job)`: the head its
-    landed push started from, "" without one.
+    landed push started from, "" without one. `review_bodies`: whether the forge has review bodies (GitHub); on one
+    without (GitLab) an address turn that names no thread (`address_review`) leaves a job nothing to answer, so no
+    address job is queued for it.
     """
     plan = Plan([], [], [])
     states: dict[str, tuple[str, str]] = {}  # job id -> (state, reason)
@@ -138,8 +141,8 @@ def plan_jobs(
                         states.setdefault(j.id, ("superseded", "new threads"))
                 plan.queue.append((number, "recheck", head, key))
         # Address: the operator's own PR.
-        mine = [t for t in row.my_turns if t["action"] in ADDRESS_ACTIONS]
-        if cfg.process.address_doc and "author" in row.roles and mine:
+        mine = [t for t in row.my_turns if t["action"] in ADDRESS_ACTIONS and (review_bodies or t["threads"])]
+        if cfg.process.has_address_doc and "author" in row.roles and mine:
             addresses = [j for j in jobs if j.kind == "address"]
             current = {tid for t in mine for tid in t["threads"]}
             key = f"{head}:{','.join(sorted(current))}"
@@ -201,7 +204,7 @@ def _line_turns(plan: Plan, scope: str, update: BoardUpdate, cfg: ReviewerConfig
     for number, row in update.rows.items():
         # An address turn the address rule does not take (the PR is not mine) keeps its line, as in a repo
         # without address_doc.
-        address = bool(cfg.process.address_doc) and "author" in row.roles
+        address = cfg.process.has_address_doc and "author" in row.roles
         standing = [c for c in _changes(number, row.my_turns, set())
                     if job_kind(c.action, address) is None]
         lines = [turn_line(scope, row, c) for c in standing]

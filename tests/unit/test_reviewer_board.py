@@ -1,8 +1,9 @@
 # tests/unit/test_reviewer_board.py
 from __future__ import annotations
+import json
 from dataclasses import replace
 from orchestrator.reviewer.board import TurnChange, build_board
-from orchestrator.reviewer.models import BoardSnapshot, PRDetails, SnapshotPR, Turn
+from orchestrator.reviewer.models import BoardRow, BoardSnapshot, PRDetails, SnapshotPR, Turn
 
 T0, T1 = "2026-11-20T10:00:00+00:00", "2026-11-20T10:05:00+00:00"
 
@@ -122,3 +123,23 @@ def test_my_request_review_turn_keeps_its_reviewer():
     assert u.rows[1].my_turns == [{"action": "request_review", "threads": [], "reviewer": "rev-a"},
                                   {"action": "request_review", "threads": []},
                                   {"action": "address_review", "threads": []}]
+
+
+def test_board_row_avatars_from_snapshot():
+    """A GitLab snapshot carries each person's avatar (extra["avatars"]): the row keeps them, and they move no
+    last_change. A snapshot without them (GitHub's tool) and a row stored before the field give none."""
+    avatars = {"octo-author": "https://gitlab.example.com/uploads/a.png"}
+    pr = replace(spr(1, [Turn("octo", "review")]), extra={"avatars": avatars})
+    first = build_board(snap(pr), {1: det(1)}, {1: False}, {}, T0).rows
+    assert first[1].avatars == avatars
+    moved = {"octo-author": "https://gitlab.example.com/uploads/b.png"}
+    u = build_board(snap(replace(pr, extra={"avatars": moved})), {1: det(1)}, {1: False}, first, T1)
+    assert (u.rows[1].avatars, u.rows[1].last_change) == (moved, T0)
+    assert build_board(snap(spr(1, [])), {1: det(1)}, {1: False}, {}, T0).rows[1].avatars == {}
+    odd = replace(pr, extra={"avatars": {"octo-author": 7, "x": "https://a/b.png"}})   # a tool's odd field
+    assert build_board(snap(odd), {1: det(1)}, {1: False}, {}, T0).rows[1].avatars == {"x": "https://a/b.png"}
+    assert build_board(snap(replace(pr, extra={"avatars": ["x"]})), {1: det(1)}, {1: False}, {}, T0
+                       ).rows[1].avatars == {}
+    stored = json.loads(first[1].to_json())
+    del stored["avatars"]
+    assert BoardRow.from_json(json.dumps(stored)).avatars == {}

@@ -83,6 +83,7 @@ class FakeClone(ReviewClone):
 
 class FakeForge:
     """The PR as GitHub has it now: open at HEAD unless a test changes it; counts its reads."""
+    name = "GitHub"
     def __init__(self): self.pr, self.error, self.reads = PR, None, 0
     async def pr_full(self, number):
         self.reads += 1
@@ -434,6 +435,26 @@ async def test_session_failure_fails_job(tmp_path, monkeypatch):
     assert rig.state(job) == ("failed", "exit 1: boom")
     assert rig.chat.texts == [FAILED + "exit 1: boom"]
     assert not rig.root(job).exists()
+
+async def test_a_gitlab_repos_job_lines_write_its_mr_with_a_bang(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, monkeypatch)
+    rig.forge.name = "GitLab"
+    rig.outcome = SessionOutcome("failed", error="exit 1: boom")
+    job = rig.add_job()
+    await rig.runner.run_job(job)
+    assert rig.chat.texts == ["[acme/app] !1712: review failed — exit 1: boom"]
+
+async def test_a_gitlab_repos_job_events_write_its_mr_with_a_bang(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, monkeypatch)
+    rig.forge.name = "GitLab"
+    messages = []
+    rig.emit = lambda event_type, message, **kw: messages.append(message)
+    await rig.runner.run_job(rig.add_job())
+    rig.store.save_repo_state(RepoState(SCOPE))   # no `me`: next_job requeues the re-check, outside any job's block
+    rig.add_job(kind="recheck", number=1713, key=f"{HEAD}:T1")
+    assert rig.runner.next_job() is None
+    assert messages == ["acme/app !1712: review job running", "acme/app !1712: review job done",
+                        "acme/app !1713: recheck job queued"]
 
 @pytest.mark.parametrize("where", ["prepare", "run_session"])
 async def test_unexpected_error_fails_job(tmp_path, monkeypatch, caplog, where):
@@ -1147,6 +1168,7 @@ class PollReadiness:
                                                  (Turn("octo", "review"),), {}),))
 
 class PollForge:
+    name = "GitHub"
     async def open_prs(self):
         return {1712: "t"}
     async def details(self, number, updated_at):
@@ -1381,6 +1403,24 @@ async def test_prepared_threads_kept_before_the_session(tmp_path, monkeypatch):
     assert (job_dir / "threads.prepared.json").read_bytes() == prepared
     assert (job_dir / "threads.json").read_bytes() == rewritten
     assert rig.store.run(job.id).notes == [reserved_note("threads.prepared.json")]
+
+async def test_prepared_anchors_kept_from_the_session(tmp_path, monkeypatch):
+    # Prepare's anchor map in the job copy is the poster's: the session's run directory never replaces it.
+    rig = Rig(tmp_path, monkeypatch)
+    async def prepare_writing_anchors(ctx, job, paths, **kw):
+        result = await rig._prepare(ctx, job, paths, **kw)
+        (paths.job_dir / "anchors.prepared.json").write_text('{"app/Cart.kt": {"88": "added"}}')
+        return result
+    monkeypatch.setattr(runner_module, "prepare", prepare_writing_anchors)
+    def write(paths):
+        write_review(paths)
+        (paths.run_dir / "Anchors.Prepared.json").write_text("{}")
+    rig.write = write
+    job = rig.add_job()
+    await rig.runner.run_job(job)
+    assert rig.state(job) == ("done", "")
+    assert (rig.job_dir(job) / "anchors.prepared.json").read_text() == '{"app/Cart.kt": {"88": "added"}}'
+    assert rig.store.run(job.id).notes == [reserved_note("Anchors.Prepared.json")]
 
 TWO_PART_REPORT = (_HEAD_PART + "## Dropped (never posted)\n"
                    + "".join(f"- {n}. Candidate {n} - {'too speculative to keep ' * 6}(xhigh)\n"

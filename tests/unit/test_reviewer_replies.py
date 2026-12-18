@@ -5,6 +5,7 @@ import asyncio
 import gc
 import logging
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -185,7 +186,7 @@ class Rig:
         self.store = ReviewerStore(connect(tmp_path / "rv" / "reviewer.db"))
         self.store.replace_board(SCOPE, {N: board_row(NEW_HEAD), 1730: board_row(NEW_HEAD, number=1730)})
         self.job = self.add_job("review", 100)
-        self.ctx = RepoContext("acme", "app", ReviewerConfig(), None, None, None)
+        self.ctx = RepoContext("acme", "app", ReviewerConfig(), None, None, SimpleNamespace(name="GitHub"))
         self.clock = [T1]
         self.failing = set(failing)
         self.chat, self.posting = FakeChat(self.store), FakePosting()
@@ -843,6 +844,24 @@ async def test_push_anyway_button_no_pushes_nothing(tmp_path):
     await rig.tap("rv_pushx", rig.job.id, 200)
     await rig.tap("rv_no", echo_id(rig.chat.sent[0][1]), rig.last_id())
     assert rig.posting.calls == [] and rig.last() == "Cancelled: nothing was done."
+
+async def test_a_gitlab_repos_answers_name_gitlab_and_write_its_mr_with_a_bang(tmp_path):
+    rig = address_rig(tmp_path)
+    rig.ctx.forge.name = "GitLab"
+    protect(rig)
+    await rig.tap("rv_pushx", rig.job.id, 200)
+    rig.store.add_anchor(CHAT, 400, "", T0.isoformat(), scope=SCOPE, number=1730)  # a large-PR line
+    await rig.reply("review again", 400)
+    replies = rig.router(Posting(rig.store, ledgers_dir=tmp_path / "ledgers", now=lambda: T1), [rig.ctx])
+    rig.store.save_post(Post("p-replies", rig.job.id, SCOPE, N, HEAD, "replies", "posting", T0.isoformat(),
+                             T0.isoformat(), numbers=[1, 3]))
+    await replies.start()
+    assert [text for text, _ in rig.chat.sent] == [
+        f"Push the fix with protected files (.github/workflows/ci.yml) to !{N}, then post every drafted reply?",
+        "Queued a review of !1730 at 8f01a2b3c.",
+        f'[acme/app] !{N}: a post of replies 1 3 was interrupted by a restart. Check the PR, then reply'
+        ' "post replies …" with the ones GitLab does not show.',
+    ]
 
 async def test_push_anyway_button_on_a_findings_message_asks_for_the_push_alone(tmp_path):
     rig = findings_rig(tmp_path)

@@ -14,6 +14,7 @@ from pathlib import Path
 
 from config.schemas import ReviewerJobConfig
 from orchestrator.reviewer.chat import ReviewerChat
+from orchestrator.reviewer.forge_words import GITHUB, forge_texts, pr_ref, reviewer_texts
 from orchestrator.reviewer.lines import drafted_line, edited_line, small_failed_line
 from orchestrator.reviewer.markdown import strip_fences
 from orchestrator.reviewer.messages import MESSAGE_LIMIT, message_parts
@@ -31,7 +32,7 @@ from orchestrator.reviewer.runner import may_still_save
 from orchestrator.reviewer.service import _where, utcnow
 from orchestrator.reviewer.session import _outcome, _secret_rules, session_env
 from orchestrator.reviewer.store import ReviewerStore
-from orchestrator.tg_i18n import ENGLISH, N_, telegram_language
+from orchestrator.tg_i18n import ENGLISH, N_
 
 logger = logging.getLogger(__name__)
 
@@ -190,9 +191,12 @@ class SmallJobRunner:
         environ: Mapping[str, str] = os.environ,
         idle_seconds: float = 30,
         language_of: Callable[[str], str] = lambda project_id: ENGLISH,
+        forge_of: Callable[[str], str] = lambda scope: GITHUB,
     ) -> None:
         # The Telegram language of a project id: a job's lines take its repo's project's.
         self._language_of = language_of
+        # The forge's name of a repo's scope: a job's lines name its repo's forge.
+        self._forge_of = forge_of
         self._store = store
         self._chat = chat
         self._llm = llm
@@ -233,7 +237,7 @@ class SmallJobRunner:
         try:
             for job in self.recover():
                 if request := self._request(job):
-                    with telegram_language(self._language(job)):
+                    with reviewer_texts(self._language(job), self._forge_of(job.scope)):
                         await self._send(small_failed_line(job.scope, job.number, job.kind, request["number"],
                                                            _INTERRUPTED), request["job"])
         except Exception as e:
@@ -265,8 +269,8 @@ class SmallJobRunner:
         """Run the session and splice its answer in: the job ends done with its reply, or failed with its line, the
         copy's base report then unchanged. Every line is a reply anchor to the review job. A job whose review's
         message is still going out stays queued. Never raises (cancellation aside: recover() fails it then). Its
-        lines are in its repo's project's Telegram language."""
-        with telegram_language(self._language(job)):
+        lines are in its repo's project's Telegram language and name its repo's forge."""
+        with reviewer_texts(self._language(job), self._forge_of(job.scope)):
             target_id, number = "", 0
             try:
                 request = self._request(job)
@@ -390,8 +394,10 @@ class SmallJobRunner:
             run.error = reason
             self._store.save_run(run)
         if self._event_bus is not None:
+            with forge_texts(self._forge_of(job.scope)):  # recover() changes jobs outside any job's block
+                ref = pr_ref(job.number)
             self._event_bus.emit(
-                "reviewer_job", f"{job.scope} #{job.number}: {job.kind} job {state}", project_id=None,
+                "reviewer_job", f"{job.scope} {ref}: {job.kind} job {state}", project_id=None,
                 data={"scope": job.scope, "number": job.number, "kind": job.kind, "state": state},
             )
 

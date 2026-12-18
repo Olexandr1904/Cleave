@@ -3,7 +3,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const { prActions, resolveCommand, mainCommand } = await import('../../dashboard/static/js/review-actions.js');
+const {
+  EVENTS, eventsFor, offeredEvent, prActions, resolveCommand, mainCommand, suggestedText,
+} = await import('../../dashboard/static/js/review-actions.js');
 
 const r = n => ({ n, body: `reply ${n}` });
 const detail = fields => ({
@@ -108,4 +110,16 @@ test('the panel and the main button send the same command and ask the same quest
     const main = mainCommand('push', d);
     assert.deepEqual([main.command, main.confirm], [panel.command, panel.confirm || null]);
   }
+});
+
+test('GitLab offers no request-changes event: Comment and Approve only, a remembered one falls back to Comment', () => {
+  assert.deepEqual(eventsFor('GitHub'), EVENTS);
+  assert.deepEqual(eventsFor('GitLab').map(([value]) => value), ['COMMENT', 'APPROVE']);
+  assert.equal(offeredEvent('REQUEST_CHANGES', 'GitHub'), 'REQUEST_CHANGES');
+  assert.equal(offeredEvent('REQUEST_CHANGES', 'GitLab'), 'COMMENT');
+  assert.equal(offeredEvent('APPROVE', 'GitLab'), 'APPROVE');
+  // A suggested request for changes says how GitLab posts it, as the Telegram message does.
+  assert.equal(suggestedText('REQUEST_CHANGES', 'GitLab'), 'REQUEST_CHANGES (GitLab: posted as comments)');
+  assert.equal(suggestedText('REQUEST_CHANGES', 'GitHub'), 'REQUEST_CHANGES');
+  assert.equal(suggestedText('APPROVE', 'GitLab'), 'APPROVE');
 });
